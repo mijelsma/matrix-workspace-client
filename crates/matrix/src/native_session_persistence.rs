@@ -4,8 +4,11 @@ use directories::ProjectDirs;
 use futures_channel::oneshot;
 use matrix_sdk::authentication::matrix::MatrixSession;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use zeroize::{Zeroize as _, Zeroizing};
+
+use crate::session_store_identity::{
+    account_id, generate_store_material, is_sha256_id, is_store_id,
+};
 
 const RECORD_VERSION: u8 = 1;
 const KEYRING_SERVICE: &str = "com.jelsmadevelopment.matrix-workspace-client";
@@ -93,7 +96,10 @@ impl NativeSessionPersistence {
             return Ok(existing);
         }
 
-        let (store_suffix, store_passphrase) = run_blocking(generate_store_material).await?;
+        let (store_suffix, store_passphrase) = run_blocking(|| {
+            generate_store_material().map_err(|_| NativeSessionPersistenceError::Unavailable)
+        })
+        .await?;
         Ok(NativeSessionRecord {
             version: RECORD_VERSION,
             account_id: account_id.clone(),
@@ -137,14 +143,9 @@ impl NativeSessionRecord {
     }
 
     fn validate(&self) -> Result<(), NativeSessionPersistenceError> {
-        let valid_account = self.account_id.len() == 64
-            && self.account_id.bytes().all(|byte| byte.is_ascii_hexdigit());
-        let valid_store = self.store_id.len() == 81
-            && self.store_id.starts_with(&self.account_id)
-            && self.store_id.as_bytes().get(64) == Some(&b'-')
-            && self.store_id[65..]
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit());
+        let expected_account = account_id(&self.homeserver, self.session.meta.user_id.as_str());
+        let valid_account = is_sha256_id(&self.account_id) && self.account_id == expected_account;
+        let valid_store = is_store_id(&self.store_id, &self.account_id);
         let valid_passphrase = self.store_passphrase.len() == 64
             && self
                 .store_passphrase
@@ -228,22 +229,6 @@ async fn run_blocking<T: Send + 'static>(
         .map_err(|_| NativeSessionPersistenceError::Unavailable)?
 }
 
-fn generate_store_material() -> Result<(String, String), NativeSessionPersistenceError> {
-    let mut suffix = Zeroizing::new([0_u8; 8]);
-    let mut passphrase = Zeroizing::new([0_u8; 32]);
-    getrandom::fill(&mut *suffix).map_err(|_| NativeSessionPersistenceError::Unavailable)?;
-    getrandom::fill(&mut *passphrase).map_err(|_| NativeSessionPersistenceError::Unavailable)?;
-    Ok((hex::encode(*suffix), hex::encode(*passphrase)))
-}
-
-fn account_id(homeserver: &str, user_id: &str) -> String {
-    let mut digest = Sha256::new();
-    digest.update(homeserver.as_bytes());
-    digest.update([0]);
-    digest.update(user_id.as_bytes());
-    hex::encode(digest.finalize())
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -309,6 +294,29 @@ mod tests {
         assert!(matches!(
             persistence.load().await,
             Err(NativeSessionPersistenceError::Unavailable)
+        ));
+    }
+
+    #[tokio::test]
+    async fn rejects_a_store_identity_for_another_session() {
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let mut record = persistence
+            .record_for(
+                "https://matrix.example.org".into(),
+                session("@alice:example.org", "ALICEDEVICE"),
+                None,
+            )
+            .await
+            .expect("create account record");
+        record.session = session("@bob:example.org", "BOBDEVICE");
+
+        assert!(matches!(
+            persistence.store_path(&record),
+            Err(NativeSessionPersistenceError::Corrupt)
         ));
     }
 

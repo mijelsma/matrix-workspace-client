@@ -15,11 +15,13 @@ This repository is at its first bootstrap milestone. It currently provides:
 - credential-free homeserver and supported sign-in-method discovery from the
   workspace shell, backed by matrix-rust-sdk;
 - password authentication through an application-owned boundary; and
-- encrypted persistent Matrix SDK stores, including secure native session storage
-  and startup restoration through the platform credential service.
+- encrypted persistent Matrix SDK stores, including native OS-credential storage
+  and same-origin browser session restoration backed by IndexedDB.
 
-Browser session restoration, synchronization, message sending, SSO, logout, and
-production encryption/recovery are not implemented yet. GitHub
+Synchronization, message sending, SSO, logout, and production encryption/recovery
+are not implemented yet. Browser persistence is less isolated than an OS
+keychain; its security and clearing behavior are documented in
+[docs/architecture.md](docs/architecture.md). GitHub
 [Milestones](https://github.com/mijelsma/matrix-workspace-client/milestones) and
 linked Issues are the planning source of truth; [docs/roadmap.md](docs/roadmap.md)
 is a navigation index.

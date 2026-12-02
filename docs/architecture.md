@@ -69,11 +69,11 @@ versions, and translates advertised password/SSO identity providers into
 application-owned values. One account-session adapter owns password login and the
 active SDK client. On native targets, it transfers a successful session into an
 encrypted SQLite SDK store, keeps the token record and store passphrase in the OS
-credential service, and restores that same store at startup. Browser login remains
-in-memory until the IndexedDB restoration slice is implemented. The crate rejects
-URL credentials and does not sync or expose SDK event/room types. Native tests use
-local synthetic servers; a public homeserver probe is manual evidence, not an
-availability guarantee.
+credential service, and restores that same store at startup. In the browser, a
+minimal origin-local record reopens the same encrypted IndexedDB SDK store after a
+reload. The crate rejects URL credentials and does not sync or expose SDK
+event/room types. Native tests use local synthetic servers; a public homeserver
+probe is manual evidence, not an availability guarantee.
 
 ### `crates/shell`
 
@@ -113,9 +113,8 @@ The intended startup sequence is:
 5. Apply narrow updates for events, pagination, local echo, redaction, and
    decryption without replacing whole timelines.
 
-The first step is implemented for native targets. The remaining startup sequence,
-and browser restoration for step one, are target architecture rather than current
-functionality.
+The first step is implemented for native and browser targets. The remaining
+startup sequence is target architecture rather than current functionality.
 
 ## State and async lifecycle
 
@@ -148,7 +147,17 @@ passphrase are serialized into the platform credential service through `keyring`
 the SDK owns the encrypted SQLite store beneath the application data directory.
 Credential-service access runs off the GPUI/render path. Records use validated,
 hashed account/store identifiers so serialized data cannot select an arbitrary
-filesystem path. Browser storage requires a separate target-specific adapter.
+filesystem path.
+
+Browser session metadata, access/refresh tokens, and the IndexedDB store
+passphrase are held in `localStorage` under the application's origin; Matrix SDK
+state remains in its encrypted IndexedDB databases. This preserves a session
+across reloads but is not equivalent to an operating-system keychain: malicious
+same-origin script can read both the record and passphrase. Secrets must never be
+rendered into the DOM/accessibility tree or emitted to logs and errors. Clearing
+the origin's site data removes the session record and SDK store. Missing or corrupt
+records produce a signed-out/error state and are not silently deleted or replaced;
+explicit logout and data-removal policy belongs to #55.
 
 ## Codebase health
 

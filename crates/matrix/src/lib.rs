@@ -1,3 +1,5 @@
+#[cfg(any(target_family = "wasm", test))]
+mod browser_session_persistence;
 mod homeserver_input;
 mod homeserver_probe;
 mod matrix_account_session;
@@ -6,7 +8,12 @@ mod matrix_homeserver_discovery;
 mod native_session_persistence;
 mod persistent_client;
 mod persistent_client_error;
+mod session_store_identity;
 
+#[cfg(target_family = "wasm")]
+pub(crate) use browser_session_persistence::{
+    BrowserSessionPersistence, BrowserSessionPersistenceError,
+};
 pub use homeserver_probe::{HomeserverProbeError, HomeserverProbeResult, probe_homeserver};
 pub use matrix_account_session::MatrixAccountSession;
 pub use matrix_homeserver_discovery::MatrixHomeserverDiscovery;

@@ -149,7 +149,7 @@ fn password_error_message(error: PasswordSignInError) -> &'static str {
 fn restore_error_message(error: SessionRestoreError) -> &'static str {
     match error {
         SessionRestoreError::CredentialStoreUnavailable => {
-            "Secure session storage is unavailable. Unlock it, then restart or sign in again"
+            "Secure session storage is unavailable. Check storage access, then restart or sign in again"
         }
         SessionRestoreError::CorruptSession => {
             "The saved session is unreadable. Sign in again; local encrypted data was preserved"

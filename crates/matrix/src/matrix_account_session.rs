@@ -3,14 +3,16 @@ use std::{cell::RefCell, rc::Rc};
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AuthenticatedAccount, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    PasswordSignInRequest, SessionRestoreFuture, SessionRestorer,
+    PasswordSignInRequest, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
 };
 
+#[cfg(target_family = "wasm")]
+use crate::{BrowserSessionPersistence, BrowserSessionPersistenceError};
 #[cfg(not(target_family = "wasm"))]
-use crate::{NativeSessionPersistence, NativeSessionPersistenceError, open_persistent_client};
-use crate::{PersistentClientError, homeserver_input::validate_homeserver_input};
-#[cfg(not(target_family = "wasm"))]
-use matrix_workspace_core::SessionRestoreError;
+use crate::{NativeSessionPersistence, NativeSessionPersistenceError};
+use crate::{
+    PersistentClientError, homeserver_input::validate_homeserver_input, open_persistent_client,
+};
 
 /// Owns the active Matrix SDK client across authentication and restoration.
 ///
@@ -20,6 +22,8 @@ use matrix_workspace_core::SessionRestoreError;
 #[derive(Clone)]
 pub struct MatrixAccountSession {
     authenticated_client: Rc<RefCell<Option<Client>>>,
+    #[cfg(target_family = "wasm")]
+    browser_persistence: Option<BrowserSessionPersistence>,
     #[cfg(not(target_family = "wasm"))]
     native_persistence: Option<NativeSessionPersistence>,
 }
@@ -28,6 +32,8 @@ impl Default for MatrixAccountSession {
     fn default() -> Self {
         Self {
             authenticated_client: Rc::new(RefCell::new(None)),
+            #[cfg(target_family = "wasm")]
+            browser_persistence: BrowserSessionPersistence::system().ok(),
             #[cfg(not(target_family = "wasm"))]
             native_persistence: NativeSessionPersistence::system(),
         }
@@ -37,6 +43,8 @@ impl Default for MatrixAccountSession {
 impl PasswordAuthenticator for MatrixAccountSession {
     fn authenticate(&self, request: PasswordSignInRequest) -> PasswordSignInFuture {
         let authenticated_client = self.authenticated_client.clone();
+        #[cfg(target_family = "wasm")]
+        let browser_persistence = self.browser_persistence.clone();
         #[cfg(not(target_family = "wasm"))]
         let native_persistence = self.native_persistence.clone();
         Box::pin(async move {
@@ -59,9 +67,35 @@ impl PasswordAuthenticator for MatrixAccountSession {
 
             #[cfg(target_family = "wasm")]
             {
-                let account = authenticated_account(&transient_client)
+                let persistence = browser_persistence.ok_or(PasswordSignInError::Unexpected)?;
+                let session = transient_client
+                    .matrix_auth()
+                    .session()
                     .ok_or(PasswordSignInError::Unexpected)?;
-                authenticated_client.replace(Some(transient_client));
+                let existing = persistence
+                    .load()
+                    .map_err(map_browser_persistence_sign_in_error)?;
+                let record = persistence
+                    .record_for(transient_client.homeserver().to_string(), session, existing)
+                    .map_err(map_browser_persistence_sign_in_error)?;
+                let persistent_client = open_persistent_client(
+                    record.homeserver(),
+                    record.store_id(),
+                    Some(record.store_passphrase()),
+                )
+                .await
+                .map_err(map_persistent_sign_in_error)?;
+                persistent_client
+                    .restore_session(record.session().clone())
+                    .await
+                    .map_err(map_login_error)?;
+                persistence
+                    .save(&record)
+                    .map_err(map_browser_persistence_sign_in_error)?;
+                let client = persistent_client.into_client();
+                let account =
+                    authenticated_account(&client).ok_or(PasswordSignInError::Unexpected)?;
+                authenticated_client.replace(Some(client));
                 Ok(account)
             }
 
@@ -72,13 +106,10 @@ impl PasswordAuthenticator for MatrixAccountSession {
                     .matrix_auth()
                     .session()
                     .ok_or(PasswordSignInError::Unexpected)?;
-                let existing = match persistence.load().await {
-                    Ok(record) => record,
-                    Err(NativeSessionPersistenceError::Corrupt) => None,
-                    Err(NativeSessionPersistenceError::Unavailable) => {
-                        return Err(PasswordSignInError::Unexpected);
-                    }
-                };
+                let existing = persistence
+                    .load()
+                    .await
+                    .map_err(map_persistence_sign_in_error)?;
                 let record = persistence
                     .record_for(transient_client.homeserver().to_string(), session, existing)
                     .await
@@ -114,13 +145,35 @@ impl PasswordAuthenticator for MatrixAccountSession {
 impl SessionRestorer for MatrixAccountSession {
     fn restore(&self) -> SessionRestoreFuture {
         let authenticated_client = self.authenticated_client.clone();
+        #[cfg(target_family = "wasm")]
+        let browser_persistence = self.browser_persistence.clone();
         #[cfg(not(target_family = "wasm"))]
         let native_persistence = self.native_persistence.clone();
         Box::pin(async move {
             #[cfg(target_family = "wasm")]
             {
-                let _ = authenticated_client;
-                Ok(None)
+                let persistence =
+                    browser_persistence.ok_or(SessionRestoreError::CredentialStoreUnavailable)?;
+                let Some(record) = persistence.load().map_err(map_browser_restore_error)? else {
+                    return Ok(None);
+                };
+                let persistent_client = open_persistent_client(
+                    record.homeserver(),
+                    record.store_id(),
+                    Some(record.store_passphrase()),
+                )
+                .await
+                .map_err(|_| SessionRestoreError::MatrixStoreUnavailable)?;
+                persistent_client
+                    .restore_session(record.session().clone())
+                    .await
+                    .map_err(|_| SessionRestoreError::RestoreFailed)?;
+                let client = persistent_client.into_client();
+                validate_restored_account(&client, record.session().meta.user_id.as_str()).await?;
+                let account =
+                    authenticated_account(&client).ok_or(SessionRestoreError::RestoreFailed)?;
+                authenticated_client.replace(Some(client));
+                Ok(Some(account))
             }
 
             #[cfg(not(target_family = "wasm"))]
@@ -168,7 +221,6 @@ fn authenticated_account(client: &Client) -> Option<AuthenticatedAccount> {
     Some(AuthenticatedAccount::new(client.user_id()?.to_string()))
 }
 
-#[cfg(not(target_family = "wasm"))]
 async fn validate_restored_account(
     client: &Client,
     expected_user_id: &str,
@@ -213,7 +265,6 @@ fn map_login_error(error: Error) -> PasswordSignInError {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn map_persistent_sign_in_error(error: PersistentClientError) -> PasswordSignInError {
     match error {
         PersistentClientError::InvalidInput
@@ -222,6 +273,11 @@ fn map_persistent_sign_in_error(error: PersistentClientError) -> PasswordSignInE
         PersistentClientError::ConnectionFailed => PasswordSignInError::ConnectionFailed,
         PersistentClientError::StoreUnavailable => PasswordSignInError::Unexpected,
     }
+}
+
+#[cfg(target_family = "wasm")]
+fn map_browser_persistence_sign_in_error(_: BrowserSessionPersistenceError) -> PasswordSignInError {
+    PasswordSignInError::Unexpected
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -236,6 +292,16 @@ fn map_restore_error(error: NativeSessionPersistenceError) -> SessionRestoreErro
             SessionRestoreError::CredentialStoreUnavailable
         }
         NativeSessionPersistenceError::Corrupt => SessionRestoreError::CorruptSession,
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn map_browser_restore_error(error: BrowserSessionPersistenceError) -> SessionRestoreError {
+    match error {
+        BrowserSessionPersistenceError::Unavailable => {
+            SessionRestoreError::CredentialStoreUnavailable
+        }
+        BrowserSessionPersistenceError::Corrupt => SessionRestoreError::CorruptSession,
     }
 }
 
@@ -394,6 +460,32 @@ mod tests {
                 .await,
             Err(SessionRestoreError::CorruptSession),
         );
+    }
+
+    #[tokio::test]
+    async fn does_not_replace_a_corrupt_record_during_sign_in() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let corrupt_record = vec![1, 2, 3];
+        *secrets.saved.lock().expect("lock test store") = Some(corrupt_record.clone());
+        let persistence = NativeSessionPersistence::new(directory.path().into(), secrets.clone());
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+
+        assert_eq!(
+            MatrixAccountSession::with_native_persistence(persistence)
+                .authenticate(request)
+                .await,
+            Err(PasswordSignInError::Unexpected),
+        );
+        assert_eq!(
+            secrets.saved.lock().expect("lock test store").as_ref(),
+            Some(&corrupt_record),
+        );
+        assert!(!directory.path().join("matrix-sdk").exists());
     }
 
     #[tokio::test]
