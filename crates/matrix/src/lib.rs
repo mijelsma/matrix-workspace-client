@@ -9,6 +9,7 @@ mod matrix_homeserver_discovery;
 mod native_session_persistence;
 mod persistent_client;
 mod persistent_client_error;
+mod sdk_operation;
 mod session_store_identity;
 
 #[cfg(target_family = "wasm")]

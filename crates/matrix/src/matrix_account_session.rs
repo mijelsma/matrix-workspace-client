@@ -15,7 +15,7 @@ use crate::{BrowserSessionPersistence, BrowserSessionPersistenceError};
 use crate::{NativeSessionPersistence, NativeSessionPersistenceError};
 use crate::{
     PersistentClientError, homeserver_input::validate_homeserver_input,
-    joined_rooms::load_joined_rooms, open_persistent_client,
+    joined_rooms::load_joined_rooms, open_persistent_client, sdk_operation::run_sdk_operation,
 };
 
 /// Owns the active Matrix SDK client across authentication and restoration.
@@ -51,7 +51,7 @@ impl PasswordAuthenticator for MatrixAccountSession {
         let browser_persistence = self.browser_persistence.clone();
         #[cfg(not(target_family = "wasm"))]
         let native_persistence = self.native_persistence.clone();
-        Box::pin(async move {
+        let operation = async move {
             let (homeserver, username, password) = request.into_parts();
             validate_homeserver_input(&homeserver)
                 .map_err(|_| PasswordSignInError::UnsupportedServer)?;
@@ -142,7 +142,8 @@ impl PasswordAuthenticator for MatrixAccountSession {
                 authenticated_client.replace(Some(client));
                 Ok(account)
             }
-        })
+        };
+        run_sdk_operation(operation, PasswordSignInError::Unexpected)
     }
 }
 
@@ -153,7 +154,7 @@ impl SessionRestorer for MatrixAccountSession {
         let browser_persistence = self.browser_persistence.clone();
         #[cfg(not(target_family = "wasm"))]
         let native_persistence = self.native_persistence.clone();
-        Box::pin(async move {
+        let operation = async move {
             #[cfg(target_family = "wasm")]
             {
                 let persistence =
@@ -206,14 +207,15 @@ impl SessionRestorer for MatrixAccountSession {
                 authenticated_client.replace(Some(client));
                 Ok(Some(account))
             }
-        })
+        };
+        run_sdk_operation(operation, SessionRestoreError::RestoreFailed)
     }
 }
 
 impl JoinedRooms for MatrixAccountSession {
     fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture {
         let authenticated_client = self.authenticated_client.clone();
-        Box::pin(async move {
+        let operation = async move {
             let client = authenticated_client
                 .borrow()
                 .as_ref()
@@ -221,7 +223,8 @@ impl JoinedRooms for MatrixAccountSession {
                 .cloned()
                 .ok_or(JoinedRoomsError::SessionChanged)?;
             load_joined_rooms(client).await
-        })
+        };
+        run_sdk_operation(operation, JoinedRoomsError::Unavailable)
     }
 }
 
@@ -233,7 +236,7 @@ impl SessionSignOut for MatrixAccountSession {
         let browser_persistence = self.browser_persistence.clone();
         #[cfg(not(target_family = "wasm"))]
         let native_persistence = self.native_persistence.clone();
-        Box::pin(async move {
+        let operation = async move {
             let client = client.ok_or(SignOutError::NoActiveSession)?;
 
             #[cfg(not(target_family = "wasm"))]
@@ -296,7 +299,8 @@ impl SessionSignOut for MatrixAccountSession {
 
             authenticated_client.replace(None);
             Ok(SignOutOutcome::new(remote_status))
-        })
+        };
+        run_sdk_operation(operation, SignOutError::LocalCredentialRemovalFailed)
     }
 }
 
