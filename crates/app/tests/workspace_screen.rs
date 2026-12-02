@@ -100,6 +100,56 @@ fn renders_desktop_and_narrow_workspace_layouts(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn switches_channels_with_tab_enter_and_space(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    fixed_discovery(Ok(discovery_result())),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("keyboard-navigation test window should open")
+    });
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.focused(cx).is_none());
+
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("room", 0usize)).focused(), Some(true));
+
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("room", 1usize)).focused(), Some(true));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Message #product").len(), 1);
+        assert_eq!(window.find(("room", 1usize)).focused(), Some(true));
+
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("room", 0usize)).focused(), Some(true));
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Message #general").len(), 1);
+    })
+    .expect("channel navigation should remain keyboard accessible");
+}
+
+#[gpui_kit::test]
 fn selects_message_text_and_composes_multiline_unicode(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (window, _) = cx.update(|cx| {

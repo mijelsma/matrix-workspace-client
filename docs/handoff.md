@@ -4,27 +4,29 @@
 
 - Parent: [#2 Validate the GPUI desktop/web and Matrix foundation](https://github.com/mijelsma/matrix-workspace-client/issues/2)
 - Epic: [#4 Run the client on desktop and web](https://github.com/mijelsma/matrix-workspace-client/issues/4)
-- Issue: [#62 Keep large timelines bounded while scrolling](https://github.com/mijelsma/matrix-workspace-client/issues/62)
+- Issue: [#63 Switch channels with the keyboard](https://github.com/mijelsma/matrix-workspace-client/issues/63)
 - Next: continue the next unblocked acceptance slice from [#2](https://github.com/mijelsma/matrix-workspace-client/issues/2).
 - Integration: temporary pre-0.1.0 direct-to-`main` workflow; no pull request.
 
-The existing GPUI Kit variable-height virtual list remains the sole timeline
-owner. A real workspace interaction test feeds it 1,000 synthetic messages with
-three different content lengths, verifies that fewer than 20 visible rows are
-mounted, scrolls 25,000 pixels into the history, verifies that initial rows are
-released and deep rows appear, and proves an ordinary rerender retains that visible
-range. Test data remains isolated from production integrations.
+Channel rows now reuse GPUI Kit's unstyled button primitive as their sole pointer,
+focus, keyboard-activation, and accessibility owner while retaining the existing
+Slack-inspired layout, unread badges, selected state, and hover treatment. Tab and
+Shift+Tab follow display order; Enter and Space switch the selected room. Keyboard
+focus uses the shared high-contrast color with a 2 px border.
 
 ## Verification state
 
-- All 20 app tests pass, including the large-timeline test and the existing desktop
-  and narrow-layout coverage. Affected-crate Clippy passes with warnings denied,
-  stable-Rust WASM compilation passes, and `cargo xtask fast` passes. Automatic CI
-  and the complete release gate remain paused.
-- The large-history evidence uses the real GPUI scroll event and rendered message
-  component, so no additional visual claim is inferred from compilation. Matrix
-  pagination, unread anchors, cross-room restoration, and persisted read positions
-  remain outside this focused slice.
+- All 21 app tests pass. The new real workspace interaction traverses channel rows
+  in both directions, activates one with Enter and another with Space, and verifies
+  the conversation composer follows each selection. Affected-crate Clippy passes
+  with warnings denied, stable-Rust WASM compilation passes without persistent
+  build artefacts, and `cargo xtask fast` passes. Automatic CI and the complete
+  release gate remain paused.
+- A native macOS run confirmed that the desktop layout, selection, unread, and
+  composer states remain intact after the control change. The interaction test
+  observes actual focus and activation; no pixel-comparison claim is inferred from
+  that test. Broader workspace keyboard traversal and a complete accessibility
+  review remain open foundation evidence.
 
 Review is self-review unless a separate reviewer is explicitly recorded. Do not
 declare #2 complete until each remaining platform and interaction criterion has

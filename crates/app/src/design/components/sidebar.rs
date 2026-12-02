@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, FontWeight, IntoElement, TestSupportExt as _, Window, div, prelude::*, px, rgb,
+    App, FontWeight, IntoElement, TestSupportExt as _, Window, base::Button, div, prelude::*, px,
+    rgb,
 };
 use matrix_workspace_core::Room;
 
@@ -95,9 +96,8 @@ pub fn conversation_sidebar(
             let is_selected = selected_room_id.as_deref() == Some(room.id.as_str());
             let room_id = room.id.clone();
             let select = on_select.clone();
-            div()
-                .id(("room", index))
-                .test_support()
+            Button::new(("room", index))
+                .accessibility_label(format!("Open #{}", room.name))
                 .mx(px(space::SM))
                 .h(px(dimension::ROW))
                 .px(px(space::SM))
@@ -110,6 +110,7 @@ pub fn conversation_sidebar(
                 .when(!is_selected, |row| {
                     row.hover(|style| style.bg(rgb(color::NAV_HOVER)))
                 })
+                .focus_visible(|style| style.border_2().border_color(rgb(color::FOCUS)))
                 .on_click(move |_, window, cx| select(room_id.clone(), window, cx))
                 .child(
                     div()

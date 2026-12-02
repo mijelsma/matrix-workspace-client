@@ -64,12 +64,14 @@ components. Served Chrome evidence proves visible drag selection and preserves t
 exact composed value in its platform textarea. A real 1,000-message interaction
 test proves the shared variable-height list mounts only a small visible range,
 releases old rows after a deep scroll, and retains that range across an ordinary
-rerender. Cross-room and persisted read-position restoration, browser shortcut
-copy, keyboard traversal, manual platform-IME coverage, and broader accessibility
-behavior remain unproven. The WASM shell registers one shared Noto Sans CJK
-collection so timeline and input components use the same fallback path. Native
-targets continue to use platform fonts; no presentation component owns its own CJK
-override.
+rerender. Channel navigation reuses GPUI Kit's button behavior for Tab/Shift+Tab
+traversal plus Enter/Space activation instead of owning custom keyboard state.
+Cross-room and persisted read-position restoration, browser shortcut copy, full
+workspace keyboard traversal, manual platform-IME coverage, and broader
+accessibility behavior remain unproven. The WASM shell registers one shared Noto
+Sans CJK collection so timeline and input components use the same fallback path.
+Native targets continue to use platform fonts; no presentation component owns its
+own CJK override.
 
 ### `crates/matrix`
 

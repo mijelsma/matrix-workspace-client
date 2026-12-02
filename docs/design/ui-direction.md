@@ -140,6 +140,9 @@ design tokens and may change after runtime feedback.
 - Separate channels and direct messages. DMs show avatar/presence; channels use a
   hash or appropriate room-type symbol. Private/encrypted status gets an explicit
   icon when implemented.
+- Channel rows use the shared GPUI button behavior: Tab and Shift+Tab traverse in
+  display order, Enter and Space activate, and keyboard focus uses the 2 px shared
+  focus color without changing row geometry.
 - Selection, unread count, mention priority, muted appearance, and hover/focus are
   shared row variants, not per-screen color copies.
 - The sidebar can eventually resize under #23, but 248 px is the coherent baseline.
