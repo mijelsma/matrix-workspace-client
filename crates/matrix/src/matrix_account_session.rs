@@ -2,11 +2,11 @@ use std::{cell::RefCell, rc::Rc};
 
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
-    AuthenticatedAccount, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    PasswordSignInRequest, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, SessionRestoreError,
-    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError, SignOutFuture,
-    SignOutOutcome,
+    AuthenticatedAccount, JoinedRooms, JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData,
+    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -14,7 +14,8 @@ use crate::{BrowserSessionPersistence, BrowserSessionPersistenceError};
 #[cfg(not(target_family = "wasm"))]
 use crate::{NativeSessionPersistence, NativeSessionPersistenceError};
 use crate::{
-    PersistentClientError, homeserver_input::validate_homeserver_input, open_persistent_client,
+    PersistentClientError, homeserver_input::validate_homeserver_input,
+    joined_rooms::load_joined_rooms, open_persistent_client,
 };
 
 /// Owns the active Matrix SDK client across authentication and restoration.
@@ -205,6 +206,21 @@ impl SessionRestorer for MatrixAccountSession {
                 authenticated_client.replace(Some(client));
                 Ok(Some(account))
             }
+        })
+    }
+}
+
+impl JoinedRooms for MatrixAccountSession {
+    fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        Box::pin(async move {
+            let client = authenticated_client
+                .borrow()
+                .as_ref()
+                .filter(|client| authenticated_account(client).as_ref() == Some(&account))
+                .cloned()
+                .ok_or(JoinedRoomsError::SessionChanged)?;
+            load_joined_rooms(client).await
         })
     }
 }
@@ -517,6 +533,89 @@ mod tests {
         assert_eq!(restored.user_id(), "@alice:example.org");
         assert!(secrets.saved.lock().expect("lock test store").is_some());
         assert!(directory.path().join("matrix-sdk").is_dir());
+    }
+
+    #[tokio::test]
+    async fn loads_joined_channel_metadata_for_the_authenticated_account() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+        let account = session.authenticate(request).await.expect("mock login");
+        let wrong_account = AuthenticatedAccount::new("@bob:example.org".into());
+        assert_eq!(
+            session.load_joined_rooms(wrong_account).await,
+            Err(JoinedRoomsError::SessionChanged),
+        );
+        assert_eq!(
+            session.load_joined_rooms(account.clone()).await,
+            Err(JoinedRoomsError::Unavailable),
+        );
+
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer synthetic-access-token",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{
+                    "next_batch":"channels",
+                    "rooms":{"join":{
+                        "!zebra:example.org":{
+                            "state":{"events":[
+                                {"type":"m.room.name","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$zebra","content":{"name":"Zebra"}},
+                                {"type":"m.room.topic","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$topic","content":{"topic":"Planning"}}
+                            ]},
+                            "unread_notifications":{"notification_count":3}
+                        },
+                        "!apple:example.org":{
+                            "state":{"events":[
+                                {"type":"m.room.name","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$apple","content":{"name":"Apple"}}
+                            ]}
+                        },
+                        "!space:example.org":{
+                            "state":{"events":[
+                                {"type":"m.room.create","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$space","content":{"creator":"@alice:example.org","room_version":"10","type":"m.space"}}
+                            ]}
+                        }
+                    }}
+                }"#,
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+
+        let rooms = session
+            .load_joined_rooms(account)
+            .await
+            .expect("SDK should project the joined channels");
+        assert_eq!(rooms.len(), 2);
+        assert_eq!(rooms[0].name, "Apple");
+        assert_eq!(rooms[1].id, "!zebra:example.org");
+        assert_eq!(rooms[1].name, "Zebra");
+        assert_eq!(rooms[1].topic, "Planning");
+        assert_eq!(rooms[1].unread_count, 3);
+        assert!(rooms.iter().all(|room| room.messages.is_empty()));
+        let requests = server.received_requests().await.expect("record requests");
+        let filter = requests
+            .iter()
+            .rev()
+            .find(|request| request.url.path() == "/_matrix/client/v3/sync")
+            .expect("authenticated sync request")
+            .url
+            .query_pairs()
+            .find_map(|(key, value)| (key == "filter").then_some(value))
+            .expect("sync should carry its metadata filter");
+        let filter: serde_json::Value = serde_json::from_str(&filter).expect("sync filter JSON");
+        assert_eq!(filter["room"]["timeline"]["types"], serde_json::json!([]));
     }
 
     #[tokio::test]

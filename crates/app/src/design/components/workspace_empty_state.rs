@@ -1,5 +1,5 @@
 use gpui_kit::{
-    FontWeight, IntoElement, Role, TestSupportExt as _,
+    AnyElement, FontWeight, IntoElement, Role, TestSupportExt as _,
     assets::IconName,
     component::{Icon, Sizable as _},
     div,
@@ -13,17 +13,24 @@ pub(crate) enum WorkspaceEmptyState {
     Workspace,
     Unselected,
     Channel,
+    LoadingChannels,
+    ChannelsUnavailable {
+        detail: &'static str,
+        retry: AnyElement,
+    },
+    HistoryUnavailable,
 }
 
 pub(crate) fn workspace_empty_state(
     state: WorkspaceEmptyState,
     palette: Palette,
 ) -> impl IntoElement {
-    let (id, icon, title, detail) = match state {
+    let (id, icon, title, detail, action) = match state {
         WorkspaceEmptyState::Workspace => (
             "workspace-without-channels",
             IconName::House,
             "No channels to show",
+            None,
             None,
         ),
         WorkspaceEmptyState::Unselected => (
@@ -31,11 +38,34 @@ pub(crate) fn workspace_empty_state(
             IconName::Menu,
             "No channel selected",
             Some("Choose a channel to see its messages."),
+            None,
         ),
         WorkspaceEmptyState::Channel => (
             "channel-without-messages",
             IconName::MessageSquare,
             "No messages yet",
+            None,
+            None,
+        ),
+        WorkspaceEmptyState::LoadingChannels => (
+            "workspace-loading-channels",
+            IconName::House,
+            "Loading channels",
+            None,
+            None,
+        ),
+        WorkspaceEmptyState::ChannelsUnavailable { detail, retry } => (
+            "workspace-channels-unavailable",
+            IconName::House,
+            "Could not load channels",
+            Some(detail),
+            Some(retry),
+        ),
+        WorkspaceEmptyState::HistoryUnavailable => (
+            "channel-history-unavailable",
+            IconName::MessageSquare,
+            "Message history is not loaded",
+            None,
             None,
         ),
     };
@@ -77,6 +107,7 @@ pub(crate) fn workspace_empty_state(
                         .text_size(px(typography::BODY))
                         .text_color(rgb(palette.text_muted))
                         .child(detail)
-                })),
+                }))
+                .children(action),
         )
 }

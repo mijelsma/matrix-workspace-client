@@ -2,6 +2,7 @@
 mod browser_session_persistence;
 mod homeserver_input;
 mod homeserver_probe;
+mod joined_rooms;
 mod matrix_account_session;
 mod matrix_homeserver_discovery;
 #[cfg(not(target_family = "wasm"))]

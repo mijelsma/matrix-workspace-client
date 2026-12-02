@@ -8,8 +8,9 @@ use gpui_kit::{
     px,
 };
 use matrix_workspace_core::{
-    HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInRequest, SessionSignOut,
+    AuthenticatedAccount, HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError,
+    LocalMatrixDataStatus, PasswordAuthenticator, PasswordSignInError, PasswordSignInRequest,
+    SessionSignOut,
 };
 
 use crate::{
@@ -59,6 +60,7 @@ impl WorkspaceConnection {
             session_restorer,
             session_sign_out,
             local_matrix_data,
+            ..
         } = account_session_services;
         let homeserver_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("matrix.org or https://matrix.example.com")
@@ -107,6 +109,14 @@ impl WorkspaceConnection {
             local_data_removal_request: None,
             password_request: None,
             password_request_id: 0,
+        }
+    }
+
+    pub(crate) fn authenticated_account(&self) -> Option<&AuthenticatedAccount> {
+        match &self.account_session_state {
+            AccountSessionState::Authenticated(account)
+            | AccountSessionState::SignOutFailed(account, _) => Some(account),
+            _ => None,
         }
     }
 

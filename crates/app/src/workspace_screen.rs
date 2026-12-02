@@ -1,3 +1,5 @@
+mod live_rooms;
+
 use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::component::{ActiveTheme as _, button::Button, input::TextareaState};
@@ -26,6 +28,7 @@ use crate::{
     narrow_navigation::NarrowNavigation,
     workspace_connection::WorkspaceConnection,
 };
+use live_rooms::LiveRooms;
 
 pub struct WorkspaceScreen {
     appearance: Entity<AppearanceSettings>,
@@ -42,21 +45,35 @@ pub struct WorkspaceScreen {
     composer: Entity<TextareaState>,
     drafts: ConversationDrafts,
     connection: Option<Entity<WorkspaceConnection>>,
+    live_rooms: Option<LiveRooms>,
 }
 
 impl WorkspaceScreen {
     pub fn new(
         presentation: WorkspacePresentation,
         homeserver_discovery: Rc<dyn HomeserverDiscovery>,
-        account_session_services: AccountSessionServices,
+        mut account_session_services: AccountSessionServices,
         appearance_store: Rc<dyn AppearancePreferenceStore>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let joined_rooms = account_session_services.joined_rooms.take();
         let connection = cx.new(|cx| {
             WorkspaceConnection::new(homeserver_discovery, account_session_services, window, cx)
         });
-        Self::build(presentation, Some(connection), appearance_store, window, cx)
+        let live_rooms =
+            joined_rooms.map(|source| LiveRooms::observe(source, &connection, window, cx));
+        let presentation = if live_rooms.is_some() {
+            let mut workspace = presentation.workspace;
+            workspace.replace_rooms(Vec::new());
+            WorkspacePresentation::new(workspace)
+        } else {
+            presentation
+        };
+        Self {
+            live_rooms,
+            ..Self::build(presentation, Some(connection), appearance_store, window, cx)
+        }
     }
 
     pub fn preview(
@@ -110,10 +127,14 @@ impl WorkspaceScreen {
             composer,
             drafts: ConversationDrafts::default(),
             connection,
+            live_rooms: None,
         }
     }
 
     fn select_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_show_channels(cx) {
+            return;
+        }
         let previous_room = self.workspace.selected_room().map(|room| room.id.clone());
         if previous_room.as_deref() == Some(room_id.as_str()) {
             self.set_narrow_navigation(false, window, cx);
@@ -226,7 +247,9 @@ impl Render for WorkspaceScreen {
         let palette = color::for_dark_mode(cx.theme().is_dark());
         let is_narrow = width < px(breakpoint::NARROW);
         let is_wide = width >= px(breakpoint::WIDE);
-        let navigation_open = is_narrow && self.narrow_navigation.is_open;
+        let show_channels = self.can_show_channels(cx);
+        let has_channels = show_channels && !self.workspace.rooms().is_empty();
+        let navigation_open = is_narrow && has_channels && self.narrow_navigation.is_open;
         let back = navigation_open.then(|| {
             Button::new("back-to-conversation")
                 .compact()
@@ -239,7 +262,6 @@ impl Render for WorkspaceScreen {
                 }))
                 .into_any_element()
         });
-        let has_channels = !self.workspace.rooms().is_empty();
         let navigation_control = (is_narrow && !navigation_open && has_channels).then(|| {
             Button::new("open-channel-navigation")
                 .compact()
@@ -260,8 +282,12 @@ impl Render for WorkspaceScreen {
         } else {
             width - px(crate::design::tokens::dimension::SIDEBAR)
         };
-        let selected_room_id = self.workspace.selected_room().map(|room| room.id.clone());
-        let selected_room = self.workspace.selected_room().cloned();
+        let selected_room = self
+            .workspace
+            .selected_room()
+            .filter(|_| show_channels)
+            .cloned();
+        let selected_room_id = selected_room.as_ref().map(|room| room.id.clone());
         let workspace_name = self.workspace.name.clone();
         let heading = match selected_room.as_ref() {
             Some(room) => WorkspaceHeading::Channel {
@@ -274,8 +300,14 @@ impl Render for WorkspaceScreen {
                 subtitle: self.workspace_subtitle.clone(),
             },
         };
-        let rooms = self.workspace.rooms().to_vec();
-        let unread_count = self.workspace.total_unread_count();
+        let (rooms, unread_count) = if show_channels {
+            (
+                self.workspace.rooms().to_vec(),
+                self.workspace.total_unread_count(),
+            )
+        } else {
+            (Vec::new(), 0)
+        };
         let entity = cx.entity();
         let on_select: SelectRoom = Rc::new(move |room_id, window, cx| {
             entity.update(cx, |screen, cx| screen.select_room(room_id, window, cx));
@@ -336,15 +368,15 @@ impl Render for WorkspaceScreen {
                     .children(self.status.map(|status| status_banner(status, palette)))
                     .children(self.connection.clone())
                     .child(match selected_room {
+                        Some(_) if self.live_rooms.is_some() => {
+                            workspace_empty_state(WorkspaceEmptyState::HistoryUnavailable, palette)
+                                .into_any_element()
+                        }
                         Some(room) => self
                             .render_channel(room, is_narrow, timeline_width, palette, cx)
                             .into_any_element(),
                         None => workspace_empty_state(
-                            if has_channels {
-                                WorkspaceEmptyState::Unselected
-                            } else {
-                                WorkspaceEmptyState::Workspace
-                            },
+                            self.channel_empty_state(has_channels, cx),
                             palette,
                         )
                         .into_any_element(),

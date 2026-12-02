@@ -34,6 +34,11 @@ impl WorkspaceSnapshot {
         &self.rooms
     }
 
+    pub fn replace_rooms(&mut self, rooms: Vec<Room>) {
+        self.rooms = rooms;
+        self.selected_room_id = None;
+    }
+
     pub fn selected_room(&self) -> Option<&Room> {
         self.selected_room_id
             .as_deref()
@@ -50,7 +55,10 @@ impl WorkspaceSnapshot {
     }
 
     pub fn total_unread_count(&self) -> u32 {
-        self.rooms.iter().map(|room| room.unread_count).sum()
+        self.rooms
+            .iter()
+            .map(|room| room.unread_count)
+            .fold(0, u32::saturating_add)
     }
 
     fn room(&self, room_id: &str) -> Option<&Room> {
@@ -122,6 +130,30 @@ mod tests {
                 .expect("fixture should be valid");
 
         assert_eq!(workspace.total_unread_count(), 5);
+    }
+
+    #[test]
+    fn saturates_unread_counts_from_multiple_rooms() {
+        let workspace = WorkspaceSnapshot::new(
+            "Example",
+            vec![room("general", u32::MAX), room("design", 1)],
+            None,
+        )
+        .expect("fixture should be valid");
+
+        assert_eq!(workspace.total_unread_count(), u32::MAX);
+    }
+
+    #[test]
+    fn replacing_rooms_clears_the_previous_accounts_selection() {
+        let mut workspace =
+            WorkspaceSnapshot::new("Example", vec![room("general", 2)], Some("general".into()))
+                .expect("fixture should be valid");
+
+        workspace.replace_rooms(vec![room("general", 0)]);
+
+        assert!(workspace.selected_room().is_none());
+        assert_eq!(workspace.total_unread_count(), 0);
     }
 
     #[test]

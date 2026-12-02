@@ -1,4 +1,9 @@
-use std::{cell::Cell, future::pending, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    future::pending,
+    rc::Rc,
+};
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _};
 use gpui_kit::{
@@ -16,12 +21,13 @@ use matrix_workspace_client::{
 use matrix_workspace_core::{
     AppearancePreference, AppearancePreferenceStore, AppearanceStorageFuture,
     AppearanceStorageUnavailable, AuthenticatedAccount, HomeserverDiscovery,
-    HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult,
-    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
-    Message, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, Room, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignInCapabilities, SignInProvider, SignOutError, SignOutFuture,
-    SignOutOutcome, WorkspaceSnapshot,
+    HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult, JoinedRooms,
+    JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData, LocalMatrixDataError,
+    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, Message, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
+    Room, SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut,
+    SignInCapabilities, SignInProvider, SignOutError, SignOutFuture, SignOutOutcome,
+    WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -1144,11 +1150,14 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
                     WorkspaceScreen::new(
                         demo_presentation(),
                         fixed_discovery(Ok(discovery_result())),
-                        account_session_services(
+                        AccountSessionServices::new(
                             authenticator,
                             no_session_restorer(),
                             no_session_sign_out(),
                             no_local_matrix_data(),
+                            Some(room_requests([
+                                Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture,
+                            ])),
                         ),
                         Rc::new(TestAppearanceStore::default()),
                         window,
@@ -1198,9 +1207,94 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
                 Some("Signed in as @alice:example.org")
             );
             assert_eq!(window.find_all("matrix-password").len(), 0);
+            assert!(window.find_all("workspace-without-selection").len() == 1);
+            if width == 620. {
+                window.click("open-channel-navigation", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find_all("conversation-pane").len(), 0);
+            }
+            assert_eq!(window.find_all(("room", 1usize)).len(), 0);
+            window.click(("room", 0usize), cx);
+            window.render_frame(cx);
+            assert_eq!(window.find_all("channel-history-unavailable").len(), 1);
+            assert_eq!(window.find_all("channel-without-messages").len(), 0);
+            assert_eq!(window.find_all("message-composer").len(), 0);
         })
-        .expect("authenticated state should render");
+        .expect("authenticated channels should render");
     }
+}
+
+#[gpui_kit::test]
+fn retries_joined_channels_and_distinguishes_an_empty_result(cx: &mut TestAppContext) {
+    let window = open_restored_workspace(
+        cx,
+        room_requests([
+            Box::pin(async { Err(JoinedRoomsError::Unavailable) }) as JoinedRoomsFuture,
+            Box::pin(async { Ok(Vec::new()) }),
+        ]),
+    );
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("workspace-channels-unavailable").len(), 1);
+        assert_eq!(window.find_all("workspace-without-channels").len(), 0);
+        window.click("retry-joined-rooms", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all("workspace-loading-channels").len(), 1);
+    })
+    .expect("failed and loading states should render");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("workspace-without-channels").len(), 1);
+        assert_eq!(window.find_all("retry-joined-rooms").len(), 0);
+    })
+    .expect("empty results should render");
+}
+
+#[gpui_kit::test]
+fn clears_joined_channels_on_sign_out(cx: &mut TestAppContext) {
+    let window = open_restored_workspace(
+        cx,
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture]),
+    );
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all("channel-history-unavailable").len(), 1);
+        window.click("matrix-sign-out", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all(("room", 0usize)).len(), 0);
+        assert_eq!(window.find_all("channel-history-unavailable").len(), 0);
+    })
+    .expect("sign-out should clear the previous account before it completes");
+}
+
+#[gpui_kit::test]
+fn cancels_joined_channel_loading_on_sign_out(cx: &mut TestAppContext) {
+    let cancelled = Rc::new(Cell::new(false));
+    let signal = DropSignal(cancelled.clone());
+    let window = open_restored_workspace(
+        cx,
+        room_requests([Box::pin(async move {
+            let _signal = signal;
+            pending().await
+        }) as JoinedRoomsFuture]),
+    );
+    cx.run_until_parked();
+    assert!(!cancelled.get());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("workspace-loading-channels").len(), 1);
+        window.click("matrix-sign-out", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all("workspace-loading-channels").len(), 0);
+    })
+    .expect("sign-out should clear the loading state");
+    cx.run_until_parked();
+    assert!(cancelled.get());
 }
 
 #[gpui_kit::test]
@@ -1622,6 +1716,63 @@ fn window_options(width: f32, height: f32) -> WindowOptions {
     }
 }
 
+fn open_restored_workspace(
+    cx: &mut TestAppContext,
+    joined_rooms: Rc<dyn JoinedRooms>,
+) -> AnyWindowHandle {
+    cx.update(gpui_kit::init);
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    fixed_discovery(Ok(discovery_result())),
+                    AccountSessionServices::new(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        fixed_session_restorer(Ok(Some(authenticated_account()))),
+                        fixed_session_sign_out(Ok(SignOutOutcome::new(
+                            RemoteSignOutStatus::Confirmed,
+                        ))),
+                        no_local_matrix_data(),
+                        Some(joined_rooms),
+                    ),
+                    Rc::new(TestAppearanceStore::default()),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("workspace test window should open")
+    });
+    window
+}
+
+fn joined_channel() -> Room {
+    Room::new(
+        "!studio:example.org",
+        "studio",
+        "Design reviews",
+        3,
+        Vec::new(),
+    )
+}
+
+struct RoomRequests(RefCell<VecDeque<JoinedRoomsFuture>>);
+
+impl JoinedRooms for RoomRequests {
+    fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture {
+        assert_eq!(account, authenticated_account());
+        self.0
+            .borrow_mut()
+            .pop_front()
+            .expect("expected room request")
+    }
+}
+
+fn room_requests(requests: impl IntoIterator<Item = JoinedRoomsFuture>) -> Rc<dyn JoinedRooms> {
+    Rc::new(RoomRequests(RefCell::new(requests.into_iter().collect())))
+}
+
 struct FixedDiscovery(Result<HomeserverDiscoveryResult, HomeserverDiscoveryError>);
 
 impl HomeserverDiscovery for FixedDiscovery {
@@ -1759,6 +1910,7 @@ fn account_session_services(
         session_restorer,
         session_sign_out,
         local_matrix_data,
+        None,
     )
 }
 

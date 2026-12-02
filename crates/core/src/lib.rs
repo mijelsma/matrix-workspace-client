@@ -5,6 +5,8 @@ mod conversation_drafts;
 mod homeserver_discovery;
 mod homeserver_discovery_error;
 mod homeserver_discovery_result;
+mod joined_rooms;
+mod joined_rooms_error;
 mod local_matrix_data;
 mod local_matrix_data_error;
 mod local_matrix_data_status;
@@ -29,6 +31,8 @@ pub use conversation_drafts::ConversationDrafts;
 pub use homeserver_discovery::{HomeserverDiscovery, HomeserverDiscoveryFuture};
 pub use homeserver_discovery_error::HomeserverDiscoveryError;
 pub use homeserver_discovery_result::HomeserverDiscoveryResult;
+pub use joined_rooms::{JoinedRooms, JoinedRoomsFuture};
+pub use joined_rooms_error::JoinedRoomsError;
 pub use local_matrix_data::{
     LocalMatrixData, LocalMatrixDataStatusFuture, RemoveLocalMatrixDataFuture,
 };
