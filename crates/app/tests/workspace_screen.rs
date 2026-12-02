@@ -6,8 +6,9 @@ use gpui_kit::{
 };
 use matrix_workspace_client::{ComponentGallery, WorkspaceScreen, demo_presentation};
 use matrix_workspace_core::{
-    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
-    HomeserverDiscoveryResult, SignInCapabilities, SignInProvider,
+    AuthenticatedAccount, HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
+    HomeserverDiscoveryResult, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
+    SignInCapabilities, SignInProvider,
 };
 
 #[gpui_kit::test]
@@ -20,6 +21,7 @@ fn renders_desktop_and_narrow_workspace_layouts(cx: &mut TestAppContext) {
                     WorkspaceScreen::new(
                         demo_presentation(),
                         fixed_discovery(Ok(discovery_result())),
+                        fixed_authenticator(Ok(authenticated_account())),
                         window,
                         cx,
                     )
@@ -71,6 +73,7 @@ fn checks_a_homeserver_without_blocking_the_workspace(cx: &mut TestAppContext) {
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Ok(discovery_result())),
+                    fixed_authenticator(Ok(authenticated_account())),
                     window,
                     cx,
                 )
@@ -96,6 +99,7 @@ fn checks_a_homeserver_without_blocking_the_workspace(cx: &mut TestAppContext) {
             Some("Discovering and checking the server…")
         );
         assert_eq!(window.find_all("message-composer").len(), 1);
+        assert_eq!(window.find_all("password-sign-in").len(), 0);
     })
     .expect("workspace frame should render");
 
@@ -108,8 +112,224 @@ fn checks_a_homeserver_without_blocking_the_workspace(cx: &mut TestAppContext) {
                 "Server available at https://matrix.example.org/ · 2 Matrix versions · Sign in with password, GitLab"
             )
         );
+        assert_eq!(window.find_all("password-sign-in").len(), 1);
     })
     .expect("workspace success state should render");
+}
+
+#[gpui_kit::test]
+fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAppContext) {
+    for width in [1180., 620.] {
+        cx.update(gpui_kit::init);
+        let (authenticator, calls) = recording_authenticator(Ok(authenticated_account()));
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::open_window(window_options(width, 780.), cx, |window, cx| {
+                cx.new(|cx| {
+                    WorkspaceScreen::new(
+                        demo_presentation(),
+                        fixed_discovery(Ok(discovery_result())),
+                        authenticator,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("workspace test window should open")
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("homeserver-check", cx);
+        })
+        .expect("discovery should start");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find_all("password-sign-in").len(), 1);
+            window.click("matrix-username", cx);
+            window.input("@alice:example.org", cx);
+            assert_eq!(window.find("matrix-username").focused(), Some(true));
+            window.click("matrix-password", cx);
+            window.input("synthetic-password", cx);
+            assert_eq!(window.find("matrix-password").focused(), Some(true));
+            assert_eq!(
+                window.find("matrix-password").value(),
+                None,
+                "the password must stay out of accessibility and test output",
+            );
+            window.click("matrix-password-sign-in", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("password-sign-in-status").label(),
+                Some("Signing in securely…")
+            );
+        })
+        .expect("password sign-in should start");
+
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(calls.get(), 1);
+            assert_eq!(
+                window.find("password-sign-in-status").label(),
+                Some("Signed in as @alice:example.org")
+            );
+            assert_eq!(window.find_all("matrix-password").len(), 0);
+        })
+        .expect("authenticated state should render");
+    }
+}
+
+#[gpui_kit::test]
+fn rejects_empty_credentials_without_calling_the_adapter(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (authenticator, calls) = recording_authenticator(Ok(authenticated_account()));
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    fixed_discovery(Ok(discovery_result())),
+                    authenticator,
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("workspace test window should open")
+    });
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("homeserver-check", cx);
+    })
+    .expect("discovery should start");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("matrix-password-sign-in", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("password-sign-in-status").label(),
+            Some("Enter a username and password")
+        );
+        assert_eq!(calls.get(), 0);
+    })
+    .expect("local validation should render");
+}
+
+#[gpui_kit::test]
+fn checking_another_server_cancels_password_sign_in(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let cancelled = Rc::new(Cell::new(false));
+    let authenticator = Rc::new(PendingAuthenticator(cancelled.clone()));
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    fixed_discovery(Ok(discovery_result())),
+                    authenticator,
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("workspace test window should open")
+    });
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("homeserver-check", cx);
+    })
+    .expect("discovery should start");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("matrix-username", cx);
+        window.input("alice", cx);
+        window.click("matrix-password", cx);
+        window.input("synthetic-password", cx);
+        window.click("matrix-password-sign-in", cx);
+    })
+    .expect("sign-in should start");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("password-sign-in-status").label(),
+            Some("Signing in securely…")
+        );
+        window.click("homeserver-check", cx);
+    })
+    .expect("a new server check should start");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(cancelled.get());
+        assert_eq!(
+            window.find("password-sign-in-status").label(),
+            Some("Use your Matrix ID or username. The password is sent only to this homeserver.")
+        );
+    })
+    .expect("latest server state should own authentication");
+}
+
+#[gpui_kit::test]
+fn shows_safe_password_sign_in_failures(cx: &mut TestAppContext) {
+    for (width, error, expected) in [
+        (
+            1180.,
+            PasswordSignInError::InvalidCredentials,
+            "The username or password is incorrect",
+        ),
+        (
+            620.,
+            PasswordSignInError::ConnectionFailed,
+            "The homeserver could not be reached. Check the connection and try again",
+        ),
+    ] {
+        cx.update(gpui_kit::init);
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::open_window(window_options(width, 780.), cx, |window, cx| {
+                cx.new(|cx| {
+                    WorkspaceScreen::new(
+                        demo_presentation(),
+                        fixed_discovery(Ok(discovery_result())),
+                        fixed_authenticator(Err(error)),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("workspace test window should open")
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("homeserver-check", cx);
+        })
+        .expect("discovery should start");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("matrix-username", cx);
+            window.input("alice", cx);
+            window.click("matrix-password", cx);
+            window.input("synthetic-password", cx);
+            window.click("matrix-password-sign-in", cx);
+        })
+        .expect("sign-in should start");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("password-sign-in-status").label(),
+                Some(expected)
+            );
+        })
+        .expect("safe failure should render");
+    }
 }
 
 #[gpui_kit::test]
@@ -121,6 +341,7 @@ fn shows_safe_homeserver_errors(cx: &mut TestAppContext) {
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Err(HomeserverDiscoveryError::InvalidInput)),
+                    fixed_authenticator(Ok(authenticated_account())),
                     window,
                     cx,
                 )
@@ -155,7 +376,15 @@ fn a_new_check_cancels_the_previous_request(cx: &mut TestAppContext) {
     });
     let (window, _) = cx.update(|cx| {
         gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
-            cx.new(|cx| WorkspaceScreen::new(demo_presentation(), discovery, window, cx))
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    discovery,
+                    fixed_authenticator(Ok(authenticated_account())),
+                    window,
+                    cx,
+                )
+            })
         })
         .expect("workspace test window should open")
     });
@@ -212,6 +441,7 @@ fn shows_unavailable_and_unsupported_sign_in_methods(cx: &mut TestAppContext) {
                     WorkspaceScreen::new(
                         demo_presentation(),
                         fixed_discovery(Ok(result)),
+                        fixed_authenticator(Ok(authenticated_account())),
                         window,
                         cx,
                     )
@@ -229,6 +459,7 @@ fn shows_unavailable_and_unsupported_sign_in_methods(cx: &mut TestAppContext) {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("homeserver-status").label(), Some(expected));
+            assert_eq!(window.find_all("password-sign-in").len(), 0);
         })
         .expect("sign-in availability should render");
     }
@@ -250,6 +481,7 @@ fn renders_the_component_gallery(cx: &mut TestAppContext) {
         assert_eq!(window.find_all(("status-banner", 0usize)).len(), 1);
         assert_eq!(window.find_all(("status-banner", 1usize)).len(), 1);
         assert_eq!(window.find_all(("status-banner", 2usize)).len(), 1);
+        assert_eq!(window.find_all("password-sign-in").len(), 1);
     })
     .expect("gallery frame should render");
 }
@@ -270,6 +502,37 @@ impl HomeserverDiscovery for FixedDiscovery {
     fn discover(&self, _input: String) -> HomeserverDiscoveryFuture {
         let result = self.0.clone();
         Box::pin(async move { result })
+    }
+}
+
+struct FixedAuthenticator {
+    result: Result<AuthenticatedAccount, PasswordSignInError>,
+    calls: Rc<Cell<usize>>,
+}
+
+impl PasswordAuthenticator for FixedAuthenticator {
+    fn authenticate(
+        &self,
+        _request: matrix_workspace_core::PasswordSignInRequest,
+    ) -> PasswordSignInFuture {
+        self.calls.set(self.calls.get() + 1);
+        let result = self.result.clone();
+        Box::pin(async move { result })
+    }
+}
+
+struct PendingAuthenticator(Rc<Cell<bool>>);
+
+impl PasswordAuthenticator for PendingAuthenticator {
+    fn authenticate(
+        &self,
+        _request: matrix_workspace_core::PasswordSignInRequest,
+    ) -> PasswordSignInFuture {
+        let cancelled = DropSignal(self.0.clone());
+        Box::pin(async move {
+            let _cancelled = cancelled;
+            pending().await
+        })
     }
 }
 
@@ -306,6 +569,29 @@ fn fixed_discovery(
     result: Result<HomeserverDiscoveryResult, HomeserverDiscoveryError>,
 ) -> Rc<dyn HomeserverDiscovery> {
     Rc::new(FixedDiscovery(result))
+}
+
+fn fixed_authenticator(
+    result: Result<AuthenticatedAccount, PasswordSignInError>,
+) -> Rc<dyn PasswordAuthenticator> {
+    recording_authenticator(result).0
+}
+
+fn recording_authenticator(
+    result: Result<AuthenticatedAccount, PasswordSignInError>,
+) -> (Rc<dyn PasswordAuthenticator>, Rc<Cell<usize>>) {
+    let calls = Rc::new(Cell::new(0));
+    (
+        Rc::new(FixedAuthenticator {
+            result,
+            calls: calls.clone(),
+        }),
+        calls,
+    )
+}
+
+fn authenticated_account() -> AuthenticatedAccount {
+    AuthenticatedAccount::new("@alice:example.org".into())
 }
 
 fn discovery_result() -> HomeserverDiscoveryResult {

@@ -10,7 +10,7 @@ use gpui_kit::{Bounds, Point, WindowBounds, px, size};
 #[cfg(not(target_family = "wasm"))]
 use matrix_workspace_client::ComponentGallery;
 use matrix_workspace_client::{WorkspaceScreen, demo_presentation};
-use matrix_workspace_matrix::MatrixHomeserverDiscovery;
+use matrix_workspace_matrix::{MatrixHomeserverDiscovery, MatrixPasswordAuthenticator};
 
 #[cfg(not(target_family = "wasm"))]
 fn main() {
@@ -50,6 +50,7 @@ fn run(mode: RunMode) {
                             WorkspaceScreen::new(
                                 demo_presentation(),
                                 Rc::new(MatrixHomeserverDiscovery),
+                                Rc::new(MatrixPasswordAuthenticator::default()),
                                 window,
                                 cx,
                             )

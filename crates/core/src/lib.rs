@@ -1,16 +1,24 @@
+mod authenticated_account;
 mod homeserver_discovery;
 mod homeserver_discovery_error;
 mod homeserver_discovery_result;
 mod message;
+mod password_authenticator;
+mod password_sign_in_error;
+mod password_sign_in_request;
 mod room;
 mod sign_in_capabilities;
 mod sign_in_provider;
 mod workspace;
 
+pub use authenticated_account::AuthenticatedAccount;
 pub use homeserver_discovery::{HomeserverDiscovery, HomeserverDiscoveryFuture};
 pub use homeserver_discovery_error::HomeserverDiscoveryError;
 pub use homeserver_discovery_result::HomeserverDiscoveryResult;
 pub use message::Message;
+pub use password_authenticator::{PasswordAuthenticator, PasswordSignInFuture};
+pub use password_sign_in_error::PasswordSignInError;
+pub use password_sign_in_request::PasswordSignInRequest;
 pub use room::Room;
 pub use sign_in_capabilities::SignInCapabilities;
 pub use sign_in_provider::SignInProvider;

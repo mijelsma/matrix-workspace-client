@@ -4,18 +4,22 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{
     Context, Entity, IntoElement, Render, Task, Window, div, prelude::*, px, rgb, size,
 };
-use matrix_workspace_core::{HomeserverDiscovery, Message, WorkspaceSnapshot};
+use matrix_workspace_core::{
+    HomeserverDiscovery, Message, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInRequest, WorkspaceSnapshot,
+};
 
 use crate::{
     DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus,
     design::{
         components::{
-            SelectRoom, composer, conversation_header, conversation_sidebar, homeserver_connection,
-            message_row, status_banner, workspace_rail,
+            SelectRoom, SubmitPasswordSignIn, composer, conversation_header, conversation_sidebar,
+            homeserver_connection, message_row, password_sign_in, status_banner, workspace_rail,
         },
         tokens::{breakpoint, color, radius, space, typography},
     },
     homeserver_connection_state::HomeserverConnectionState,
+    password_sign_in_state::PasswordSignInState,
 };
 
 pub struct WorkspaceScreen {
@@ -32,12 +36,19 @@ pub struct WorkspaceScreen {
     homeserver_state: HomeserverConnectionState,
     homeserver_request: Option<Task<()>>,
     homeserver_request_id: u64,
+    password_authenticator: Rc<dyn PasswordAuthenticator>,
+    username_input: Entity<InputState>,
+    password_input: Entity<InputState>,
+    password_sign_in_state: PasswordSignInState,
+    password_request: Option<Task<()>>,
+    password_request_id: u64,
 }
 
 impl WorkspaceScreen {
     pub fn new(
         presentation: WorkspacePresentation,
         homeserver_discovery: Rc<dyn HomeserverDiscovery>,
+        password_authenticator: Rc<dyn PasswordAuthenticator>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -58,6 +69,13 @@ impl WorkspaceScreen {
         let homeserver_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("matrix.org or https://matrix.example.com")
         });
+        let username_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("@you:example.org or username"));
+        let password_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Password")
+                .masked(true)
+        });
 
         Self {
             workspace,
@@ -73,6 +91,12 @@ impl WorkspaceScreen {
             homeserver_state: HomeserverConnectionState::Idle,
             homeserver_request: None,
             homeserver_request_id: 0,
+            password_authenticator,
+            username_input,
+            password_input,
+            password_sign_in_state: PasswordSignInState::Idle,
+            password_request: None,
+            password_request_id: 0,
         }
     }
 
@@ -88,7 +112,8 @@ impl WorkspaceScreen {
         cx.notify();
     }
 
-    fn connect_homeserver(&mut self, cx: &mut Context<Self>) {
+    fn connect_homeserver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_password_sign_in(window, cx);
         let input = self.homeserver_input.read(cx).value().to_string();
         let discovery = self.homeserver_discovery.clone();
         self.homeserver_request_id = self.homeserver_request_id.wrapping_add(1);
@@ -108,6 +133,77 @@ impl WorkspaceScreen {
                 cx.notify();
             });
         }));
+    }
+
+    fn reset_password_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password_request_id = self.password_request_id.wrapping_add(1);
+        self.password_request = None;
+        self.password_sign_in_state = PasswordSignInState::Idle;
+        self.username_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.password_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn sign_in_with_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password_request_id = self.password_request_id.wrapping_add(1);
+        let request_id = self.password_request_id;
+        self.password_request = None;
+
+        let Some(homeserver) = self.password_homeserver().map(str::to_owned) else {
+            self.password_sign_in_state =
+                PasswordSignInState::Failed(PasswordSignInError::UnsupportedServer);
+            cx.notify();
+            return;
+        };
+        let request = PasswordSignInRequest::new(
+            homeserver,
+            self.username_input.read(cx).value().to_string(),
+            self.password_input.read(cx).value().to_string(),
+        );
+        let request = match request {
+            Ok(request) => request,
+            Err(error) => {
+                self.password_sign_in_state = PasswordSignInState::Failed(error);
+                cx.notify();
+                return;
+            }
+        };
+
+        // The adapter owns the request copy from here; clear the presentation
+        // state immediately so a secret is not retained after submission.
+        self.password_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.password_sign_in_state = PasswordSignInState::SigningIn;
+        cx.notify();
+
+        let authenticator = self.password_authenticator.clone();
+        self.password_request = Some(cx.spawn(async move |screen, cx| {
+            let result = authenticator.authenticate(request).await;
+            let _ = screen.update(cx, |screen, cx| {
+                if screen.password_request_id != request_id {
+                    return;
+                }
+                screen.password_sign_in_state = match result {
+                    Ok(account) => PasswordSignInState::Authenticated(account),
+                    Err(error) => PasswordSignInState::Failed(error),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    fn password_homeserver(&self) -> Option<&str> {
+        match &self.homeserver_state {
+            HomeserverConnectionState::Available(result)
+                if result
+                    .sign_in_capabilities()
+                    .is_some_and(|capabilities| capabilities.password_supported()) =>
+            {
+                Some(result.resolved_homeserver())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -130,14 +226,20 @@ impl Render for WorkspaceScreen {
         let workspace_name = self.workspace.name.clone();
         let rooms = self.workspace.rooms().to_vec();
         let unread_count = self.workspace.total_unread_count();
+        let password_sign_in_available = self.password_homeserver().is_some();
         let entity = cx.entity();
         let on_select: SelectRoom = Rc::new(move |room_id, window, cx| {
             entity.update(cx, |screen, cx| screen.select_room(room_id, window, cx));
         });
         let entity = cx.entity();
-        let on_connect = Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-            entity.update(cx, |screen, cx| screen.connect_homeserver(cx));
+        let on_connect = Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+            entity.update(cx, |screen, cx| screen.connect_homeserver(window, cx));
         });
+        let entity = cx.entity();
+        let on_password_sign_in: SubmitPasswordSignIn =
+            Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+                entity.update(cx, |screen, cx| screen.sign_in_with_password(window, cx));
+            });
 
         div()
             .id("workspace-shell")
@@ -210,6 +312,15 @@ impl Render for WorkspaceScreen {
                                 is_narrow,
                                 on_connect,
                             ))
+                            .children(password_sign_in_available.then(|| {
+                                password_sign_in(
+                                    self.username_input.clone(),
+                                    self.password_input.clone(),
+                                    self.password_sign_in_state.clone(),
+                                    is_narrow,
+                                    on_password_sign_in,
+                                )
+                            }))
                             .child(if messages.is_empty() {
                                 empty_conversation(room_name.clone()).into_any_element()
                             } else {

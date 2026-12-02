@@ -1,24 +1,28 @@
 use std::rc::Rc;
 
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{
     Context, Entity, FontWeight, IntoElement, Render, TestSupportExt as _, Window, div, prelude::*,
     px, rgb,
 };
+use matrix_workspace_core::PasswordSignInError;
 
 use crate::{
     WorkspaceStatus, demo_presentation,
     design::{
         components::{
             SelectRoom, composer, conversation_header, conversation_sidebar, message_row,
-            status_banner,
+            password_sign_in, status_banner,
         },
-        tokens::{color, radius, space, typography},
+        tokens::{breakpoint, color, radius, space, typography},
     },
+    password_sign_in_state::PasswordSignInState,
 };
 
 pub struct ComponentGallery {
     composer: Entity<TextareaState>,
+    username: Entity<InputState>,
+    password: Entity<InputState>,
 }
 
 impl ComponentGallery {
@@ -29,12 +33,20 @@ impl ComponentGallery {
                     .placeholder("Message #design-system")
                     .rows(2)
             }),
+            username: cx
+                .new(|cx| InputState::new(window, cx).placeholder("@you:example.org or username")),
+            password: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Password")
+                    .masked(true)
+            }),
         }
     }
 }
 
 impl Render for ComponentGallery {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let is_narrow = window.viewport_size().width < px(breakpoint::NARROW);
         let presentation = demo_presentation();
         let workspace = presentation.workspace();
         let selected_room = workspace
@@ -99,6 +111,21 @@ impl Render for ComponentGallery {
                     .child(status_banner(WorkspaceStatus::Preview))
                     .child(status_banner(WorkspaceStatus::Offline))
                     .child(status_banner(WorkspaceStatus::Error)),
+            ))
+            .child(section(
+                "Authentication",
+                div()
+                    .overflow_hidden()
+                    .rounded(px(radius::MD))
+                    .border_1()
+                    .border_color(rgb(color::BORDER))
+                    .child(password_sign_in(
+                        self.username.clone(),
+                        self.password.clone(),
+                        PasswordSignInState::Failed(PasswordSignInError::InvalidCredentials),
+                        is_narrow,
+                        Rc::new(|_, _| {}),
+                    )),
             ))
             .child(section(
                 "Sidebar",
