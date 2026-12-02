@@ -5512,6 +5512,7 @@ dependencies = [
  "matrix-workspace-core",
  "matrix-workspace-matrix",
  "tempfile",
+ "tokio",
  "wasm-bindgen",
  "web-sys",
 ]

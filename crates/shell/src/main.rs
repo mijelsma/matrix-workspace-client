@@ -3,6 +3,8 @@
 #[cfg_attr(target_family = "wasm", path = "browser_appearance_store.rs")]
 #[cfg_attr(not(target_family = "wasm"), path = "native_appearance_store.rs")]
 mod appearance_store;
+#[cfg(not(target_family = "wasm"))]
+mod native_runtime;
 mod workspace_assets;
 
 #[cfg(target_family = "wasm")]
@@ -32,8 +34,8 @@ const _: () = assert!(
 );
 
 #[cfg(not(target_family = "wasm"))]
-fn main() {
-    run(RunMode::from_args());
+fn main() -> std::io::Result<()> {
+    native_runtime::run_with_io(|| run(RunMode::from_args()))
 }
 
 #[cfg(target_family = "wasm")]
