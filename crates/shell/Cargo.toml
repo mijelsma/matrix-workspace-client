@@ -1,0 +1,23 @@
+[package]
+name = "matrix-workspace-shell"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "matrix-workspace-client"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+matrix-workspace-client.workspace = true
+matrix-workspace-matrix.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+epaint_default_fonts.workspace = true
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

@@ -1,18 +1,21 @@
 use std::{collections::HashMap, rc::Rc};
 
-use gpui_kit::component::input::TextareaState;
-use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px, rgb, size};
-use matrix_workspace_core::{Message, WorkspaceSnapshot};
+use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::{
+    Context, Entity, IntoElement, Render, Task, Window, div, prelude::*, px, rgb, size,
+};
+use matrix_workspace_core::{HomeserverDiscovery, Message, WorkspaceSnapshot};
 
 use crate::{
     DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus,
     design::{
         components::{
-            SelectRoom, composer, conversation_header, conversation_sidebar, message_row,
-            status_banner, workspace_rail,
+            SelectRoom, composer, conversation_header, conversation_sidebar, homeserver_connection,
+            message_row, status_banner, workspace_rail,
         },
         tokens::{breakpoint, color, radius, space, typography},
     },
+    homeserver_connection_state::HomeserverConnectionState,
 };
 
 pub struct WorkspaceScreen {
@@ -24,11 +27,17 @@ pub struct WorkspaceScreen {
     status: Option<WorkspaceStatus>,
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
     composer: Entity<TextareaState>,
+    homeserver_discovery: Rc<dyn HomeserverDiscovery>,
+    homeserver_input: Entity<InputState>,
+    homeserver_state: HomeserverConnectionState,
+    homeserver_request: Option<Task<()>>,
+    homeserver_request_id: u64,
 }
 
 impl WorkspaceScreen {
     pub fn new(
         presentation: WorkspacePresentation,
+        homeserver_discovery: Rc<dyn HomeserverDiscovery>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -46,6 +55,9 @@ impl WorkspaceScreen {
                 .placeholder(placeholder)
                 .rows(2)
         });
+        let homeserver_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("matrix.org or https://matrix.example.com")
+        });
 
         Self {
             workspace,
@@ -56,6 +68,11 @@ impl WorkspaceScreen {
             status,
             timeline_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
             composer,
+            homeserver_discovery,
+            homeserver_input,
+            homeserver_state: HomeserverConnectionState::Idle,
+            homeserver_request: None,
+            homeserver_request_id: 0,
         }
     }
 
@@ -69,6 +86,28 @@ impl WorkspaceScreen {
             state.set_placeholder(placeholder, window, cx)
         });
         cx.notify();
+    }
+
+    fn connect_homeserver(&mut self, cx: &mut Context<Self>) {
+        let input = self.homeserver_input.read(cx).value().to_string();
+        let discovery = self.homeserver_discovery.clone();
+        self.homeserver_request_id = self.homeserver_request_id.wrapping_add(1);
+        let request_id = self.homeserver_request_id;
+        self.homeserver_state = HomeserverConnectionState::Checking;
+        cx.notify();
+
+        // Replacing the owned GPUI task cancels an older request. The request id
+        // also rejects a result that completes while cancellation is observed.
+        self.homeserver_request = Some(cx.spawn(async move |screen, cx| {
+            let result = discovery.discover(input).await;
+            let _ = screen.update(cx, |screen, cx| {
+                if screen.homeserver_request_id != request_id {
+                    return;
+                }
+                screen.homeserver_state = result.into();
+                cx.notify();
+            });
+        }));
     }
 }
 
@@ -94,6 +133,10 @@ impl Render for WorkspaceScreen {
         let entity = cx.entity();
         let on_select: SelectRoom = Rc::new(move |room_id, window, cx| {
             entity.update(cx, |screen, cx| screen.select_room(room_id, window, cx));
+        });
+        let entity = cx.entity();
+        let on_connect = Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+            entity.update(cx, |screen, cx| screen.connect_homeserver(cx));
         });
 
         div()
@@ -161,6 +204,12 @@ impl Render for WorkspaceScreen {
                                 is_narrow,
                             ))
                             .children(self.status.map(status_banner))
+                            .child(homeserver_connection(
+                                self.homeserver_input.clone(),
+                                self.homeserver_state.clone(),
+                                is_narrow,
+                                on_connect,
+                            ))
                             .child(if messages.is_empty() {
                                 empty_conversation(room_name.clone()).into_any_element()
                             } else {

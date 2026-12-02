@@ -2,6 +2,7 @@
 
 #[cfg(target_family = "wasm")]
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use gpui_kit::{AppContext as _, WindowOptions};
 #[cfg(not(target_family = "wasm"))]
@@ -9,6 +10,7 @@ use gpui_kit::{Bounds, Point, WindowBounds, px, size};
 #[cfg(not(target_family = "wasm"))]
 use matrix_workspace_client::ComponentGallery;
 use matrix_workspace_client::{WorkspaceScreen, demo_presentation};
+use matrix_workspace_matrix::MatrixHomeserverDiscovery;
 
 #[cfg(not(target_family = "wasm"))]
 fn main() {
@@ -44,7 +46,14 @@ fn run(mode: RunMode) {
                 }
                 _ => {
                     gpui_kit::open_window(mode.window_options(), cx, |window, cx| {
-                        cx.new(|cx| WorkspaceScreen::new(demo_presentation(), window, cx))
+                        cx.new(|cx| {
+                            WorkspaceScreen::new(
+                                demo_presentation(),
+                                Rc::new(MatrixHomeserverDiscovery),
+                                window,
+                                cx,
+                            )
+                        })
                     })
                     .expect("failed to open the workspace");
                 }

@@ -8,10 +8,11 @@ and remain responsive with large histories. GPUI renders application-owned state
 it does not own Matrix protocol state.
 
 In the current implementation, `crates/core` contains deterministic workspace
-domain snapshots, `crates/app` renders a native demonstration shell, and
-`crates/matrix` owns a credential-free Matrix SDK homeserver probe. Login, SDK
-persistence, encryption, sync, sending, browser startup, and release packaging
-are not implemented or runtime-verified.
+domain snapshots and the homeserver-discovery port, `crates/app` renders the
+shared GPUI workspace, `crates/matrix` implements credential-free discovery and
+platform-specific persistent SDK stores, and `crates/shell` composes the concrete
+desktop/web executable. Login, session restoration, sync, sending, production
+encryption/recovery, and release packaging are not implemented or verified.
 
 Reconfirm this snapshot against the current commit when starting work. These
 documents are not independent verification of code, skill implementations, or CI.
@@ -44,27 +45,36 @@ transitive, runtime, or semantic boundaries unless it actually checks them.
 
 ### `crates/core`
 
-Plain Rust domain types for workspace, room, and message snapshots. It has no GUI,
-networking, storage, or Matrix dependency. Its behavior is deterministic and unit
-tested.
+Plain Rust domain types for workspace, room, and message snapshots plus
+application-owned infrastructure ports and SDK-independent results. It has no
+GUI, networking, storage, or Matrix dependency. Its behavior is deterministic
+and unit tested.
 
 ### `crates/app`
 
-GPUI presentation and executable. GPUI Kit supplies the compatible GPUI family.
-The current demonstration shell uses a bounded virtual list with estimated
-variable row heights, selectable GPUI Kit text, a real multiline textarea, and
-shared desktop/narrow layouts. Headless tests and macOS visual inspection cover a
-representative slice; large-history position preservation, manual selection/copy,
-keyboard traversal, IME/accessibility behavior, and browser runtime remain unproven.
+GPUI presentation. GPUI Kit supplies the compatible GPUI family. The workspace
+uses a bounded virtual list with estimated variable row heights, selectable GPUI
+Kit text, real input controls, and shared desktop/narrow layouts. It invokes only
+application-owned ports; concrete adapters are injected by the shell. Headless
+tests and macOS visual inspection cover a representative slice; large-history
+position preservation, manual selection/copy, keyboard traversal, and broader
+IME/accessibility behavior remain unproven.
 
 ### `crates/matrix`
 
-Matrix SDK infrastructure. Its current probe resolves a server name or secure
+Matrix SDK infrastructure. Its discovery adapter resolves a server name or secure
 homeserver URL, follows Matrix client discovery, validates supported protocol
-versions, and returns SDK-independent values. It rejects URL credentials and does
-not authenticate, persist a session, sync, or expose SDK event/room types. Native
-tests use local synthetic servers; a public homeserver probe is manual evidence,
-not an availability guarantee.
+versions, and returns SDK-independent values. Its persistent client factory uses
+encrypted SQLite stores natively and IndexedDB in the browser. It rejects URL
+credentials and does not authenticate, restore a session, sync, or expose SDK
+event/room types. Native tests use local synthetic servers; a public homeserver
+probe is manual evidence, not an availability guarantee.
+
+### `crates/shell`
+
+Desktop and browser composition root. It owns concrete wiring between the GPUI
+presentation and Matrix infrastructure, while direct Matrix SDK and ORM
+dependencies are rejected by the architecture check.
 
 ### `xtask`
 

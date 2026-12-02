@@ -1,6 +1,7 @@
 mod component_gallery;
 mod demo;
 mod design;
+mod homeserver_connection_state;
 mod presentation;
 mod workspace_screen;
 

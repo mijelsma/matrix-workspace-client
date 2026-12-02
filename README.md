@@ -6,35 +6,41 @@ A fast, native, desktop-first Matrix client with a familiar workspace interface.
 
 This repository is at its first bootstrap milestone. It currently provides:
 
-- a runnable native GPUI application;
+- runnable native and browser GPUI applications;
 - a Slack-style workspace and conversation shell;
 - shared UI tokens/components, responsive desktop/narrow layouts, and a real
   multiline GPUI Kit composer;
 - a virtualized synthetic-data timeline and lightweight component gallery;
-- a UI-independent Rust domain model with tests.
+- a UI-independent Rust domain model with tests;
+- credential-free homeserver discovery from the workspace shell, backed by
+  matrix-rust-sdk; and
+- platform-specific persistent Matrix SDK store configuration with encryption
+  support, ready for the later authentication/session flow.
 
-It does **not** yet connect to Matrix. Login, synchronization, local persistence, encryption, message sending, and calls are not implemented or verified. GitHub [Milestones](https://github.com/mijelsma/matrix-workspace-client/milestones) and linked Issues are the planning source of truth; [docs/roadmap.md](docs/roadmap.md) is a navigation index.
+It does **not** yet authenticate, restore a session, synchronize rooms, send
+messages, or prove production encryption/recovery. The current connection check
+sends no credentials. GitHub [Milestones](https://github.com/mijelsma/matrix-workspace-client/milestones) and linked Issues are the planning source of truth; [docs/roadmap.md](docs/roadmap.md) is a navigation index.
 
 ## Technology
 
 - Rust 1.100.1 (pinned)
 - [GPUI Kit 0.12.0](https://github.com/longbridge/gpui-kit), which supplies its compatible GPUI version
-- [matrix-rust-sdk 0.20.0](https://github.com/matrix-org/matrix-rust-sdk) for the future Matrix adapter
+- [matrix-rust-sdk 0.20.0](https://github.com/matrix-org/matrix-rust-sdk) for Matrix infrastructure
 
 ## Run locally
 
 Install Rust with `rustup`, then run:
 
 ```sh
-cargo run -p matrix-workspace-client
+cargo run -p matrix-workspace-shell
 ```
 
 The bundled content is synthetic and isolated from production integrations. Use
 the focused development views with:
 
 ```sh
-cargo run -p matrix-workspace-client -- --narrow
-cargo run -p matrix-workspace-client -- --gallery
+cargo run -p matrix-workspace-shell -- --narrow
+cargo run -p matrix-workspace-shell -- --gallery
 ```
 
 Probe Matrix homeserver discovery without credentials:
@@ -57,7 +63,9 @@ does not add a separate JavaScript frontend.
 The current UI direction and feedback questions are in
 [docs/design/ui-direction.md](docs/design/ui-direction.md).
 
-Fast draft feedback and the required pre-review gate:
+Use the fast local gate during development. The complete gate is reserved for
+the 0.1.0 release-readiness check or an explicit owner request while automatic
+CI is paused:
 
 ```sh
 cargo xtask fast

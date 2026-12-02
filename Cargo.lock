@@ -5425,10 +5425,8 @@ dependencies = [
 name = "matrix-workspace-client"
 version = "0.1.0"
 dependencies = [
- "epaint_default_fonts",
  "gpui-kit",
  "matrix-workspace-core",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -5440,11 +5438,23 @@ name = "matrix-workspace-matrix"
 version = "0.1.0"
 dependencies = [
  "matrix-sdk",
+ "matrix-workspace-core",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
  "wiremock",
+]
+
+[[package]]
+name = "matrix-workspace-shell"
+version = "0.1.0"
+dependencies = [
+ "epaint_default_fonts",
+ "gpui-kit",
+ "matrix-workspace-client",
+ "matrix-workspace-matrix",
+ "wasm-bindgen",
 ]
 
 [[package]]

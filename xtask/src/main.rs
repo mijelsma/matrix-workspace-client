@@ -150,7 +150,7 @@ fn wasm() -> Result<(), Box<dyn Error>> {
         &[
             "check",
             "--package",
-            "matrix-workspace-client",
+            "matrix-workspace-shell",
             "--bin",
             "matrix-workspace-client",
             "--target",
@@ -248,6 +248,22 @@ fn check_dependency_rules(dependencies: &BTreeMap<String, Vec<String>>) -> Resul
         );
     }
 
+    let shell = dependencies
+        .get("matrix-workspace-shell")
+        .ok_or("missing matrix-workspace-shell package")?;
+    reject(
+        "matrix-workspace-shell",
+        shell,
+        &["matrix-sdk", "diesel", "sea-orm", "sqlx"],
+    )?;
+    for required in ["matrix-workspace-client", "matrix-workspace-matrix"] {
+        if !shell.iter().any(|dependency| dependency == required) {
+            return Err(format!(
+                "matrix-workspace-shell must compose the {required} package"
+            ));
+        }
+    }
+
     Ok(())
 }
 
@@ -321,7 +337,15 @@ mod tests {
             ),
             (
                 "matrix-workspace-matrix".to_owned(),
-                vec!["matrix-sdk".to_owned()],
+                vec!["matrix-sdk".to_owned(), "matrix-workspace-core".to_owned()],
+            ),
+            (
+                "matrix-workspace-shell".to_owned(),
+                vec![
+                    "gpui-kit".to_owned(),
+                    "matrix-workspace-client".to_owned(),
+                    "matrix-workspace-matrix".to_owned(),
+                ],
             ),
         ])
     }
