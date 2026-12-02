@@ -54,3 +54,11 @@ commits, and PR link correctly.
 
 A local pass, open PR, approval, merge, and release are different states. Human
 control begins no later than merge.
+
+This stop condition ends one issue-to-PR execution; it is not a default reason for
+the orchestrating agent to idle. After handing off the review-ready PR, invoke
+`$matrix-plan-work` for the next unblocked, non-overlapping issue when fewer than
+two unmerged work PRs are open. Start independent work from `main`; stack only a
+task that genuinely depends on the unmerged PR. Keep each issue on its own branch
+and PR, continue following CI and review on both, and never cross the human-only
+merge boundary.

@@ -64,6 +64,13 @@ Detailed architecture and health rules are in
 - After every push, inspect actual CI and review results, fix actionable findings,
   and update the PR. Use bounded retries; fix deterministic failures before
   retrying. An infrastructure/flaky-test retry needs a stated reason and limit.
+- A review-ready PR completes one issue; it does not normally make the agent idle.
+  Keep at most two unmerged work PRs open. When capacity remains, immediately
+  select the next unblocked, non-overlapping issue: branch independent work from
+  `main`, and stack only work that genuinely depends on an unmerged PR. Continue
+  following every open PR's CI and review. Pause only for a real product decision,
+  external blocker, destructive action, permission boundary, or the two-PR limit;
+  merge and release decisions remain human-only.
 
 ## Mandatory execution and review gates
 
