@@ -10,12 +10,12 @@ promise that every client auto-loads them.
 | Skill | Use it when |
 | --- | --- |
 | `matrix-plan-work` | discovering, refining, prioritizing, or creating GitHub issues |
-| `matrix-issue-to-pr` | claiming an issue and implementing a focused draft PR |
+| `matrix-issue-to-pr` | claiming an issue and implementing a focused review-ready PR |
 | `matrix-architecture` | designing or reviewing boundaries, state, reuse, and codebase health |
 | `matrix-ui` | implementing and visually reviewing the shared workspace interface |
 | `matrix-verify` | choosing automated checks and recording runtime/platform evidence |
 | `matrix-follow-pr` | inspecting and repairing CI or review findings after a push |
-| `matrix-full-stop` | composing the workflow through a review-ready draft PR |
+| `matrix-full-stop` | composing the workflow through a review-ready PR |
 
 The follow-through and end-to-end operating pattern is adapted from SolidCraft's
 skills, which in turn adapt tstack material by Theo Browne. The applicable MIT

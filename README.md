@@ -40,13 +40,14 @@ cargo run -p matrix-workspace-client -- --gallery
 The current UI direction and feedback questions are in
 [docs/design/ui-direction.md](docs/design/ui-direction.md).
 
-Required local gate:
+Fast draft feedback and the required pre-review gate:
 
 ```sh
+cargo xtask fast
 cargo xtask ci
 ```
 
-This verifies formatting, Clippy, workspace tests, the skill/router structure, stable-Rust WASM compilation, and Cargo dependency boundaries. It does not replace target-specific runtime checks. See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [docs/architecture.md](docs/architecture.md) before making a change.
+The fast command checks formatting, native workspace compilation, the skill/router structure, and Cargo dependency boundaries. The full command additionally verifies Clippy, workspace tests, and stable-Rust WASM compilation before a pull request is marked ready. Neither replaces target-specific runtime checks. See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [docs/architecture.md](docs/architecture.md) before making a change.
 
 ## License
 

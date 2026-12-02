@@ -1,9 +1,9 @@
 ---
 name: matrix-issue-to-pr
-description: Claim and implement one Matrix Workspace Client GitHub issue as a focused, verified draft pull request. Use when authorized work has clear acceptance criteria and must proceed from issue through branch, implementation, checks, push, and linked PR.
+description: Claim and implement one Matrix Workspace Client GitHub issue as a focused, verified, review-ready pull request. Use when authorized work has clear acceptance criteria and must proceed from issue through branch, implementation, checks, push, and linked PR.
 ---
 
-# Issue to draft pull request
+# Issue to review-ready pull request
 
 Own one issue and one coherent topic. Stop before merge, release, or deployment.
 
@@ -58,7 +58,7 @@ Update callers, tests, and docs to the final design. Temporary compatibility cod
 requires a real compatibility need and a linked removal condition. Run
 `$matrix-architecture` explicitly; a passing build does not prove maintainability.
 
-## 5. Verify and file the draft PR
+## 5. Verify and prepare the pull request
 
 Use `$matrix-verify` to select risk-appropriate checks. At minimum run:
 
@@ -66,7 +66,7 @@ Use `$matrix-verify` to select risk-appropriate checks. At minimum run:
 cargo xtask ci
 ```
 
-Record exact results and limitations. Push coherent commits and open/update a
+Record exact results and limitations. Push coherent commits and open/update the
 draft PR with:
 
 - `Closes #<issue>` only when the PR fully resolves it; otherwise `Part of #...`;
@@ -81,5 +81,9 @@ draft PR with:
 For visible UI changes, include representative synthetic-data screenshots when
 possible and distinguish headless rendering from actual visual/interaction review.
 
-Then invoke `$matrix-follow-pr`. Do not call self-review independent review, and
-never merge, enable auto-merge, publish, release, or deploy.
+Once the complete local gate passes on the current head, mark the pull request
+ready for review and invoke `$matrix-follow-pr` so the ready-only full CI and
+review results are handled. If an actionable failure requires another repair,
+return the pull request to draft until the repaired head passes the local gate.
+Do not call self-review independent review, and never merge, enable auto-merge,
+publish, release, or deploy.

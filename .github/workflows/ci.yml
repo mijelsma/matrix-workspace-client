@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   push:
     branches: [main]
 
@@ -13,8 +14,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  fast:
+    name: Fast gate
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - run: rustup show active-toolchain
+      - run: cargo xtask fast
+
   quality:
     name: Repository gate
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -32,6 +51,7 @@ jobs:
 
   platform-check:
     name: Check ${{ matrix.os }}
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     strategy:
       fail-fast: false
       matrix:

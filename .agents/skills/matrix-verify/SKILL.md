@@ -25,7 +25,15 @@ homeserver, encryption store, identity provider, browser, or operating system.
 
 ## Standard gate
 
-Run the pinned toolchain from the repository root:
+Use the fast gate for feedback while a pull request remains a draft:
+
+```sh
+cargo xtask fast
+```
+
+It checks formatting, native workspace compilation, project skill/router
+consistency, and Cargo dependency boundaries. Run the complete pinned-toolchain
+gate before marking the pull request ready for review:
 
 ```sh
 cargo xtask ci
@@ -36,13 +44,17 @@ project skill/router validation, stable `wasm32-unknown-unknown` compilation for
 the web-capable library, and Cargo dependency-boundary checks. Install the target with
 `rustup target add wasm32-unknown-unknown` when the command reports it missing.
 
-Run narrower affected checks during development, then the full gate before review.
-Never change assertions to match a bug, disable a meaningful check, suppress a
-failure, or fabricate a result. Rerun affected checks after each repair.
+GitHub runs the fast gate for draft pull requests. Marking a pull request ready
+triggers the complete macOS gate plus Linux and Windows compilation; later pushes
+while ready rerun both tiers. Run narrower affected checks during development,
+then the full local gate before review. Never change assertions to match a bug,
+disable a meaningful check, suppress a failure, or fabricate a result. Rerun
+affected checks after each repair.
 
 ## Platform coverage
 
-- macOS CI runs the full gate and can compile native application code.
+- macOS CI runs the fast gate for drafts and the full gate once a pull request is
+  ready; both can compile native application code.
 - Linux and Windows CI compile the workspace; this is not runtime verification.
 - WASM compilation proves type/link compatibility for the checked target only. It
   does not prove browser startup, DOM/canvas integration, input, storage, worker,
