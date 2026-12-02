@@ -55,7 +55,7 @@ pub fn demo_presentation() -> WorkspacePresentation {
             "$review",
             "Sam Rivera",
             "09:55",
-            "Ready for a visual pass. I would check hierarchy, message density, the sidebar selection, and whether the preview banner is informative without becoming noisy.",
+            "Ready for a visual pass. Browser fallback should keep 日本語, 简体中文, 繁體中文, and 한국어 readable alongside the Latin interface.",
         ),
     ];
     let rooms = vec![

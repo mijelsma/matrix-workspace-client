@@ -85,3 +85,7 @@ The fast command checks formatting, native workspace compilation, the skill/rout
 ## License
 
 Matrix Workspace Client is free software licensed under the GNU Affero General Public License v3.0 only (`AGPL-3.0-only`).
+
+The browser bundle includes Noto Sans CJK under the SIL Open Font License 1.1.
+Its license and pinned source details are in
+[`crates/shell/assets/fonts`](crates/shell/assets/fonts).

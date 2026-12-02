@@ -63,8 +63,10 @@ multiline Unicode/emoji input, and text-composition commit through the real
 components. Served Chrome evidence proves visible drag selection and preserves the
 exact composed value in its platform textarea. Large-history position preservation,
 browser shortcut copy, keyboard traversal, manual platform-IME coverage, and broader
-accessibility behavior remain unproven. Browser CJK glyph fallback is tracked by
-#61 and must not be inferred from correct input-state storage.
+accessibility behavior remain unproven. The WASM shell registers one shared Noto
+Sans CJK collection so timeline and input components use the same fallback path.
+Native targets continue to use platform fonts; no presentation component owns its
+own CJK override.
 
 ### `crates/matrix`
 

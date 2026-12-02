@@ -12,6 +12,17 @@ use matrix_workspace_client::ComponentGallery;
 use matrix_workspace_client::{AccountSessionServices, WorkspaceScreen, demo_presentation};
 use matrix_workspace_matrix::{MatrixAccountSession, MatrixHomeserverDiscovery};
 
+#[cfg(target_family = "wasm")]
+const NOTO_SANS_CJK_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansCJK-Regular.ttc");
+#[cfg(target_family = "wasm")]
+const _: () = assert!(
+    NOTO_SANS_CJK_REGULAR.len() == 19_484_784
+        && NOTO_SANS_CJK_REGULAR[0] == b't'
+        && NOTO_SANS_CJK_REGULAR[1] == b't'
+        && NOTO_SANS_CJK_REGULAR[2] == b'c'
+        && NOTO_SANS_CJK_REGULAR[3] == b'f'
+);
+
 #[cfg(not(target_family = "wasm"))]
 fn main() {
     run(RunMode::from_args());
@@ -72,11 +83,17 @@ fn run(mode: RunMode) {
 #[cfg(target_family = "wasm")]
 fn load_web_fonts(cx: &gpui_kit::App) {
     cx.text_system()
-        .add_fonts(vec![
-            Cow::Borrowed(epaint_default_fonts::UBUNTU_LIGHT),
-            Cow::Borrowed(epaint_default_fonts::HACK_REGULAR),
-        ])
+        .add_fonts(web_fonts())
         .expect("failed to load browser fonts");
+}
+
+#[cfg(target_family = "wasm")]
+fn web_fonts() -> Vec<Cow<'static, [u8]>> {
+    vec![
+        Cow::Borrowed(epaint_default_fonts::UBUNTU_LIGHT),
+        Cow::Borrowed(epaint_default_fonts::HACK_REGULAR),
+        Cow::Borrowed(NOTO_SANS_CJK_REGULAR),
+    ]
 }
 
 #[cfg(not(target_family = "wasm"))]

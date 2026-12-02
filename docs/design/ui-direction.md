@@ -95,8 +95,11 @@ design tokens and may change after runtime feedback.
 
 ## Typography and spacing
 
-- Use the platform UI sans-serif through GPUI Kit. Avoid introducing a bundled font
-  until licensing, web loading, and cross-platform metrics have been verified.
+- Native builds use the platform UI sans-serif through GPUI Kit. The browser shell
+  registers Ubuntu for Latin UI text, Hack for monospace text, and the shared Noto
+  Sans CJK collection as its CJK fallback. Keep provenance, license, checksum, and
+  measured payload impact beside the asset; do not add per-screen font copies or
+  overrides.
 - Base body text: 15 px with roughly 21 px line height. Sender names: 14–15 px
   semibold. Metadata: 12 px. Section labels: 11–12 px semibold. Conversation title:
   17–18 px semibold.
