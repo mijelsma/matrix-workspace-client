@@ -8,7 +8,9 @@ use matrix_workspace_client::{ComponentGallery, WorkspaceScreen, demo_presentati
 use matrix_workspace_core::{
     AuthenticatedAccount, HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
     HomeserverDiscoveryResult, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SignInCapabilities, SignInProvider,
+    RemoteSignOutStatus, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignInCapabilities, SignInProvider, SignOutError, SignOutFuture,
+    SignOutOutcome,
 };
 
 #[gpui_kit::test]
@@ -23,6 +25,7 @@ fn renders_desktop_and_narrow_workspace_layouts(cx: &mut TestAppContext) {
                         fixed_discovery(Ok(discovery_result())),
                         fixed_authenticator(Ok(authenticated_account())),
                         no_session_restorer(),
+                        no_session_sign_out(),
                         window,
                         cx,
                     )
@@ -77,6 +80,7 @@ fn restores_a_saved_account_before_showing_sign_in(cx: &mut TestAppContext) {
                     fixed_discovery(Ok(discovery_result())),
                     fixed_authenticator(Ok(authenticated_account())),
                     fixed_session_restorer(Ok(Some(authenticated_account()))),
+                    fixed_session_sign_out(Ok(SignOutOutcome::new(RemoteSignOutStatus::Confirmed))),
                     window,
                     cx,
                 )
@@ -104,6 +108,26 @@ fn restores_a_saved_account_before_showing_sign_in(cx: &mut TestAppContext) {
         );
     })
     .expect("restored account should render");
+
+    cx.update_window(window, |_, window, cx| {
+        window.click("matrix-sign-out", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("account-session-status").label(),
+            Some("Signing out while keeping local encrypted data…")
+        );
+    })
+    .expect("sign-out progress should render");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("homeserver-connection").len(), 1);
+        assert_eq!(
+            window.find("account-session-status").label(),
+            Some("Signed out. Local encrypted Matrix data was kept on this device")
+        );
+    })
+    .expect("signed-out state should render");
 }
 
 #[gpui_kit::test]
@@ -117,6 +141,7 @@ fn preserves_the_sign_in_path_after_a_restore_failure(cx: &mut TestAppContext) {
                     fixed_discovery(Ok(discovery_result())),
                     fixed_authenticator(Ok(authenticated_account())),
                     fixed_session_restorer(Err(SessionRestoreError::CorruptSession)),
+                    no_session_sign_out(),
                     window,
                     cx,
                 )
@@ -151,6 +176,7 @@ fn checks_a_homeserver_without_blocking_the_workspace(cx: &mut TestAppContext) {
                     fixed_discovery(Ok(discovery_result())),
                     fixed_authenticator(Ok(authenticated_account())),
                     no_session_restorer(),
+                    no_session_sign_out(),
                     window,
                     cx,
                 )
@@ -208,6 +234,7 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
                         fixed_discovery(Ok(discovery_result())),
                         authenticator,
                         no_session_restorer(),
+                        no_session_sign_out(),
                         window,
                         cx,
                     )
@@ -272,6 +299,7 @@ fn rejects_empty_credentials_without_calling_the_adapter(cx: &mut TestAppContext
                     fixed_discovery(Ok(discovery_result())),
                     authenticator,
                     no_session_restorer(),
+                    no_session_sign_out(),
                     window,
                     cx,
                 )
@@ -313,6 +341,7 @@ fn checking_another_server_cancels_password_sign_in(cx: &mut TestAppContext) {
                     fixed_discovery(Ok(discovery_result())),
                     authenticator,
                     no_session_restorer(),
+                    no_session_sign_out(),
                     window,
                     cx,
                 )
@@ -382,6 +411,7 @@ fn shows_safe_password_sign_in_failures(cx: &mut TestAppContext) {
                         fixed_discovery(Ok(discovery_result())),
                         fixed_authenticator(Err(error)),
                         no_session_restorer(),
+                        no_session_sign_out(),
                         window,
                         cx,
                     )
@@ -429,6 +459,7 @@ fn shows_safe_homeserver_errors(cx: &mut TestAppContext) {
                     fixed_discovery(Err(HomeserverDiscoveryError::InvalidInput)),
                     fixed_authenticator(Ok(authenticated_account())),
                     no_session_restorer(),
+                    no_session_sign_out(),
                     window,
                     cx,
                 )
@@ -470,6 +501,7 @@ fn a_new_check_cancels_the_previous_request(cx: &mut TestAppContext) {
                     discovery,
                     fixed_authenticator(Ok(authenticated_account())),
                     no_session_restorer(),
+                    no_session_sign_out(),
                     window,
                     cx,
                 )
@@ -533,6 +565,7 @@ fn shows_unavailable_and_unsupported_sign_in_methods(cx: &mut TestAppContext) {
                         fixed_discovery(Ok(result)),
                         fixed_authenticator(Ok(authenticated_account())),
                         no_session_restorer(),
+                        no_session_sign_out(),
                         window,
                         cx,
                     )
@@ -604,9 +637,18 @@ struct FixedAuthenticator {
 
 struct FixedSessionRestorer(Result<Option<AuthenticatedAccount>, SessionRestoreError>);
 
+struct FixedSessionSignOut(Result<matrix_workspace_core::SignOutOutcome, SignOutError>);
+
 impl SessionRestorer for FixedSessionRestorer {
     fn restore(&self) -> SessionRestoreFuture {
         let result = self.0.clone();
+        Box::pin(async move { result })
+    }
+}
+
+impl SessionSignOut for FixedSessionSignOut {
+    fn sign_out(&self) -> SignOutFuture {
+        let result = self.0;
         Box::pin(async move { result })
     }
 }
@@ -680,6 +722,14 @@ fn fixed_authenticator(
 
 fn no_session_restorer() -> Rc<dyn SessionRestorer> {
     fixed_session_restorer(Ok(None))
+}
+
+fn no_session_sign_out() -> Rc<dyn SessionSignOut> {
+    fixed_session_sign_out(Err(SignOutError::NoActiveSession))
+}
+
+fn fixed_session_sign_out(result: Result<SignOutOutcome, SignOutError>) -> Rc<dyn SessionSignOut> {
+    Rc::new(FixedSessionSignOut(result))
 }
 
 fn fixed_session_restorer(

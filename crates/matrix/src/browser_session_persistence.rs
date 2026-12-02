@@ -21,6 +21,7 @@ pub(crate) enum BrowserSessionPersistenceError {
 trait BrowserSessionStorage {
     fn load(&self) -> Result<Option<String>, BrowserSessionPersistenceError>;
     fn save(&self, value: &str) -> Result<(), BrowserSessionPersistenceError>;
+    fn remove(&self) -> Result<(), BrowserSessionPersistenceError>;
 }
 
 #[derive(Clone)]
@@ -64,6 +65,10 @@ impl BrowserSessionPersistence {
             serde_json::to_string(record).map_err(|_| BrowserSessionPersistenceError::Corrupt)?,
         );
         self.storage.save(&serialized)
+    }
+
+    pub(crate) fn remove_credentials(&self) -> Result<(), BrowserSessionPersistenceError> {
+        self.storage.remove()
     }
 
     pub(crate) fn record_for(
@@ -170,6 +175,12 @@ impl BrowserSessionStorage for OriginSessionStorage {
             .set_item(STORAGE_KEY, value)
             .map_err(|_| BrowserSessionPersistenceError::Unavailable)
     }
+
+    fn remove(&self) -> Result<(), BrowserSessionPersistenceError> {
+        self.0
+            .remove_item(STORAGE_KEY)
+            .map_err(|_| BrowserSessionPersistenceError::Unavailable)
+    }
 }
 
 #[cfg(test)]
@@ -211,6 +222,15 @@ mod tests {
         assert_eq!(
             updated.session().meta.user_id.as_str(),
             "@alice:example.org"
+        );
+        persistence
+            .remove_credentials()
+            .expect("remove browser credentials");
+        assert!(
+            persistence
+                .load()
+                .expect("storage remains available")
+                .is_none()
         );
     }
 
@@ -294,6 +314,11 @@ mod tests {
             self.value.replace(Some(value.into()));
             Ok(())
         }
+
+        fn remove(&self) -> Result<(), BrowserSessionPersistenceError> {
+            self.value.replace(None);
+            Ok(())
+        }
     }
 
     struct UnavailableStorage;
@@ -304,6 +329,10 @@ mod tests {
         }
 
         fn save(&self, _: &str) -> Result<(), BrowserSessionPersistenceError> {
+            Err(BrowserSessionPersistenceError::Unavailable)
+        }
+
+        fn remove(&self) -> Result<(), BrowserSessionPersistenceError> {
             Err(BrowserSessionPersistenceError::Unavailable)
         }
     }

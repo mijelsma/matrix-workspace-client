@@ -18,8 +18,10 @@ This repository is at its first bootstrap milestone. It currently provides:
 - encrypted persistent Matrix SDK stores, including native OS-credential storage
   and same-origin browser session restoration backed by IndexedDB.
 
-Synchronization, message sending, SSO, logout, and production encryption/recovery
-are not implemented yet. Browser persistence is less isolated than an OS
+Synchronization, message sending, SSO, destructive local-data removal, and
+production encryption/recovery are not implemented yet. Ordinary sign-out keeps
+the encrypted SDK store for explicit later recovery or removal. Browser
+persistence is less isolated than an OS
 keychain; its security and clearing behavior are documented in
 [docs/architecture.md](docs/architecture.md). GitHub
 [Milestones](https://github.com/mijelsma/matrix-workspace-client/milestones) and

@@ -5,7 +5,7 @@ use gpui_kit::{
     Context, Entity, FontWeight, IntoElement, Render, TestSupportExt as _, Window, div, prelude::*,
     px, rgb,
 };
-use matrix_workspace_core::PasswordSignInError;
+use matrix_workspace_core::AuthenticatedAccount;
 
 use crate::{
     WorkspaceStatus,
@@ -114,24 +114,6 @@ impl Render for ComponentGallery {
                     .child(status_banner(WorkspaceStatus::Error)),
             ))
             .child(section(
-                "Authentication",
-                div()
-                    .overflow_hidden()
-                    .rounded(px(radius::MD))
-                    .border_1()
-                    .border_color(rgb(color::BORDER))
-                    .child(account_session_panel(
-                        self.username.clone(),
-                        self.password.clone(),
-                        AccountSessionState::PasswordFailed(
-                            PasswordSignInError::InvalidCredentials,
-                        ),
-                        true,
-                        is_narrow,
-                        Rc::new(|_, _| {}),
-                    )),
-            ))
-            .child(section(
                 "Sidebar",
                 div()
                     .w(px(248.))
@@ -145,6 +127,25 @@ impl Render for ComponentGallery {
                         workspace.selected_room().map(|room| room.id.clone()),
                         presentation.direct_messages().to_vec(),
                         no_op,
+                    )),
+            ))
+            .child(section(
+                "Authentication",
+                div()
+                    .overflow_hidden()
+                    .rounded(px(radius::MD))
+                    .border_1()
+                    .border_color(rgb(color::BORDER))
+                    .child(account_session_panel(
+                        self.username.clone(),
+                        self.password.clone(),
+                        AccountSessionState::Authenticated(AuthenticatedAccount::new(
+                            "@alex:example.org".into(),
+                        )),
+                        true,
+                        is_narrow,
+                        Rc::new(|_, _| {}),
+                        Rc::new(|_, _| {}),
                     )),
             ))
             .child(section(

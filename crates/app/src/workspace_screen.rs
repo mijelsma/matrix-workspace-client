@@ -6,7 +6,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     HomeserverDiscovery, Message, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInRequest, SessionRestorer, WorkspaceSnapshot,
+    PasswordSignInRequest, SessionRestorer, SessionSignOut, WorkspaceSnapshot,
 };
 
 use crate::{
@@ -14,9 +14,9 @@ use crate::{
     account_session_state::AccountSessionState,
     design::{
         components::{
-            SelectRoom, SubmitPasswordSignIn, account_session_panel, composer, conversation_header,
-            conversation_sidebar, homeserver_connection, message_row, status_banner,
-            workspace_rail,
+            SelectRoom, SubmitPasswordSignIn, SubmitSignOut, account_session_panel, composer,
+            conversation_header, conversation_sidebar, homeserver_connection, message_row,
+            status_banner, workspace_rail,
         },
         tokens::{breakpoint, color, radius, space, typography},
     },
@@ -43,6 +43,8 @@ pub struct WorkspaceScreen {
     account_session_state: AccountSessionState,
     // Retaining the task ties restore cancellation to the owning screen.
     _session_restore_request: Option<Task<()>>,
+    session_sign_out: Rc<dyn SessionSignOut>,
+    sign_out_request: Option<Task<()>>,
     password_request: Option<Task<()>>,
     password_request_id: u64,
 }
@@ -53,6 +55,7 @@ impl WorkspaceScreen {
         homeserver_discovery: Rc<dyn HomeserverDiscovery>,
         password_authenticator: Rc<dyn PasswordAuthenticator>,
         session_restorer: Rc<dyn SessionRestorer>,
+        session_sign_out: Rc<dyn SessionSignOut>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -111,6 +114,8 @@ impl WorkspaceScreen {
             password_input,
             account_session_state: AccountSessionState::Restoring,
             _session_restore_request: session_restore_request,
+            session_sign_out,
+            sign_out_request: None,
             password_request: None,
             password_request_id: 0,
         }
@@ -209,6 +214,31 @@ impl WorkspaceScreen {
         }));
     }
 
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if self.sign_out_request.is_some() {
+            return;
+        }
+        let account = match &self.account_session_state {
+            AccountSessionState::Authenticated(account)
+            | AccountSessionState::SignOutFailed(account, _) => account.clone(),
+            _ => return,
+        };
+        self.account_session_state = AccountSessionState::SigningOut;
+        cx.notify();
+        let session_sign_out = self.session_sign_out.clone();
+        self.sign_out_request = Some(cx.spawn(async move |screen, cx| {
+            let result = session_sign_out.sign_out().await;
+            let _ = screen.update(cx, |screen, cx| {
+                screen.sign_out_request = None;
+                screen.account_session_state = match result {
+                    Ok(outcome) => AccountSessionState::SignedOut(outcome),
+                    Err(error) => AccountSessionState::SignOutFailed(account, error),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
     fn password_homeserver(&self) -> Option<&str> {
         match &self.homeserver_state {
             HomeserverConnectionState::Available(result)
@@ -244,9 +274,11 @@ impl Render for WorkspaceScreen {
         let unread_count = self.workspace.total_unread_count();
         let password_sign_in_available = self.password_homeserver().is_some();
         let session_restoring = self.account_session_state == AccountSessionState::Restoring;
-        let session_authenticated = matches!(
+        let session_account_active = matches!(
             self.account_session_state,
             AccountSessionState::Authenticated(_)
+                | AccountSessionState::SigningOut
+                | AccountSessionState::SignOutFailed(_, _)
         );
         let show_account_session = password_sign_in_available
             || !matches!(self.account_session_state, AccountSessionState::Idle);
@@ -263,6 +295,10 @@ impl Render for WorkspaceScreen {
             Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
                 entity.update(cx, |screen, cx| screen.sign_in_with_password(window, cx));
             });
+        let entity = cx.entity();
+        let on_sign_out: SubmitSignOut = Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+            entity.update(cx, |screen, cx| screen.sign_out(cx));
+        });
 
         div()
             .id("workspace-shell")
@@ -329,7 +365,7 @@ impl Render for WorkspaceScreen {
                                 is_narrow,
                             ))
                             .children(self.status.map(status_banner))
-                            .when(!session_restoring && !session_authenticated, |pane| {
+                            .when(!session_restoring && !session_account_active, |pane| {
                                 pane.child(homeserver_connection(
                                     self.homeserver_input.clone(),
                                     self.homeserver_state.clone(),
@@ -345,6 +381,7 @@ impl Render for WorkspaceScreen {
                                     password_sign_in_available,
                                     is_narrow,
                                     on_password_sign_in,
+                                    on_sign_out,
                                 )
                             }))
                             .child(if messages.is_empty() {

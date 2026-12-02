@@ -9,7 +9,9 @@ use gpui_kit::{
     App, Entity, FontWeight, IntoElement, Role, TestSupportExt as _, Window, div, prelude::*, px,
     rgb,
 };
-use matrix_workspace_core::{PasswordSignInError, SessionRestoreError};
+use matrix_workspace_core::{
+    PasswordSignInError, RemoteSignOutStatus, SessionRestoreError, SignOutError,
+};
 
 use crate::{
     account_session_state::AccountSessionState,
@@ -17,6 +19,7 @@ use crate::{
 };
 
 pub type SubmitPasswordSignIn = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type SubmitSignOut = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub fn account_session_panel(
     username: Entity<InputState>,
@@ -25,10 +28,15 @@ pub fn account_session_panel(
     password_sign_in_available: bool,
     narrow: bool,
     on_submit: SubmitPasswordSignIn,
+    on_sign_out: SubmitSignOut,
 ) -> impl IntoElement {
     let signing_in = state == AccountSessionState::SigningIn;
     let restoring = state == AccountSessionState::Restoring;
-    let authenticated = matches!(state, AccountSessionState::Authenticated(_));
+    let authenticated = matches!(
+        state,
+        AccountSessionState::Authenticated(_) | AccountSessionState::SignOutFailed(_, _)
+    );
+    let signing_out = state == AccountSessionState::SigningOut;
     let show_password_form = password_sign_in_available && !authenticated && !restoring;
     let (symbol, status, status_color) = status_content(&state);
 
@@ -47,7 +55,7 @@ pub fn account_session_panel(
             div()
                 .text_size(px(typography::META))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(if authenticated {
+                .child(if authenticated || signing_out {
                     "Matrix account"
                 } else {
                     "Sign in with a Matrix account"
@@ -105,6 +113,20 @@ pub fn account_session_panel(
                     ),
             )
         })
+        .when(authenticated || signing_out, |panel| {
+            panel.child(
+                div().flex().child(
+                    Button::new("matrix-sign-out")
+                        .disabled(signing_out)
+                        .label(if signing_out {
+                            "Signing out…"
+                        } else {
+                            "Sign out"
+                        })
+                        .on_click(move |_, window, cx| on_sign_out(window, cx)),
+                ),
+            )
+        })
 }
 
 fn status_content(state: &AccountSessionState) -> (&'static str, String, u32) {
@@ -120,10 +142,38 @@ fn status_content(state: &AccountSessionState) -> (&'static str, String, u32) {
             color::ACCENT,
         ),
         AccountSessionState::SigningIn => ("↻", "Signing in securely…".into(), color::ACCENT),
+        AccountSessionState::SigningOut => (
+            "↻",
+            "Signing out while keeping local encrypted data…".into(),
+            color::ACCENT,
+        ),
         AccountSessionState::Authenticated(account) => (
             "✓",
             format!("Signed in as {}", account.user_id()),
             color::SUCCESS,
+        ),
+        AccountSessionState::SignedOut(outcome) => match outcome.remote_status() {
+            RemoteSignOutStatus::Confirmed => (
+                "✓",
+                "Signed out. Local encrypted Matrix data was kept on this device".into(),
+                color::SUCCESS,
+            ),
+            RemoteSignOutStatus::NotConfirmed => (
+                "!",
+                "Signed out on this device, but the server could not confirm remote logout. Local encrypted data was kept".into(),
+                color::DANGER,
+            ),
+        },
+        AccountSessionState::SignOutFailed(_, error) => (
+            "!",
+            match error {
+                SignOutError::NoActiveSession => "There is no active Matrix session to sign out",
+                SignOutError::LocalCredentialRemovalFailed => {
+                    "Local session credentials could not be removed. Try signing out again"
+                }
+            }
+            .into(),
+            color::DANGER,
         ),
         AccountSessionState::PasswordFailed(error) => {
             ("!", password_error_message(*error).into(), color::DANGER)

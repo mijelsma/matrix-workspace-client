@@ -52,6 +52,7 @@ fn run(mode: RunMode) {
                                 demo_presentation(),
                                 Rc::new(MatrixHomeserverDiscovery),
                                 account_session.clone(),
+                                account_session.clone(),
                                 account_session,
                                 window,
                                 cx,

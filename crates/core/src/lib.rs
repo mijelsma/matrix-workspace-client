@@ -9,6 +9,7 @@ mod password_sign_in_request;
 mod room;
 mod session_restore_error;
 mod session_restorer;
+mod session_sign_out;
 mod sign_in_capabilities;
 mod sign_in_provider;
 mod workspace;
@@ -24,6 +25,9 @@ pub use password_sign_in_request::PasswordSignInRequest;
 pub use room::Room;
 pub use session_restore_error::SessionRestoreError;
 pub use session_restorer::{SessionRestoreFuture, SessionRestorer};
+pub use session_sign_out::{
+    RemoteSignOutStatus, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+};
 pub use sign_in_capabilities::SignInCapabilities;
 pub use sign_in_provider::SignInProvider;
 pub use workspace::{SelectRoomError, WorkspaceSnapshot};

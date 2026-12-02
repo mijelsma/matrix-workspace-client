@@ -7,7 +7,7 @@ mod sidebar;
 mod status_banner;
 mod workspace_rail;
 
-pub use account_session_panel::{SubmitPasswordSignIn, account_session_panel};
+pub use account_session_panel::{SubmitPasswordSignIn, SubmitSignOut, account_session_panel};
 pub use composer::composer;
 pub use conversation_header::conversation_header;
 pub use homeserver_connection::homeserver_connection;

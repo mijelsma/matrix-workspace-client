@@ -3,7 +3,8 @@ use std::{cell::RefCell, rc::Rc};
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AuthenticatedAccount, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    PasswordSignInRequest, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    PasswordSignInRequest, RemoteSignOutStatus, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -202,6 +203,40 @@ impl SessionRestorer for MatrixAccountSession {
                 authenticated_client.replace(Some(client));
                 Ok(Some(account))
             }
+        })
+    }
+}
+
+impl SessionSignOut for MatrixAccountSession {
+    fn sign_out(&self) -> SignOutFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let client = self.authenticated_client.borrow().clone();
+        #[cfg(target_family = "wasm")]
+        let browser_persistence = self.browser_persistence.clone();
+        #[cfg(not(target_family = "wasm"))]
+        let native_persistence = self.native_persistence.clone();
+        Box::pin(async move {
+            let client = client.ok_or(SignOutError::NoActiveSession)?;
+            let remote_status = if client.logout().await.is_ok() {
+                RemoteSignOutStatus::Confirmed
+            } else {
+                RemoteSignOutStatus::NotConfirmed
+            };
+
+            #[cfg(target_family = "wasm")]
+            browser_persistence
+                .ok_or(SignOutError::LocalCredentialRemovalFailed)?
+                .remove_credentials()
+                .map_err(|_| SignOutError::LocalCredentialRemovalFailed)?;
+            #[cfg(not(target_family = "wasm"))]
+            native_persistence
+                .ok_or(SignOutError::LocalCredentialRemovalFailed)?
+                .remove_credentials()
+                .await
+                .map_err(|_| SignOutError::LocalCredentialRemovalFailed)?;
+
+            authenticated_client.replace(None);
+            Ok(SignOutOutcome::new(remote_status))
         })
     }
 }
@@ -489,6 +524,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn signs_out_remotely_and_keeps_the_local_sdk_store() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        mock_logout(&server, 200).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let persistence = NativeSessionPersistence::new(directory.path().into(), secrets.clone());
+        let account_session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+        account_session
+            .authenticate(request)
+            .await
+            .expect("mock login should persist");
+
+        let outcome = account_session
+            .sign_out()
+            .await
+            .expect("local sign-out should succeed");
+
+        assert_eq!(outcome.remote_status(), RemoteSignOutStatus::Confirmed);
+        assert!(secrets.saved.lock().expect("lock test store").is_none());
+        assert!(directory.path().join("matrix-sdk").is_dir());
+        assert!(account_session.authenticated_client.borrow().is_none());
+        assert_eq!(
+            account_session.sign_out().await,
+            Err(SignOutError::NoActiveSession)
+        );
+    }
+
+    #[tokio::test]
+    async fn signs_out_locally_when_remote_logout_is_not_confirmed() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        mock_logout(&server, 401).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let persistence = NativeSessionPersistence::new(directory.path().into(), secrets.clone());
+        let account_session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+        account_session
+            .authenticate(request)
+            .await
+            .expect("mock login should persist");
+
+        let outcome = account_session
+            .sign_out()
+            .await
+            .expect("local sign-out should succeed");
+
+        assert_eq!(outcome.remote_status(), RemoteSignOutStatus::NotConfirmed);
+        assert!(secrets.saved.lock().expect("lock test store").is_none());
+        assert!(directory.path().join("matrix-sdk").is_dir());
+    }
+
+    #[tokio::test]
+    async fn keeps_the_active_client_when_credential_removal_fails() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        mock_logout(&server, 200).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(RemovalFailingSecretStore::default()),
+        );
+        let account_session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+        account_session
+            .authenticate(request)
+            .await
+            .expect("mock login should persist");
+
+        assert_eq!(
+            account_session.sign_out().await,
+            Err(SignOutError::LocalCredentialRemovalFailed),
+        );
+        assert!(account_session.authenticated_client.borrow().is_some());
+        assert!(directory.path().join("matrix-sdk").is_dir());
+    }
+
+    #[tokio::test]
     async fn keeps_local_data_when_the_server_rejects_a_restored_session() {
         let server = matrix_homeserver().await;
         mock_login(&server, 200, successful_login()).await;
@@ -524,6 +645,26 @@ mod tests {
         saved: Mutex<Option<Vec<u8>>>,
     }
 
+    #[derive(Default)]
+    struct RemovalFailingSecretStore {
+        saved: Mutex<Option<Vec<u8>>>,
+    }
+
+    impl NativeSessionSecretStore for RemovalFailingSecretStore {
+        fn load(&self) -> Result<Option<Vec<u8>>, NativeSessionPersistenceError> {
+            Ok(self.saved.lock().expect("lock test store").clone())
+        }
+
+        fn save(&self, secret: &[u8]) -> Result<(), NativeSessionPersistenceError> {
+            *self.saved.lock().expect("lock test store") = Some(secret.to_vec());
+            Ok(())
+        }
+
+        fn remove(&self) -> Result<(), NativeSessionPersistenceError> {
+            Err(NativeSessionPersistenceError::Unavailable)
+        }
+    }
+
     impl NativeSessionSecretStore for MemorySecretStore {
         fn load(&self) -> Result<Option<Vec<u8>>, NativeSessionPersistenceError> {
             Ok(self.saved.lock().expect("lock test store").clone())
@@ -531,6 +672,11 @@ mod tests {
 
         fn save(&self, secret: &[u8]) -> Result<(), NativeSessionPersistenceError> {
             *self.saved.lock().expect("lock test store") = Some(secret.to_vec());
+            Ok(())
+        }
+
+        fn remove(&self) -> Result<(), NativeSessionPersistenceError> {
+            self.saved.lock().expect("lock test store").take();
             Ok(())
         }
     }
@@ -561,6 +707,20 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/_matrix/client/v3/account/whoami"))
             .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/json"))
+            .mount(server)
+            .await;
+    }
+
+    async fn mock_logout(server: &MockServer, status: u16) {
+        let body = if status == 200 {
+            "{}"
+        } else {
+            r#"{"errcode":"M_UNKNOWN_TOKEN","error":"synthetic revoked session"}"#
+        };
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/logout"))
+            .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/json"))
+            .expect(1)
             .mount(server)
             .await;
     }

@@ -23,6 +23,7 @@ pub(crate) enum NativeSessionPersistenceError {
 pub(crate) trait NativeSessionSecretStore: Send + Sync {
     fn load(&self) -> Result<Option<Vec<u8>>, NativeSessionPersistenceError>;
     fn save(&self, secret: &[u8]) -> Result<(), NativeSessionPersistenceError>;
+    fn remove(&self) -> Result<(), NativeSessionPersistenceError>;
 }
 
 #[derive(Clone)]
@@ -80,6 +81,11 @@ impl NativeSessionPersistence {
         );
         let secret_store = self.secret_store.clone();
         run_blocking(move || secret_store.save(&bytes)).await
+    }
+
+    pub(crate) async fn remove_credentials(&self) -> Result<(), NativeSessionPersistenceError> {
+        let secret_store = self.secret_store.clone();
+        run_blocking(move || secret_store.remove()).await
     }
 
     pub(crate) async fn record_for(
@@ -212,6 +218,14 @@ impl NativeSessionSecretStore for KeyringSessionSecretStore {
             .set_secret(secret)
             .map_err(|_| NativeSessionPersistenceError::Unavailable)
     }
+
+    fn remove(&self) -> Result<(), NativeSessionPersistenceError> {
+        let entry = self.entry()?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(NativeSessionPersistenceError::Unavailable),
+        }
+    }
 }
 
 async fn run_blocking<T: Send + 'static>(
@@ -334,6 +348,11 @@ mod tests {
             *self.saved.lock().expect("lock test store") = Some(secret.to_vec());
             Ok(())
         }
+
+        fn remove(&self) -> Result<(), NativeSessionPersistenceError> {
+            self.saved.lock().expect("lock test store").take();
+            Ok(())
+        }
     }
 
     struct UnavailableSecretStore;
@@ -344,6 +363,10 @@ mod tests {
         }
 
         fn save(&self, _: &[u8]) -> Result<(), NativeSessionPersistenceError> {
+            Err(NativeSessionPersistenceError::Unavailable)
+        }
+
+        fn remove(&self) -> Result<(), NativeSessionPersistenceError> {
             Err(NativeSessionPersistenceError::Unavailable)
         }
     }
