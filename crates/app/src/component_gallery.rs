@@ -157,6 +157,7 @@ impl Render for ComponentGallery {
                             )),
                             local_data_state: LocalMatrixDataState::Absent,
                             password_sign_in_available: true,
+                            sso_providers: None,
                             narrow: is_narrow,
                             palette,
                         },
@@ -171,6 +172,10 @@ impl Render for ComponentGallery {
                             )),
                             local_data_state: LocalMatrixDataState::Available,
                             password_sign_in_available: true,
+                            sso_providers: Some(vec![matrix_workspace_core::SignInProvider::new(
+                                "gitlab".into(),
+                                "GitLab".into(),
+                            )]),
                             narrow: is_narrow,
                             palette,
                         },
@@ -185,6 +190,7 @@ impl Render for ComponentGallery {
                             )),
                             local_data_state: LocalMatrixDataState::ConfirmingRemoval,
                             password_sign_in_available: false,
+                            sso_providers: None,
                             narrow: is_narrow,
                             palette,
                         },
@@ -300,6 +306,8 @@ fn swatch(label: &'static str, value: u32, palette: color::Palette) -> impl Into
 fn no_op_account_session_actions() -> AccountSessionActions {
     AccountSessionActions {
         submit_password: Rc::new(|_, _| {}),
+        submit_sso: Rc::new(|_, _, _| {}),
+        cancel_sso: Rc::new(|_, _| {}),
         sign_out: Rc::new(|_, _| {}),
         request_local_data_removal: Rc::new(|_, _| {}),
         cancel_local_data_removal: Rc::new(|_, _| {}),

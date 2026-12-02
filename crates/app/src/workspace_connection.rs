@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{future::Future, rc::Rc};
 
 use gpui_kit::{
     Context, Entity, IntoElement, Render, Task, Window,
@@ -10,7 +10,7 @@ use gpui_kit::{
 use matrix_workspace_core::{
     AuthenticatedAccount, HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError,
     LocalMatrixDataStatus, PasswordAuthenticator, PasswordSignInError, PasswordSignInRequest,
-    SessionSignOut,
+    SessionSignOut, SignInProvider, SsoAuthenticator,
 };
 
 use crate::{
@@ -34,6 +34,7 @@ pub(crate) struct WorkspaceConnection {
     homeserver_request: Option<Task<()>>,
     homeserver_request_id: u64,
     password_authenticator: Rc<dyn PasswordAuthenticator>,
+    sso_authenticator: Option<Rc<dyn SsoAuthenticator>>,
     username_input: Entity<InputState>,
     password_input: Entity<InputState>,
     account_session_state: AccountSessionState,
@@ -44,8 +45,8 @@ pub(crate) struct WorkspaceConnection {
     local_matrix_data: Rc<dyn LocalMatrixData>,
     local_matrix_data_state: LocalMatrixDataState,
     local_data_removal_request: Option<Task<()>>,
-    password_request: Option<Task<()>>,
-    password_request_id: u64,
+    sign_in_request: Option<Task<()>>,
+    sign_in_request_id: u64,
 }
 
 impl WorkspaceConnection {
@@ -57,6 +58,7 @@ impl WorkspaceConnection {
     ) -> Self {
         let AccountSessionServices {
             password_authenticator,
+            sso_authenticator,
             session_restorer,
             session_sign_out,
             local_matrix_data,
@@ -98,6 +100,7 @@ impl WorkspaceConnection {
             homeserver_request: None,
             homeserver_request_id: 0,
             password_authenticator,
+            sso_authenticator,
             username_input,
             password_input,
             account_session_state: AccountSessionState::Restoring,
@@ -107,8 +110,8 @@ impl WorkspaceConnection {
             local_matrix_data,
             local_matrix_data_state: LocalMatrixDataState::Checking,
             local_data_removal_request: None,
-            password_request: None,
-            password_request_id: 0,
+            sign_in_request: None,
+            sign_in_request_id: 0,
         }
     }
 
@@ -121,7 +124,11 @@ impl WorkspaceConnection {
     }
 
     fn connect_homeserver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset_password_sign_in(window, cx);
+        self.cancel_sign_in();
+        self.username_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.password_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         let input = self.homeserver_input.read(cx).value().to_string();
         let discovery = self.homeserver_discovery.clone();
         self.homeserver_request_id = self.homeserver_request_id.wrapping_add(1);
@@ -143,20 +150,16 @@ impl WorkspaceConnection {
         }));
     }
 
-    fn reset_password_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.password_request_id = self.password_request_id.wrapping_add(1);
-        self.password_request = None;
+    fn cancel_sign_in(&mut self) {
+        self.sign_in_request_id = self.sign_in_request_id.wrapping_add(1);
+        self.sign_in_request = None;
         self.account_session_state = AccountSessionState::Idle;
-        self.username_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.password_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     fn sign_in_with_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.password_request_id = self.password_request_id.wrapping_add(1);
-        let request_id = self.password_request_id;
-        self.password_request = None;
+        if !self.can_start_sign_in() {
+            return;
+        }
 
         let Some(homeserver) = self.password_homeserver().map(str::to_owned) else {
             self.account_session_state =
@@ -182,23 +185,91 @@ impl WorkspaceConnection {
         // state immediately so a secret is not retained after submission.
         self.password_input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.account_session_state = AccountSessionState::SigningIn;
-        cx.notify();
-
         let authenticator = self.password_authenticator.clone();
-        self.password_request = Some(cx.spawn(async move |connection, cx| {
-            let result = authenticator.authenticate(request).await;
-            let _ = connection.update(cx, |connection, cx| {
-                if connection.password_request_id != request_id {
-                    return;
-                }
-                connection.account_session_state = match result {
+        self.start_sign_in(
+            AccountSessionState::SigningIn,
+            async move {
+                match authenticator.authenticate(request).await {
                     Ok(account) => AccountSessionState::Authenticated(account),
                     Err(error) => AccountSessionState::PasswordFailed(error),
-                };
+                }
+            },
+            cx,
+        );
+    }
+
+    fn sign_in_with_sso(
+        &mut self,
+        provider_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_start_sign_in() {
+            return;
+        }
+        let Some((homeserver, providers)) = self.sso_methods() else {
+            return;
+        };
+        let advertised = match provider_id.as_deref() {
+            Some(id) => providers.iter().any(|provider| provider.id() == id),
+            None => providers.is_empty(),
+        };
+        if !advertised {
+            return;
+        }
+        let Some(authenticator) = self.sso_authenticator.clone() else {
+            return;
+        };
+        let homeserver = homeserver.to_owned();
+        self.password_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.start_sign_in(
+            AccountSessionState::SigningInWithSso,
+            async move {
+                match authenticator
+                    .authenticate_sso(homeserver, provider_id)
+                    .await
+                {
+                    Ok(account) => AccountSessionState::Authenticated(account),
+                    Err(error) => AccountSessionState::SsoFailed(error),
+                }
+            },
+            cx,
+        );
+    }
+
+    fn start_sign_in(
+        &mut self,
+        pending: AccountSessionState,
+        operation: impl Future<Output = AccountSessionState> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.sign_in_request_id = self.sign_in_request_id.wrapping_add(1);
+        let request_id = self.sign_in_request_id;
+        self.account_session_state = pending;
+        cx.notify();
+        self.sign_in_request = Some(cx.spawn(async move |connection, cx| {
+            let result = operation.await;
+            let _ = connection.update(cx, |connection, cx| {
+                if connection.sign_in_request_id != request_id {
+                    return;
+                }
+                connection.sign_in_request = None;
+                connection.account_session_state = result;
                 cx.notify();
             });
         }));
+    }
+
+    fn can_start_sign_in(&self) -> bool {
+        matches!(
+            self.account_session_state,
+            AccountSessionState::Idle
+                | AccountSessionState::SignedOut(_)
+                | AccountSessionState::PasswordFailed(_)
+                | AccountSessionState::SsoFailed(_)
+                | AccountSessionState::RestoreFailed(_)
+        )
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
@@ -292,6 +363,20 @@ impl WorkspaceConnection {
             _ => None,
         }
     }
+
+    fn sso_methods(&self) -> Option<(&str, &[SignInProvider])> {
+        self.sso_authenticator.as_ref()?;
+        let HomeserverConnectionState::Available(result) = &self.homeserver_state else {
+            return None;
+        };
+        let capabilities = result.sign_in_capabilities()?;
+        capabilities.sso_supported().then(|| {
+            (
+                result.resolved_homeserver(),
+                capabilities.identity_providers(),
+            )
+        })
+    }
 }
 
 impl Render for WorkspaceConnection {
@@ -299,6 +384,7 @@ impl Render for WorkspaceConnection {
         let is_narrow = window.viewport_size().width < px(breakpoint::NARROW);
         let palette = color::for_dark_mode(cx.theme().is_dark());
         let password_sign_in_available = self.password_homeserver().is_some();
+        let sso_methods = self.sso_methods().map(|(_, providers)| providers.to_vec());
         let session_restoring = self.account_session_state == AccountSessionState::Restoring;
         let session_account_active = matches!(
             self.account_session_state,
@@ -311,11 +397,29 @@ impl Render for WorkspaceConnection {
             LocalMatrixDataState::ConfirmingRemoval | LocalMatrixDataState::Removing
         );
         let show_account_session = password_sign_in_available
+            || sso_methods.is_some()
             || !matches!(self.account_session_state, AccountSessionState::Idle)
             || !matches!(
                 self.local_matrix_data_state,
                 LocalMatrixDataState::Checking | LocalMatrixDataState::Absent
             );
+        let entity = cx.entity();
+        let on_sso_sign_in = Rc::new(
+            move |provider_id, window: &mut Window, cx: &mut gpui_kit::App| {
+                entity.update(cx, |connection, cx| {
+                    connection.sign_in_with_sso(provider_id, window, cx)
+                });
+            },
+        );
+        let entity = cx.entity();
+        let on_cancel_sso = Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+            entity.update(cx, |connection, cx| {
+                if connection.account_session_state == AccountSessionState::SigningInWithSso {
+                    connection.cancel_sign_in();
+                    cx.notify();
+                }
+            });
+        });
         let entity = cx.entity();
         let on_connect = Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
             entity.update(cx, |connection, cx| {
@@ -379,11 +483,14 @@ impl Render for WorkspaceConnection {
                         local_data_state: self.local_matrix_data_state,
                         password_sign_in_available: password_sign_in_available
                             && !local_data_action_active,
+                        sso_providers: sso_methods.filter(|_| !local_data_action_active),
                         narrow: is_narrow,
                         palette,
                     },
                     AccountSessionActions {
                         submit_password: on_password_sign_in,
+                        submit_sso: on_sso_sign_in,
+                        cancel_sso: on_cancel_sso,
                         sign_out: on_sign_out,
                         request_local_data_removal: on_request_local_data_removal,
                         cancel_local_data_removal: on_cancel_local_data_removal,

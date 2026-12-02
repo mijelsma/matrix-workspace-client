@@ -77,6 +77,12 @@ fn run(launch: LaunchOptions) {
                 }
                 RunMode::Workspace => {
                     let account_session = Rc::new(MatrixAccountSession::default());
+                    #[cfg(not(target_family = "wasm"))]
+                    let sso_authenticator =
+                        Some(account_session.clone()
+                            as Rc<dyn matrix_workspace_core::SsoAuthenticator>);
+                    #[cfg(target_family = "wasm")]
+                    let sso_authenticator = None;
                     let appearance_store = Rc::new(AppearanceStore::new(cx));
                     let workspace = WorkspaceSnapshot::new("Matrix Workspace", Vec::new(), None)
                         .expect("an empty workspace is valid");
@@ -91,6 +97,7 @@ fn run(launch: LaunchOptions) {
                                     account_session.clone(),
                                     account_session.clone(),
                                     Some(account_session),
+                                    sso_authenticator,
                                 ),
                                 appearance_store,
                                 window,

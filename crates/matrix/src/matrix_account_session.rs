@@ -1,3 +1,6 @@
+#[cfg(not(target_family = "wasm"))]
+mod native_sso;
+
 use std::{cell::RefCell, rc::Rc};
 
 use matrix_sdk::{Client, ClientBuildError, Error};
@@ -48,20 +51,10 @@ impl Default for MatrixAccountSession {
 
 impl PasswordAuthenticator for MatrixAccountSession {
     fn authenticate(&self, request: PasswordSignInRequest) -> PasswordSignInFuture {
-        let authenticated_client = self.authenticated_client.clone();
-        #[cfg(target_family = "wasm")]
-        let browser_persistence = self.browser_persistence.clone();
-        #[cfg(not(target_family = "wasm"))]
-        let native_persistence = self.native_persistence.clone();
+        let account_session = self.clone();
         let operation = async move {
             let (homeserver, username, password) = request.into_parts();
-            validate_homeserver_input(&homeserver)
-                .map_err(|_| PasswordSignInError::UnsupportedServer)?;
-            let transient_client = Client::builder()
-                .server_name_or_homeserver_url(&homeserver)
-                .build()
-                .await
-                .map_err(map_build_error)?;
+            let transient_client = build_sign_in_client(&homeserver).await?;
             transient_client
                 .matrix_auth()
                 .login_username(username, &password)
@@ -71,81 +64,100 @@ impl PasswordAuthenticator for MatrixAccountSession {
                 .await
                 .map_err(map_login_error)?;
 
-            #[cfg(target_family = "wasm")]
-            {
-                let persistence = browser_persistence.ok_or(PasswordSignInError::Unexpected)?;
-                let session = transient_client
-                    .matrix_auth()
-                    .session()
-                    .ok_or(PasswordSignInError::Unexpected)?;
-                let existing = persistence
-                    .load()
-                    .map_err(map_browser_persistence_sign_in_error)?;
-                let record = persistence
-                    .record_for(transient_client.homeserver().to_string(), session, existing)
-                    .map_err(map_browser_persistence_sign_in_error)?;
-                let persistent_client = open_persistent_client(
-                    record.homeserver(),
-                    record.store_id(),
-                    Some(record.store_passphrase()),
-                )
-                .await
-                .map_err(map_persistent_sign_in_error)?;
-                persistent_client
-                    .restore_session(record.session().clone())
-                    .await
-                    .map_err(map_login_error)?;
-                persistence
-                    .save(&record)
-                    .map_err(map_browser_persistence_sign_in_error)?;
-                let client = persistent_client.into_client();
-                let account =
-                    authenticated_account(&client).ok_or(PasswordSignInError::Unexpected)?;
-                authenticated_client.replace(Some(client));
-                Ok(account)
-            }
-
-            #[cfg(not(target_family = "wasm"))]
-            {
-                let persistence = native_persistence.ok_or(PasswordSignInError::Unexpected)?;
-                let session = transient_client
-                    .matrix_auth()
-                    .session()
-                    .ok_or(PasswordSignInError::Unexpected)?;
-                let existing = persistence
-                    .load()
-                    .await
-                    .map_err(map_persistence_sign_in_error)?;
-                let record = persistence
-                    .record_for(transient_client.homeserver().to_string(), session, existing)
-                    .await
-                    .map_err(map_persistence_sign_in_error)?;
-                let store_path = persistence
-                    .store_path(&record)
-                    .map_err(map_persistence_sign_in_error)?;
-                let persistent_client = open_persistent_client(
-                    record.homeserver(),
-                    store_path,
-                    Some(record.store_passphrase()),
-                )
-                .await
-                .map_err(map_persistent_sign_in_error)?;
-                persistent_client
-                    .restore_session(record.session().clone())
-                    .await
-                    .map_err(map_login_error)?;
-                persistence
-                    .save(&record)
-                    .await
-                    .map_err(map_persistence_sign_in_error)?;
-                let client = persistent_client.into_client();
-                let account =
-                    authenticated_account(&client).ok_or(PasswordSignInError::Unexpected)?;
-                authenticated_client.replace(Some(client));
-                Ok(account)
-            }
+            account_session.activate_session(transient_client).await
         };
         run_sdk_operation(operation, PasswordSignInError::Unexpected)
+    }
+}
+
+async fn build_sign_in_client(homeserver: &str) -> Result<Client, PasswordSignInError> {
+    let homeserver = validate_homeserver_input(homeserver)
+        .map_err(|_| PasswordSignInError::UnsupportedServer)?;
+    Client::builder()
+        .server_name_or_homeserver_url(homeserver)
+        .build()
+        .await
+        .map_err(map_build_error)
+}
+
+impl MatrixAccountSession {
+    async fn activate_session(
+        &self,
+        transient_client: Client,
+    ) -> Result<AuthenticatedAccount, PasswordSignInError> {
+        let session = transient_client
+            .matrix_auth()
+            .session()
+            .ok_or(PasswordSignInError::Unexpected)?;
+        let homeserver = transient_client.homeserver().to_string();
+
+        #[cfg(target_family = "wasm")]
+        let (persistence, record, persistent_client) = {
+            let persistence = self
+                .browser_persistence
+                .as_ref()
+                .ok_or(PasswordSignInError::Unexpected)?;
+            let existing = persistence
+                .load()
+                .map_err(map_browser_persistence_sign_in_error)?;
+            let record = persistence
+                .record_for(homeserver, session, existing)
+                .map_err(map_browser_persistence_sign_in_error)?;
+            let client = open_persistent_client(
+                record.homeserver(),
+                record.store_id(),
+                Some(record.store_passphrase()),
+            )
+            .await
+            .map_err(map_persistent_sign_in_error)?;
+            (persistence, record, client)
+        };
+
+        #[cfg(not(target_family = "wasm"))]
+        let (persistence, record, persistent_client) = {
+            let persistence = self
+                .native_persistence
+                .as_ref()
+                .ok_or(PasswordSignInError::Unexpected)?;
+            let existing = persistence
+                .load()
+                .await
+                .map_err(map_persistence_sign_in_error)?;
+            let record = persistence
+                .record_for(homeserver, session, existing)
+                .await
+                .map_err(map_persistence_sign_in_error)?;
+            let store_path = persistence
+                .store_path(&record)
+                .map_err(map_persistence_sign_in_error)?;
+            let client = open_persistent_client(
+                record.homeserver(),
+                store_path,
+                Some(record.store_passphrase()),
+            )
+            .await
+            .map_err(map_persistent_sign_in_error)?;
+            (persistence, record, client)
+        };
+
+        persistent_client
+            .restore_session(record.session().clone())
+            .await
+            .map_err(map_login_error)?;
+        let client = persistent_client.into_client();
+        let account = authenticated_account(&client).ok_or(PasswordSignInError::Unexpected)?;
+        #[cfg(target_family = "wasm")]
+        persistence
+            .save(&record)
+            .map_err(map_browser_persistence_sign_in_error)?;
+        #[cfg(not(target_family = "wasm"))]
+        persistence
+            .save(&record)
+            .await
+            .map_err(map_persistence_sign_in_error)?;
+
+        self.authenticated_client.replace(Some(client));
+        Ok(account)
     }
 }
 
@@ -564,6 +576,97 @@ mod tests {
         assert_eq!(restored.user_id(), "@alice:example.org");
         assert!(secrets.saved.lock().expect("lock test store").is_some());
         assert!(directory.path().join("matrix-sdk").is_dir());
+    }
+
+    #[tokio::test]
+    async fn exchanges_the_gitlab_callback_and_restores_the_persisted_session() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpStream,
+            time::timeout,
+        };
+        use url::Url;
+
+        let server = matrix_homeserver().await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/login"))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "type": "m.login.token",
+                "token": "synthetic-once",
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(successful_login(), "application/json"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        mock_whoami(&server, 200, successful_whoami()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence.clone());
+        let homeserver = server.uri();
+        let mut browser_response = None;
+        let operation = native_sso::sign_in(&session, &homeserver, Some("oidc-gitlab"), |url| {
+            let url = Url::parse(url).expect("SDK should build a sign-in URL");
+            assert!(url.path().ends_with("/login/sso/redirect/oidc-gitlab"));
+            let callback = url
+                .query_pairs()
+                .find_map(|(name, value)| (name == "redirectUrl").then_some(value))
+                .expect("redirect parameter");
+            let mut callback = Url::parse(&callback).expect("valid loopback callback");
+            assert_eq!(callback.host_str(), Some("127.0.0.1"));
+            assert!(
+                callback
+                    .query_pairs()
+                    .any(|(name, value)| name == "state" && value.len() == 64)
+            );
+            callback
+                .query_pairs_mut()
+                .append_pair("loginToken", "synthetic-once");
+            browser_response = Some(tokio::spawn(async move {
+                let port = callback.port().expect("loopback port");
+                let mut socket = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+                    .await
+                    .expect("loopback callback listener");
+                let query = callback.query().expect("callback parameters");
+                let request = format!(
+                    "GET /?{query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+                );
+                socket
+                    .write_all(request.as_bytes())
+                    .await
+                    .expect("send callback");
+                let mut response = Vec::new();
+                socket
+                    .read_to_end(&mut response)
+                    .await
+                    .expect("read callback page");
+                assert!(
+                    String::from_utf8_lossy(&response)
+                        .contains("Return to Matrix Workspace Client")
+                );
+            }));
+            Ok(())
+        });
+        let account = timeout(std::time::Duration::from_secs(10), operation)
+            .await
+            .expect("synthetic callback should arrive")
+            .expect("SSO should activate the persisted session");
+        browser_response
+            .expect("browser was launched")
+            .await
+            .expect("callback page arrived");
+        assert_eq!(account.user_id(), "@alice:example.org");
+        drop(session);
+        let restored = MatrixAccountSession::with_native_persistence(persistence)
+            .restore()
+            .await
+            .expect("restore saved SSO session")
+            .expect("saved account");
+        assert_eq!(restored, account);
     }
 
     #[tokio::test]

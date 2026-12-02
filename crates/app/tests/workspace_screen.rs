@@ -27,7 +27,8 @@ use matrix_workspace_core::{
     PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
     Room, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomReader, SessionRestoreError,
     SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
-    SignOutError, SignOutFuture, SignOutOutcome, WorkspaceSnapshot,
+    SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
+    WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -1158,6 +1159,7 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
                             Some(room_requests([
                                 Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture,
                             ])),
+                            None,
                         ),
                         Rc::new(TestAppearanceStore::default()),
                         window,
@@ -1221,6 +1223,130 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
             assert_eq!(window.find_all("message-composer").len(), 0);
         })
         .expect("authenticated channels should render");
+    }
+}
+
+#[gpui_kit::test]
+fn advertises_and_cancels_sso_then_allows_a_fresh_attempt(cx: &mut TestAppContext) {
+    for (width, named) in [(1180., true), (620., false)] {
+        cx.update(gpui_kit::init);
+        let cancelled = Rc::new(Cell::new(false));
+        let signal = DropSignal(cancelled.clone());
+        let attempts: [SsoSignInFuture; 2] = [
+            Box::pin(async move {
+                let _signal = signal;
+                pending().await
+            }),
+            Box::pin(async { Ok(authenticated_account()) }),
+        ];
+        let adapter = Rc::new(SsoFixture {
+            attempts: RefCell::new(attempts.into_iter().collect()),
+            requests: RefCell::default(),
+        });
+        let providers = named
+            .then(|| SignInProvider::new("oidc-gitlab".into(), "GitLab".into()))
+            .into_iter()
+            .collect();
+        let discovery = HomeserverDiscoveryResult::new(
+            "https://matrix.example.org/".into(),
+            vec!["v1.11".into()],
+        )
+        .with_sign_in_capabilities(SignInCapabilities::new(false, true, providers, false));
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::open_window(window_options(width, 780.), cx, |window, cx| {
+                cx.new(|cx| {
+                    WorkspaceScreen::new(
+                        demo_presentation(),
+                        fixed_discovery(Ok(discovery)),
+                        AccountSessionServices::new(
+                            fixed_authenticator(Ok(authenticated_account())),
+                            no_session_restorer(),
+                            no_session_sign_out(),
+                            no_local_matrix_data(),
+                            None,
+                            Some(adapter.clone()),
+                        ),
+                        Rc::new(TestAppearanceStore::default()),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("workspace test window")
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("homeserver-check", cx);
+        })
+        .expect("discover SSO methods");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let label = if named {
+                "Continue with GitLab"
+            } else {
+                "Continue in browser"
+            };
+            assert_eq!(window.find_all_by_label(label).len(), 1);
+            assert_eq!(window.find_all("matrix-password").len(), 0);
+            window.click(("matrix-sso-sign-in", 0usize), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("account-session-status").label(),
+                Some("Complete sign-in in your browser…")
+            );
+        })
+        .expect("start advertised SSO");
+        cx.run_until_parked();
+        assert!(!cancelled.get());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("matrix-cancel-sso", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find_all("matrix-cancel-sso").len(), 0);
+        })
+        .expect("cancel the pending attempt");
+        cx.run_until_parked();
+        assert!(cancelled.get());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("matrix-sso-sign-in", 0usize), cx);
+        })
+        .expect("retry SSO");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("account-session-status").label(),
+                Some("Signed in as @alice:example.org")
+            );
+            assert!(window.find_all(("matrix-sso-sign-in", 0usize)).is_empty());
+        })
+        .expect("render the authenticated account");
+        let requests = adapter.requests.borrow();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|(host, provider)| host == "https://matrix.example.org/"
+                    && provider.as_deref() == named.then_some("oidc-gitlab"))
+        );
+    }
+}
+
+struct SsoFixture {
+    attempts: RefCell<VecDeque<SsoSignInFuture>>,
+    requests: RefCell<Vec<(String, Option<String>)>>,
+}
+
+impl SsoAuthenticator for SsoFixture {
+    fn authenticate_sso(&self, homeserver: String, provider_id: Option<String>) -> SsoSignInFuture {
+        self.requests.borrow_mut().push((homeserver, provider_id));
+        self.attempts
+            .borrow_mut()
+            .pop_front()
+            .expect("expected sign-in attempt")
     }
 }
 
@@ -1857,6 +1983,7 @@ fn open_restored_workspace(
                         ))),
                         no_local_matrix_data(),
                         Some(room_reader),
+                        None,
                     ),
                     Rc::new(TestAppearanceStore::default()),
                     window,
@@ -2053,6 +2180,7 @@ fn account_session_services(
         session_restorer,
         session_sign_out,
         local_matrix_data,
+        None,
         None,
     )
 }

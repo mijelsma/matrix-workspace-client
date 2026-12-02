@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     LocalMatrixDataError, PasswordSignInError, RemoteSignOutStatus, SessionRestoreError,
-    SignOutError,
+    SignInProvider, SignOutError, SsoSignInError,
 };
 
 use crate::{
@@ -23,9 +23,12 @@ use crate::{
 pub type SubmitPasswordSignIn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type SubmitSignOut = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type LocalDataAction = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type SubmitSso = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 
 pub(crate) struct AccountSessionActions {
     pub(crate) submit_password: SubmitPasswordSignIn,
+    pub(crate) submit_sso: SubmitSso,
+    pub(crate) cancel_sso: LocalDataAction,
     pub(crate) sign_out: SubmitSignOut,
     pub(crate) request_local_data_removal: LocalDataAction,
     pub(crate) cancel_local_data_removal: LocalDataAction,
@@ -36,6 +39,8 @@ pub(crate) struct AccountSessionPanelConfig {
     pub(crate) state: AccountSessionState,
     pub(crate) local_data_state: LocalMatrixDataState,
     pub(crate) password_sign_in_available: bool,
+    /// An empty list offers the homeserver's generic SSO redirect.
+    pub(crate) sso_providers: Option<Vec<SignInProvider>>,
     pub(crate) narrow: bool,
     pub(crate) palette: Palette,
 }
@@ -50,25 +55,32 @@ pub fn account_session_panel(
         state,
         local_data_state,
         password_sign_in_available,
+        sso_providers,
         narrow,
         palette,
     } = config;
     let AccountSessionActions {
         submit_password: on_submit,
+        submit_sso: on_submit_sso,
+        cancel_sso: on_cancel_sso,
         sign_out: on_sign_out,
         request_local_data_removal: on_request_local_data_removal,
         cancel_local_data_removal: on_cancel_local_data_removal,
         confirm_local_data_removal: on_confirm_local_data_removal,
     } = actions;
     let signing_in = state == AccountSessionState::SigningIn;
+    let waiting_for_browser = state == AccountSessionState::SigningInWithSso;
+    let sign_in_busy = signing_in || waiting_for_browser;
     let restoring = state == AccountSessionState::Restoring;
     let authenticated = matches!(
         state,
         AccountSessionState::Authenticated(_) | AccountSessionState::SignOutFailed(_, _)
     );
     let signing_out = state == AccountSessionState::SigningOut;
-    let show_password_form = password_sign_in_available && !authenticated && !restoring;
-    let (symbol, status, status_color) = status_content(&state, palette);
+    let show_password_form =
+        password_sign_in_available && !authenticated && !restoring && !signing_out;
+    let (symbol, status, status_color) =
+        status_content(&state, password_sign_in_available, palette);
 
     div()
         .id("account-session")
@@ -118,7 +130,7 @@ pub fn account_session_panel(
                             .id("matrix-username")
                             .aria_label("Matrix username")
                             .content_type(InputContentType::Username)
-                            .disabled(signing_in)
+                            .disabled(sign_in_busy)
                             .w_full(),
                     )
                     .child(
@@ -127,13 +139,13 @@ pub fn account_session_panel(
                             .aria_label("Matrix password")
                             .content_type(InputContentType::Password)
                             .mask_toggle()
-                            .disabled(signing_in)
+                            .disabled(sign_in_busy)
                             .w_full(),
                     )
                     .child(
                         Button::new("matrix-password-sign-in")
                             .primary()
-                            .disabled(signing_in)
+                            .disabled(sign_in_busy)
                             .label(if signing_in {
                                 "Signing in…"
                             } else {
@@ -143,6 +155,47 @@ pub fn account_session_panel(
                     ),
             )
         })
+        .children(
+            sso_providers
+                .filter(|_| !authenticated && !restoring && !signing_out)
+                .map(|providers| {
+                    let methods: Vec<_> = if providers.is_empty() {
+                        vec![(None, "Continue in browser".to_owned())]
+                    } else {
+                        providers
+                            .into_iter()
+                            .map(|provider| {
+                                (
+                                    Some(provider.id().to_owned()),
+                                    format!("Continue with {}", provider.name()),
+                                )
+                            })
+                            .collect()
+                    };
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(space::SM))
+                        .children(methods.into_iter().enumerate().map(
+                            |(index, (provider, label))| {
+                                let on_submit = on_submit_sso.clone();
+                                Button::new(("matrix-sso-sign-in", index))
+                                    .disabled(sign_in_busy)
+                                    .label(label)
+                                    .on_click(move |_, window, cx| {
+                                        on_submit(provider.clone(), window, cx)
+                                    })
+                            },
+                        ))
+                        .when(waiting_for_browser, |row| {
+                            row.child(
+                                Button::new("matrix-cancel-sso")
+                                    .label("Cancel")
+                                    .on_click(move |_, window, cx| on_cancel_sso(window, cx)),
+                            )
+                        })
+                }),
+        )
         .when(authenticated || signing_out, |panel| {
             panel.child(
                 div().flex().child(
@@ -157,7 +210,7 @@ pub fn account_session_panel(
                 ),
             )
         })
-        .when(!authenticated && !signing_out, |panel| {
+        .when(!authenticated && !signing_out && !sign_in_busy, |panel| {
             panel.children(local_data_controls(
                 local_data_state,
                 on_request_local_data_removal,
@@ -285,11 +338,19 @@ fn local_data_error_message(error: LocalMatrixDataError) -> &'static str {
     }
 }
 
-fn status_content(state: &AccountSessionState, palette: Palette) -> (&'static str, String, u32) {
+fn status_content(
+    state: &AccountSessionState,
+    password_available: bool,
+    palette: Palette,
+) -> (&'static str, String, u32) {
     match state {
         AccountSessionState::Idle => (
             "◇",
-            "Use your Matrix ID or username. The password is sent only to this homeserver.".into(),
+            if password_available {
+                "Use your Matrix ID or username. The password is sent only to this homeserver."
+            } else {
+                "Choose a sign-in method supported by this homeserver."
+            }.into(),
             palette.text_muted,
         ),
         AccountSessionState::Restoring => (
@@ -300,6 +361,9 @@ fn status_content(state: &AccountSessionState, palette: Palette) -> (&'static st
         AccountSessionState::SigningIn => {
             ("↻", "Signing in securely…".into(), palette.accent)
         }
+        AccountSessionState::SigningInWithSso => (
+            "↻", "Complete sign-in in your browser…".into(), palette.accent,
+        ),
         AccountSessionState::SigningOut => (
             "↻",
             "Signing out while keeping local encrypted data…".into(),
@@ -339,8 +403,32 @@ fn status_content(state: &AccountSessionState, palette: Palette) -> (&'static st
         AccountSessionState::PasswordFailed(error) => {
             ("!", password_error_message(*error).into(), palette.danger)
         }
+        AccountSessionState::SsoFailed(error) => {
+            ("!", sso_error_message(*error).into(), palette.danger)
+        }
         AccountSessionState::RestoreFailed(error) => {
             ("!", restore_error_message(*error).into(), palette.danger)
+        }
+    }
+}
+
+fn sso_error_message(error: SsoSignInError) -> &'static str {
+    match error {
+        SsoSignInError::BrowserUnavailable => {
+            "The sign-in page could not open. Check your default browser and try again"
+        }
+        SsoSignInError::CallbackUnavailable => {
+            "The app could not prepare browser sign-in. Try again"
+        }
+        SsoSignInError::InvalidCallback => {
+            "The browser response did not match this sign-in attempt. Try again"
+        }
+        SsoSignInError::TimedOut => "Browser sign-in expired. Start a new attempt",
+        SsoSignInError::SignInFailed => {
+            "The homeserver could not sign you in through this provider. Try again"
+        }
+        SsoSignInError::SessionUnavailable => {
+            "The Matrix session could not be saved securely. Try again"
         }
     }
 }
