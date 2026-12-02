@@ -12,8 +12,8 @@ This repository is at its first bootstrap milestone. It currently provides:
   multiline GPUI Kit composer;
 - a virtualized synthetic-data timeline and lightweight component gallery;
 - a UI-independent Rust domain model with tests;
-- credential-free homeserver discovery from the workspace shell, backed by
-  matrix-rust-sdk; and
+- credential-free homeserver and supported sign-in-method discovery from the
+  workspace shell, backed by matrix-rust-sdk; and
 - platform-specific persistent Matrix SDK store configuration with encryption
   support, ready for the later authentication/session flow.
 

@@ -7,7 +7,7 @@ use gpui_kit::{
 use matrix_workspace_client::{ComponentGallery, WorkspaceScreen, demo_presentation};
 use matrix_workspace_core::{
     HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
-    HomeserverDiscoveryResult,
+    HomeserverDiscoveryResult, SignInCapabilities, SignInProvider,
 };
 
 #[gpui_kit::test]
@@ -104,7 +104,9 @@ fn checks_a_homeserver_without_blocking_the_workspace(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             window.find("homeserver-status").label(),
-            Some("Server available at https://matrix.example.org/ · 2 Matrix versions")
+            Some(
+                "Server available at https://matrix.example.org/ · 2 Matrix versions · Sign in with password, GitLab"
+            )
         );
     })
     .expect("workspace success state should render");
@@ -179,10 +181,57 @@ fn a_new_check_cancels_the_previous_request(cx: &mut TestAppContext) {
         assert!(first_request_cancelled.get());
         assert_eq!(
             window.find("homeserver-status").label(),
-            Some("Server available at https://matrix.example.org/ · 2 Matrix versions")
+            Some(
+                "Server available at https://matrix.example.org/ · 2 Matrix versions · Sign in with password, GitLab"
+            )
         );
     })
     .expect("latest request result should render");
+}
+
+#[gpui_kit::test]
+fn shows_unavailable_and_unsupported_sign_in_methods(cx: &mut TestAppContext) {
+    let cases = [
+        (
+            1180.,
+            discovery_result_without_sign_in_methods(),
+            "Server available at https://matrix.example.org/ · 2 Matrix versions · Sign-in methods unavailable; check again",
+        ),
+        (
+            620.,
+            discovery_result_with_unsupported_sign_in(),
+            "Server available at https://matrix.example.org/ · 2 Matrix versions · No supported sign-in method advertised",
+        ),
+    ];
+
+    for (width, result, expected) in cases {
+        cx.update(gpui_kit::init);
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::open_window(window_options(width, 780.), cx, |window, cx| {
+                cx.new(|cx| {
+                    WorkspaceScreen::new(
+                        demo_presentation(),
+                        fixed_discovery(Ok(result)),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("workspace test window should open")
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("homeserver-check", cx);
+        })
+        .expect("workspace frame should render");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("homeserver-status").label(), Some(expected));
+        })
+        .expect("sign-in availability should render");
+    }
 }
 
 #[gpui_kit::test]
@@ -264,4 +313,26 @@ fn discovery_result() -> HomeserverDiscoveryResult {
         "https://matrix.example.org/".into(),
         vec!["v1.11".into(), "v1.12".into()],
     )
+    .with_sign_in_capabilities(SignInCapabilities::new(
+        true,
+        true,
+        vec![SignInProvider::new("gitlab".into(), "GitLab".into())],
+        false,
+    ))
+}
+
+fn discovery_result_without_sign_in_methods() -> HomeserverDiscoveryResult {
+    HomeserverDiscoveryResult::new(
+        "https://matrix.example.org/".into(),
+        vec!["v1.11".into(), "v1.12".into()],
+    )
+}
+
+fn discovery_result_with_unsupported_sign_in() -> HomeserverDiscoveryResult {
+    discovery_result_without_sign_in_methods().with_sign_in_capabilities(SignInCapabilities::new(
+        false,
+        false,
+        Vec::new(),
+        true,
+    ))
 }

@@ -8,7 +8,9 @@ use gpui_kit::{
     App, Entity, FontWeight, IntoElement, Role, TestSupportExt as _, Window, div, prelude::*, px,
     rgb,
 };
-use matrix_workspace_core::HomeserverDiscoveryError;
+use matrix_workspace_core::{
+    HomeserverDiscoveryError, HomeserverDiscoveryResult, SignInCapabilities,
+};
 
 use crate::{
     design::tokens::{color, space, typography},
@@ -44,6 +46,7 @@ pub fn homeserver_connection(
         .child(
             div()
                 .min_w(px(0.))
+                .when(!narrow, |content| content.flex_1())
                 .flex()
                 .flex_col()
                 .gap(px(space::XS))
@@ -63,8 +66,14 @@ pub fn homeserver_connection(
                         .gap(px(space::XS))
                         .text_size(px(typography::SECTION))
                         .text_color(rgb(status_color))
-                        .child(symbol)
-                        .child(status),
+                        .child(div().flex_shrink_0().child(symbol))
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .flex_1()
+                                .whitespace_normal()
+                                .child(status),
+                        ),
                 ),
         )
         .child(
@@ -105,19 +114,52 @@ fn status_content(state: &HomeserverConnectionState) -> (&'static str, String, u
             "Discovering and checking the server…".into(),
             color::ACCENT,
         ),
-        HomeserverConnectionState::Available(result) => (
-            "✓",
-            format!(
-                "Server available at {} · {} Matrix versions",
-                result.resolved_homeserver(),
-                result.supported_versions().len(),
-            ),
-            color::SUCCESS,
-        ),
+        HomeserverConnectionState::Available(result) => {
+            ("✓", available_status(result), color::SUCCESS)
+        }
         HomeserverConnectionState::Failed(error) => {
             ("!", error_message(*error).into(), color::DANGER)
         }
     }
+}
+
+fn available_status(result: &HomeserverDiscoveryResult) -> String {
+    let server = format!(
+        "Server available at {} · {} Matrix versions",
+        result.resolved_homeserver(),
+        result.supported_versions().len(),
+    );
+    match result.sign_in_capabilities() {
+        Some(capabilities) if capabilities.has_supported_method() => {
+            format!(
+                "{server} · Sign in with {}",
+                sign_in_method_names(capabilities)
+            )
+        }
+        Some(_) => format!("{server} · No supported sign-in method advertised"),
+        None => format!("{server} · Sign-in methods unavailable; check again"),
+    }
+}
+
+fn sign_in_method_names(capabilities: &SignInCapabilities) -> String {
+    let mut methods = Vec::new();
+    if capabilities.password_supported() {
+        methods.push("password".to_owned());
+    }
+    if capabilities.sso_supported() {
+        let provider_names = capabilities
+            .identity_providers()
+            .iter()
+            .map(|provider| provider.name().trim())
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>();
+        if provider_names.is_empty() {
+            methods.push("browser SSO".to_owned());
+        } else {
+            methods.extend(provider_names.into_iter().map(str::to_owned));
+        }
+    }
+    methods.join(", ")
 }
 
 fn error_message(error: HomeserverDiscoveryError) -> &'static str {

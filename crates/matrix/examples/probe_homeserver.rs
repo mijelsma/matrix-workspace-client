@@ -18,6 +18,23 @@ async fn main() -> ExitCode {
                 "supported versions: {}",
                 result.supported_versions().join(", ")
             );
+            if let Some(capabilities) = result.sign_in_capabilities() {
+                println!("password sign-in: {}", capabilities.password_supported());
+                println!("browser SSO: {}", capabilities.sso_supported());
+                if !capabilities.identity_providers().is_empty() {
+                    println!(
+                        "identity providers: {}",
+                        capabilities
+                            .identity_providers()
+                            .iter()
+                            .map(|provider| provider.name())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+            } else {
+                println!("sign-in methods: unavailable");
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {

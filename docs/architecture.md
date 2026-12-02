@@ -10,9 +10,10 @@ it does not own Matrix protocol state.
 In the current implementation, `crates/core` contains deterministic workspace
 domain snapshots and the homeserver-discovery port, `crates/app` renders the
 shared GPUI workspace, `crates/matrix` implements credential-free discovery and
-platform-specific persistent SDK stores, and `crates/shell` composes the concrete
-desktop/web executable. Login, session restoration, sync, sending, production
-encryption/recovery, and release packaging are not implemented or verified.
+platform-specific persistent SDK stores, translates advertised password/SSO
+capabilities, and `crates/shell` composes the concrete desktop/web executable.
+Login, session restoration, sync, sending, production encryption/recovery, and
+release packaging are not implemented or verified.
 
 Reconfirm this snapshot against the current commit when starting work. These
 documents are not independent verification of code, skill implementations, or CI.
@@ -64,11 +65,12 @@ IME/accessibility behavior remain unproven.
 
 Matrix SDK infrastructure. Its discovery adapter resolves a server name or secure
 homeserver URL, follows Matrix client discovery, validates supported protocol
-versions, and returns SDK-independent values. Its persistent client factory uses
-encrypted SQLite stores natively and IndexedDB in the browser. It rejects URL
-credentials and does not authenticate, restore a session, sync, or expose SDK
-event/room types. Native tests use local synthetic servers; a public homeserver
-probe is manual evidence, not an availability guarantee.
+versions, and translates advertised password/SSO identity providers into
+application-owned values. Its persistent client factory uses encrypted SQLite
+stores natively and IndexedDB in the browser. It rejects URL credentials and does
+not authenticate, restore a session, sync, or expose SDK event/room types. Native
+tests use local synthetic servers; a public homeserver probe is manual evidence,
+not an availability guarantee.
 
 ### `crates/shell`
 
