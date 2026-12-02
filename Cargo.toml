@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/app", "crates/core", "xtask"]
+members = ["crates/app", "crates/core", "crates/matrix", "xtask"]
 resolver = "2"
 
 [workspace.package]
@@ -10,7 +10,12 @@ rust-version = "1.96"
 
 [workspace.dependencies]
 gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+matrix-sdk = { version = "=0.20.0", default-features = false }
 matrix-workspace-core = { path = "crates/core" }
+thiserror = { version = "2.0.21", default-features = false }
+tokio = { version = "1.54.1", default-features = false }
+url = { version = "2.5.9", default-features = false }
+wiremock = { version = "0.6.5", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
