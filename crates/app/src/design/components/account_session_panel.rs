@@ -268,9 +268,6 @@ fn local_data_error_message(error: LocalMatrixDataError) -> &'static str {
         LocalMatrixDataError::StorageUnavailable => {
             "Local Matrix data could not be removed. It was kept so you can try again"
         }
-        LocalMatrixDataError::UnsupportedPlatform => {
-            "Local Matrix data removal is not available on this platform yet"
-        }
     }
 }
 

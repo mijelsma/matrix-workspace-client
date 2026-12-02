@@ -3,5 +3,4 @@ pub enum LocalMatrixDataError {
     ActiveSession,
     CorruptRecord,
     StorageUnavailable,
-    UnsupportedPlatform,
 }

@@ -241,6 +241,25 @@ impl SessionSignOut for MatrixAccountSession {
                     .map_err(|_| SignOutError::LocalDataRetentionFailed)?;
             }
 
+            #[cfg(target_family = "wasm")]
+            {
+                let persistence = browser_persistence
+                    .as_ref()
+                    .ok_or(SignOutError::LocalDataRetentionFailed)?;
+                let record = persistence
+                    .load()
+                    .map_err(|_| SignOutError::LocalDataRetentionFailed)?
+                    .ok_or(SignOutError::LocalDataRetentionFailed)?;
+                if client.user_id() != Some(record.session().meta.user_id.as_ref())
+                    || client.homeserver().as_str() != record.homeserver()
+                {
+                    return Err(SignOutError::LocalDataRetentionFailed);
+                }
+                persistence
+                    .retain_store(&record)
+                    .map_err(|_| SignOutError::LocalDataRetentionFailed)?;
+            }
+
             let remote_status = if client.logout().await.is_ok() {
                 RemoteSignOutStatus::Confirmed
             } else {
@@ -267,12 +286,24 @@ impl SessionSignOut for MatrixAccountSession {
 
 impl LocalMatrixData for MatrixAccountSession {
     fn status(&self) -> LocalMatrixDataStatusFuture {
+        #[cfg(target_family = "wasm")]
+        let browser_persistence = self.browser_persistence.clone();
         #[cfg(not(target_family = "wasm"))]
         let native_persistence = self.native_persistence.clone();
         Box::pin(async move {
             #[cfg(target_family = "wasm")]
             {
-                Ok(LocalMatrixDataStatus::Absent)
+                browser_persistence
+                    .ok_or(LocalMatrixDataError::StorageUnavailable)?
+                    .local_store_status()
+                    .map(|available| {
+                        if available {
+                            LocalMatrixDataStatus::Available
+                        } else {
+                            LocalMatrixDataStatus::Absent
+                        }
+                    })
+                    .map_err(map_browser_local_data_error)
             }
 
             #[cfg(not(target_family = "wasm"))]
@@ -296,6 +327,8 @@ impl LocalMatrixData for MatrixAccountSession {
 
     fn remove(&self) -> RemoveLocalMatrixDataFuture {
         let has_active_client = self.authenticated_client.borrow().is_some();
+        #[cfg(target_family = "wasm")]
+        let browser_persistence = self.browser_persistence.clone();
         #[cfg(not(target_family = "wasm"))]
         let native_persistence = self.native_persistence.clone();
         Box::pin(async move {
@@ -305,7 +338,11 @@ impl LocalMatrixData for MatrixAccountSession {
 
             #[cfg(target_family = "wasm")]
             {
-                Err(LocalMatrixDataError::UnsupportedPlatform)
+                browser_persistence
+                    .ok_or(LocalMatrixDataError::StorageUnavailable)?
+                    .remove_local_store()
+                    .await
+                    .map_err(map_browser_local_data_error)
             }
 
             #[cfg(not(target_family = "wasm"))]
@@ -424,6 +461,14 @@ fn map_browser_restore_error(error: BrowserSessionPersistenceError) -> SessionRe
             SessionRestoreError::CredentialStoreUnavailable
         }
         BrowserSessionPersistenceError::Corrupt => SessionRestoreError::CorruptSession,
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn map_browser_local_data_error(error: BrowserSessionPersistenceError) -> LocalMatrixDataError {
+    match error {
+        BrowserSessionPersistenceError::Unavailable => LocalMatrixDataError::StorageUnavailable,
+        BrowserSessionPersistenceError::Corrupt => LocalMatrixDataError::CorruptRecord,
     }
 }
 

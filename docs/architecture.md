@@ -155,9 +155,9 @@ state remains in its encrypted IndexedDB databases. This preserves a session
 across reloads but is not equivalent to an operating-system keychain: malicious
 same-origin script can read both the record and passphrase. Secrets must never be
 rendered into the DOM/accessibility tree or emitted to logs and errors. Clearing
-the origin's site data removes the session record and SDK store. Missing or corrupt
-records produce a signed-out/error state and are not silently deleted or replaced;
-destructive browser data removal remains owned by #58.
+the origin's site data removes all application data for that origin. Missing or
+corrupt records produce a signed-out/error state and are not silently deleted or
+replaced.
 
 Ordinary desktop sign-out first persists a non-secret locator containing the
 validated hashed account/store identity, then attempts Matrix remote logout,
@@ -168,8 +168,18 @@ Desktop removal is a separate explicitly confirmed application operation: it is
 available only while signed out, reconstructs the path beneath the fixed SDK-store
 root from that locator, rejects corrupt identities and symlinks, runs deletion off
 the render path, and retains the locator after failure so a retry stays scoped to
-the same store. Missing store data is an idempotent success. Browser removal is a
-separate implementation owned by #58.
+the same store. Missing store data is an idempotent success.
+
+Browser sign-out applies the same retained-locator invariant. Its confirmed
+removal deletes only the current account's six Matrix SDK 0.20 IndexedDB databases:
+the base store, state, crypto metadata, crypto, event cache, and media databases.
+The exact names are centralized and covered by tests because the SDK does not
+expose a production database-deletion API; they must be reverified whenever the
+SDK is upgraded. If another tab blocks deletion, the confirmed operation remains
+pending until that handle closes instead of reporting false success. Partial
+failure retains the locator for a scoped retry, and missing databases are an
+idempotent success. This differs from browser site-data clearing, which removes
+all data owned by the application origin.
 
 ## Codebase health
 
