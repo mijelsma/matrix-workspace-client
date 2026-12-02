@@ -1,9 +1,12 @@
 use std::{collections::HashMap, rc::Rc};
 
-use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{InputState, TextareaState},
+};
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, Task, TestSupportExt as _, Window, div, prelude::*, px,
-    rgb, size,
+    Context, Entity, IntoElement, Render, Subscription, Task, TestSupportExt as _, Window, div,
+    prelude::*, px, rgb, size,
 };
 use matrix_workspace_core::{
     HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, Message,
@@ -17,11 +20,12 @@ use crate::{
     account_session_state::AccountSessionState,
     design::{
         components::{
-            AccountSessionActions, LocalDataAction, SelectRoom, SubmitPasswordSignIn,
-            SubmitSignOut, account_session_panel, composer, conversation_header,
-            conversation_sidebar, homeserver_connection, message_row, status_banner,
-            workspace_rail,
+            AccountSessionActions, AccountSessionPanelConfig, LocalDataAction, SelectRoom,
+            SubmitPasswordSignIn, SubmitSignOut, account_session_panel, composer,
+            conversation_header, conversation_sidebar, homeserver_connection, message_row,
+            status_banner, workspace_rail,
         },
+        follow_system_theme,
         tokens::{breakpoint, color, radius, space, typography},
     },
     homeserver_connection_state::HomeserverConnectionState,
@@ -29,6 +33,7 @@ use crate::{
 };
 
 pub struct WorkspaceScreen {
+    _system_theme: Subscription,
     workspace: WorkspaceSnapshot,
     workspace_subtitle: Option<String>,
     direct_messages: Vec<DirectMessageItem>,
@@ -65,6 +70,7 @@ impl WorkspaceScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let system_theme = follow_system_theme(window, cx);
         let AccountSessionServices {
             password_authenticator,
             session_restorer,
@@ -115,6 +121,7 @@ impl WorkspaceScreen {
         }));
 
         Self {
+            _system_theme: system_theme,
             workspace,
             workspace_subtitle,
             direct_messages,
@@ -332,6 +339,7 @@ impl WorkspaceScreen {
 impl Render for WorkspaceScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
+        let palette = color::for_dark_mode(cx.theme().is_dark());
         let is_narrow = width < px(breakpoint::NARROW);
         let is_wide = width >= px(breakpoint::WIDE);
         let timeline_width = if is_wide {
@@ -405,10 +413,14 @@ impl Render for WorkspaceScreen {
             .min_w(px(0.))
             .flex()
             .overflow_hidden()
-            .bg(rgb(color::SURFACE))
-            .text_color(rgb(color::TEXT))
+            .bg(rgb(palette.surface))
+            .text_color(rgb(palette.text))
             .when(is_wide, |shell| {
-                shell.child(workspace_rail(workspace_name.clone(), unread_count))
+                shell.child(workspace_rail(
+                    workspace_name.clone(),
+                    unread_count,
+                    palette,
+                ))
             })
             .when(!is_narrow, |shell| {
                 shell.child(conversation_sidebar(
@@ -418,6 +430,7 @@ impl Render for WorkspaceScreen {
                     selected_room_id,
                     self.direct_messages.clone(),
                     on_select,
+                    palette,
                 ))
             })
             .child(
@@ -462,8 +475,9 @@ impl Render for WorkspaceScreen {
                                 room.topic,
                                 member_count,
                                 is_narrow,
+                                palette,
                             ))
-                            .children(self.status.map(status_banner))
+                            .children(self.status.map(|status| status_banner(status, palette)))
                             .when(
                                 !session_restoring
                                     && !session_account_active
@@ -474,6 +488,7 @@ impl Render for WorkspaceScreen {
                                         self.homeserver_state.clone(),
                                         is_narrow,
                                         on_connect,
+                                        palette,
                                     ))
                                 },
                             )
@@ -481,10 +496,14 @@ impl Render for WorkspaceScreen {
                                 account_session_panel(
                                     self.username_input.clone(),
                                     self.password_input.clone(),
-                                    self.account_session_state.clone(),
-                                    self.local_matrix_data_state,
-                                    password_sign_in_available && !local_data_action_active,
-                                    is_narrow,
+                                    AccountSessionPanelConfig {
+                                        state: self.account_session_state.clone(),
+                                        local_data_state: self.local_matrix_data_state,
+                                        password_sign_in_available: password_sign_in_available
+                                            && !local_data_action_active,
+                                        narrow: is_narrow,
+                                        palette,
+                                    },
                                     AccountSessionActions {
                                         submit_password: on_password_sign_in,
                                         sign_out: on_sign_out,
@@ -495,14 +514,14 @@ impl Render for WorkspaceScreen {
                                 )
                             }))
                             .child(if messages.is_empty() {
-                                empty_conversation(room_name.clone()).into_any_element()
+                                empty_conversation(room_name.clone(), palette).into_any_element()
                             } else {
                                 div()
                                     .id("timeline")
                                     .test_support()
                                     .min_h(px(0.))
                                     .flex_1()
-                                    .bg(rgb(color::SURFACE))
+                                    .bg(rgb(palette.surface))
                                     .child(
                                         gpui_kit::base::v_virtual_list(
                                             cx.entity(),
@@ -520,6 +539,7 @@ impl Render for WorkspaceScreen {
                                                                 .unwrap_or_default(),
                                                             is_narrow,
                                                             timeline_width,
+                                                            palette,
                                                         )
                                                     })
                                                     .collect()
@@ -529,7 +549,12 @@ impl Render for WorkspaceScreen {
                                     )
                                     .into_any_element()
                             })
-                            .child(composer(self.composer.clone(), room_name, is_narrow))
+                            .child(composer(
+                                self.composer.clone(),
+                                room_name,
+                                is_narrow,
+                                palette,
+                            ))
                     })),
             )
     }
@@ -565,7 +590,7 @@ fn timeline_row_height(
     (70. + (lines.saturating_sub(1) as f32 * 21.) + decoration).clamp(82., 166.)
 }
 
-fn empty_conversation(room_name: String) -> impl IntoElement {
+fn empty_conversation(room_name: String, palette: color::Palette) -> impl IntoElement {
     div()
         .id("empty-conversation")
         .min_h(px(0.))
@@ -573,7 +598,7 @@ fn empty_conversation(room_name: String) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgb(color::SURFACE_SUBTLE))
+        .bg(rgb(palette.surface_subtle))
         .child(
             div()
                 .max_w(px(380.))
@@ -584,13 +609,13 @@ fn empty_conversation(room_name: String) -> impl IntoElement {
                 .gap(px(space::SM))
                 .rounded(px(radius::LG))
                 .border_1()
-                .border_color(rgb(color::BORDER))
-                .bg(rgb(color::SURFACE))
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.surface))
                 .text_align(gpui_kit::TextAlign::Center)
                 .child(
                     div()
                         .text_size(px(28.))
-                        .text_color(rgb(color::ACCENT))
+                        .text_color(rgb(palette.accent))
                         .child("#"),
                 )
                 .child(
@@ -601,7 +626,7 @@ fn empty_conversation(room_name: String) -> impl IntoElement {
                 .child(
                     div()
                         .text_size(px(typography::BODY))
-                        .text_color(rgb(color::TEXT_MUTED))
+                        .text_color(rgb(palette.text_muted))
                         .child("This channel is ready for its first message."),
                 ),
         )

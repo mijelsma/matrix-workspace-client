@@ -1,12 +1,13 @@
 use gpui_kit::{FontWeight, IntoElement, div, prelude::*, px, rgb};
 
-use crate::design::tokens::{color, dimension, radius, space, typography};
+use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
 pub fn conversation_header(
     name: String,
     topic: String,
     member_count: Option<u32>,
     narrow: bool,
+    palette: Palette,
 ) -> impl IntoElement {
     let member_action = (!narrow)
         .then(|| member_count.map(|count| format!("◉  {count} members")))
@@ -20,8 +21,8 @@ pub fn conversation_header(
         .items_center()
         .justify_between()
         .border_b_1()
-        .border_color(rgb(color::BORDER))
-        .bg(rgb(color::SURFACE))
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.surface))
         .child(
             div()
                 .min_w(px(0.))
@@ -37,8 +38,8 @@ pub fn conversation_header(
                             .justify_center()
                             .rounded(px(radius::SM))
                             .border_1()
-                            .border_color(rgb(color::BORDER))
-                            .text_color(rgb(color::TEXT_MUTED))
+                            .border_color(rgb(palette.border))
+                            .text_color(rgb(palette.text_muted))
                             .child("☰"),
                     )
                 })
@@ -57,7 +58,7 @@ pub fn conversation_header(
                         .child(
                             div()
                                 .text_size(px(typography::META))
-                                .text_color(rgb(color::TEXT_MUTED))
+                                .text_color(rgb(palette.text_muted))
                                 .child(topic),
                         ),
                 ),
@@ -67,13 +68,13 @@ pub fn conversation_header(
                 .flex()
                 .items_center()
                 .gap(px(space::SM))
-                .children(member_action.map(header_action))
-                .child(header_action("⌕".into()))
-                .child(header_action("⋯".into())),
+                .children(member_action.map(|label| header_action(label, palette)))
+                .child(header_action("⌕".into(), palette))
+                .child(header_action("⋯".into(), palette)),
         )
 }
 
-fn header_action(label: String) -> impl IntoElement {
+fn header_action(label: String, palette: Palette) -> impl IntoElement {
     div()
         .h(px(32.))
         .px(px(space::SM))
@@ -82,9 +83,9 @@ fn header_action(label: String) -> impl IntoElement {
         .justify_center()
         .rounded(px(radius::SM))
         .border_1()
-        .border_color(rgb(color::BORDER))
-        .text_color(rgb(color::TEXT_MUTED))
+        .border_color(rgb(palette.border))
+        .text_color(rgb(palette.text_muted))
         .text_size(px(typography::META))
-        .hover(|style| style.bg(rgb(color::SURFACE_HOVER)))
+        .hover(|style| style.bg(rgb(palette.surface_hover)))
         .child(label)
 }

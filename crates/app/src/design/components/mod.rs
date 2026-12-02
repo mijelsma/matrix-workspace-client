@@ -7,7 +7,7 @@ mod sidebar;
 mod status_banner;
 mod workspace_rail;
 
-pub(crate) use account_session_panel::AccountSessionActions;
+pub(crate) use account_session_panel::{AccountSessionActions, AccountSessionPanelConfig};
 pub use account_session_panel::{
     LocalDataAction, SubmitPasswordSignIn, SubmitSignOut, account_session_panel,
 };

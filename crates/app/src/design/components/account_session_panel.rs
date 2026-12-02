@@ -16,7 +16,7 @@ use matrix_workspace_core::{
 
 use crate::{
     account_session_state::AccountSessionState,
-    design::tokens::{color, radius, space, typography},
+    design::tokens::{color::Palette, radius, space, typography},
     local_matrix_data_state::LocalMatrixDataState,
 };
 
@@ -32,15 +32,27 @@ pub(crate) struct AccountSessionActions {
     pub(crate) confirm_local_data_removal: LocalDataAction,
 }
 
+pub(crate) struct AccountSessionPanelConfig {
+    pub(crate) state: AccountSessionState,
+    pub(crate) local_data_state: LocalMatrixDataState,
+    pub(crate) password_sign_in_available: bool,
+    pub(crate) narrow: bool,
+    pub(crate) palette: Palette,
+}
+
 pub fn account_session_panel(
     username: Entity<InputState>,
     password: Entity<InputState>,
-    state: AccountSessionState,
-    local_data_state: LocalMatrixDataState,
-    password_sign_in_available: bool,
-    narrow: bool,
+    config: AccountSessionPanelConfig,
     actions: AccountSessionActions,
 ) -> impl IntoElement {
+    let AccountSessionPanelConfig {
+        state,
+        local_data_state,
+        password_sign_in_available,
+        narrow,
+        palette,
+    } = config;
     let AccountSessionActions {
         submit_password: on_submit,
         sign_out: on_sign_out,
@@ -56,7 +68,7 @@ pub fn account_session_panel(
     );
     let signing_out = state == AccountSessionState::SigningOut;
     let show_password_form = password_sign_in_available && !authenticated && !restoring;
-    let (symbol, status, status_color) = status_content(&state);
+    let (symbol, status, status_color) = status_content(&state, palette);
 
     div()
         .id("account-session")
@@ -67,8 +79,8 @@ pub fn account_session_panel(
         .flex_col()
         .gap(px(space::SM))
         .border_b_1()
-        .border_color(rgb(color::BORDER))
-        .bg(rgb(color::SURFACE))
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.surface))
         .child(
             div()
                 .text_size(px(typography::META))
@@ -151,6 +163,7 @@ pub fn account_session_panel(
                 on_request_local_data_removal,
                 on_cancel_local_data_removal,
                 on_confirm_local_data_removal,
+                palette,
             ))
         })
 }
@@ -160,6 +173,7 @@ fn local_data_controls(
     on_request: LocalDataAction,
     on_cancel: LocalDataAction,
     on_confirm: LocalDataAction,
+    palette: Palette,
 ) -> Option<gpui_kit::AnyElement> {
     match state {
         LocalMatrixDataState::Checking | LocalMatrixDataState::Absent => None,
@@ -172,7 +186,7 @@ fn local_data_controls(
                 .child(
                     div()
                         .text_size(px(typography::SECTION))
-                        .text_color(rgb(color::TEXT_MUTED))
+                        .text_color(rgb(palette.text_muted))
                         .child("Encrypted Matrix data is still stored for the last signed-out account."),
                 )
                 .child(
@@ -193,9 +207,9 @@ fn local_data_controls(
                 .items_start()
                 .gap(px(space::SM))
                 .rounded(px(radius::SM))
-                .bg(rgb(color::DANGER_SOFT))
+                .bg(rgb(palette.danger_soft))
                 .text_size(px(typography::SECTION))
-                .text_color(rgb(color::DANGER))
+                .text_color(rgb(palette.danger))
                 .child("Permanently remove the encrypted local Matrix data for the last signed-out account? This cannot be undone.")
                 .child(
                     div()
@@ -222,7 +236,7 @@ fn local_data_controls(
                 .role(Role::Status)
                 .aria_label("Removing encrypted local Matrix data…")
                 .text_size(px(typography::SECTION))
-                .text_color(rgb(color::ACCENT))
+                .text_color(rgb(palette.accent))
                 .child("Removing encrypted local Matrix data…")
                 .into_any_element(),
         ),
@@ -233,7 +247,7 @@ fn local_data_controls(
                 .role(Role::Status)
                 .aria_label("Local Matrix data was removed from this device")
                 .text_size(px(typography::SECTION))
-                .text_color(rgb(color::SUCCESS))
+                .text_color(rgb(palette.success))
                 .child("Local Matrix data was removed from this device.")
                 .into_any_element(),
         ),
@@ -244,7 +258,7 @@ fn local_data_controls(
                 .items_start()
                 .gap(px(space::XS))
                 .text_size(px(typography::SECTION))
-                .text_color(rgb(color::DANGER))
+                .text_color(rgb(palette.danger))
                 .child(local_data_error_message(error))
                 .child(
                     Button::new("matrix-retry-local-data-removal")
@@ -271,39 +285,41 @@ fn local_data_error_message(error: LocalMatrixDataError) -> &'static str {
     }
 }
 
-fn status_content(state: &AccountSessionState) -> (&'static str, String, u32) {
+fn status_content(state: &AccountSessionState, palette: Palette) -> (&'static str, String, u32) {
     match state {
         AccountSessionState::Idle => (
             "◇",
             "Use your Matrix ID or username. The password is sent only to this homeserver.".into(),
-            color::TEXT_MUTED,
+            palette.text_muted,
         ),
         AccountSessionState::Restoring => (
             "↻",
             "Restoring your signed-in Matrix session…".into(),
-            color::ACCENT,
+            palette.accent,
         ),
-        AccountSessionState::SigningIn => ("↻", "Signing in securely…".into(), color::ACCENT),
+        AccountSessionState::SigningIn => {
+            ("↻", "Signing in securely…".into(), palette.accent)
+        }
         AccountSessionState::SigningOut => (
             "↻",
             "Signing out while keeping local encrypted data…".into(),
-            color::ACCENT,
+            palette.accent,
         ),
         AccountSessionState::Authenticated(account) => (
             "✓",
             format!("Signed in as {}", account.user_id()),
-            color::SUCCESS,
+            palette.success,
         ),
         AccountSessionState::SignedOut(outcome) => match outcome.remote_status() {
             RemoteSignOutStatus::Confirmed => (
                 "✓",
                 "Signed out. Local encrypted Matrix data was kept on this device".into(),
-                color::SUCCESS,
+                palette.success,
             ),
             RemoteSignOutStatus::NotConfirmed => (
                 "!",
                 "Signed out on this device, but the server could not confirm remote logout. Local encrypted data was kept".into(),
-                color::DANGER,
+                palette.danger,
             ),
         },
         AccountSessionState::SignOutFailed(_, error) => (
@@ -318,13 +334,13 @@ fn status_content(state: &AccountSessionState) -> (&'static str, String, u32) {
                 }
             }
             .into(),
-            color::DANGER,
+            palette.danger,
         ),
         AccountSessionState::PasswordFailed(error) => {
-            ("!", password_error_message(*error).into(), color::DANGER)
+            ("!", password_error_message(*error).into(), palette.danger)
         }
         AccountSessionState::RestoreFailed(error) => {
-            ("!", restore_error_message(*error).into(), color::DANGER)
+            ("!", restore_error_message(*error).into(), palette.danger)
         }
     }
 }

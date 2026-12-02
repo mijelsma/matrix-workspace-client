@@ -13,7 +13,7 @@ use matrix_workspace_core::{
 };
 
 use crate::{
-    design::tokens::{color, space, typography},
+    design::tokens::{color::Palette, space, typography},
     homeserver_connection_state::HomeserverConnectionState,
 };
 
@@ -24,9 +24,10 @@ pub fn homeserver_connection(
     state: HomeserverConnectionState,
     narrow: bool,
     on_connect: ConnectHomeserver,
+    palette: Palette,
 ) -> impl IntoElement {
     let checking = state == HomeserverConnectionState::Checking;
-    let (symbol, status, status_color) = status_content(&state);
+    let (symbol, status, status_color) = status_content(&state, palette);
     let connect = on_connect.clone();
 
     div()
@@ -42,8 +43,8 @@ pub fn homeserver_connection(
         .justify_between()
         .gap(px(space::MD))
         .border_b_1()
-        .border_color(rgb(color::BORDER))
-        .bg(rgb(color::SURFACE_SUBTLE))
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.surface_subtle))
         .child(
             div()
                 .id("homeserver-summary")
@@ -108,23 +109,26 @@ pub fn homeserver_connection(
         )
 }
 
-fn status_content(state: &HomeserverConnectionState) -> (&'static str, String, u32) {
+fn status_content(
+    state: &HomeserverConnectionState,
+    palette: Palette,
+) -> (&'static str, String, u32) {
     match state {
         HomeserverConnectionState::Idle => (
             "◇",
             "No credentials are sent during this check".into(),
-            color::TEXT_MUTED,
+            palette.text_muted,
         ),
         HomeserverConnectionState::Checking => (
             "↻",
             "Discovering and checking the server…".into(),
-            color::ACCENT,
+            palette.accent,
         ),
         HomeserverConnectionState::Available(result) => {
-            ("✓", available_status(result), color::SUCCESS)
+            ("✓", available_status(result), palette.success)
         }
         HomeserverConnectionState::Failed(error) => {
-            ("!", error_message(*error).into(), color::DANGER)
+            ("!", error_message(*error).into(), palette.danger)
         }
     }
 }

@@ -8,7 +8,7 @@ use matrix_workspace_core::Room;
 
 use crate::{
     DirectMessageItem,
-    design::tokens::{color, dimension, radius, space, typography},
+    design::tokens::{color::Palette, dimension, radius, space, typography},
 };
 
 pub type SelectRoom = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -20,6 +20,7 @@ pub fn conversation_sidebar(
     selected_room_id: Option<String>,
     direct_messages: Vec<DirectMessageItem>,
     on_select: SelectRoom,
+    palette: Palette,
 ) -> impl IntoElement {
     let has_direct_messages = !direct_messages.is_empty();
 
@@ -30,8 +31,8 @@ pub fn conversation_sidebar(
         .h_full()
         .flex()
         .flex_col()
-        .bg(rgb(color::NAV_SIDEBAR))
-        .text_color(rgb(color::NAV_TEXT))
+        .bg(rgb(palette.nav_sidebar))
+        .text_color(rgb(palette.nav_text))
         .child(
             div()
                 .h(px(dimension::HEADER))
@@ -40,7 +41,7 @@ pub fn conversation_sidebar(
                 .items_center()
                 .justify_between()
                 .border_b_1()
-                .border_color(rgb(color::NAV_HOVER))
+                .border_color(rgb(palette.nav_hover))
                 .child(
                     div()
                         .min_w(px(0.))
@@ -56,11 +57,11 @@ pub fn conversation_sidebar(
                         .children(workspace_subtitle.map(|subtitle| {
                             div()
                                 .text_size(px(typography::SECTION))
-                                .text_color(rgb(color::NAV_MUTED))
+                                .text_color(rgb(palette.nav_muted))
                                 .child(subtitle)
                         })),
                 )
-                .child(div().text_color(rgb(color::NAV_MUTED)).child("⌄")),
+                .child(div().text_color(rgb(palette.nav_muted)).child("⌄")),
         )
         .child(
             div()
@@ -72,8 +73,8 @@ pub fn conversation_sidebar(
                 .items_center()
                 .gap(px(space::SM))
                 .rounded(px(radius::SM))
-                .bg(rgb(color::NAV_HOVER))
-                .text_color(rgb(color::NAV_MUTED))
+                .bg(rgb(palette.nav_hover))
+                .text_color(rgb(palette.nav_muted))
                 .text_size(px(typography::META))
                 .child("⌕")
                 .child("Search workspace"),
@@ -88,7 +89,7 @@ pub fn conversation_sidebar(
                 .justify_between()
                 .text_size(px(typography::SECTION))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(color::NAV_MUTED))
+                .text_color(rgb(palette.nav_muted))
                 .child("CHANNELS")
                 .child("+"),
         )
@@ -106,11 +107,11 @@ pub fn conversation_sidebar(
                 .justify_between()
                 .rounded(px(radius::SM))
                 .cursor_pointer()
-                .when(is_selected, |row| row.bg(rgb(color::NAV_ACTIVE)))
+                .when(is_selected, |row| row.bg(rgb(palette.nav_active)))
                 .when(!is_selected, |row| {
-                    row.hover(|style| style.bg(rgb(color::NAV_HOVER)))
+                    row.hover(|style| style.bg(rgb(palette.nav_hover)))
                 })
-                .focus_visible(|style| style.border_2().border_color(rgb(color::FOCUS)))
+                .focus_visible(|style| style.border_2().border_color(rgb(palette.focus)))
                 .on_click(move |_, window, cx| select(room_id.clone(), window, cx))
                 .child(
                     div()
@@ -123,7 +124,7 @@ pub fn conversation_sidebar(
                         } else {
                             FontWeight::NORMAL
                         })
-                        .child(div().text_color(rgb(color::NAV_MUTED)).child("#"))
+                        .child(div().text_color(rgb(palette.nav_muted)).child("#"))
                         .child(room.name),
                 )
                 .when(room.unread_count > 0, |row| {
@@ -136,8 +137,8 @@ pub fn conversation_sidebar(
                             .items_center()
                             .justify_center()
                             .rounded_full()
-                            .bg(rgb(color::NAV_TEXT))
-                            .text_color(rgb(color::NAV_SIDEBAR))
+                            .bg(rgb(palette.nav_text))
+                            .text_color(rgb(palette.nav_sidebar))
                             .text_size(px(typography::SECTION))
                             .child(room.unread_count.to_string()),
                     )
@@ -152,14 +153,18 @@ pub fn conversation_sidebar(
                         .pb(px(space::SM))
                         .text_size(px(typography::SECTION))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(color::NAV_MUTED))
+                        .text_color(rgb(palette.nav_muted))
                         .child("DIRECT MESSAGES"),
                 )
-                .children(direct_messages.into_iter().map(direct_message))
+                .children(
+                    direct_messages
+                        .into_iter()
+                        .map(|item| direct_message(item, palette)),
+                )
         })
 }
 
-fn direct_message(item: DirectMessageItem) -> impl IntoElement {
+fn direct_message(item: DirectMessageItem, palette: Palette) -> impl IntoElement {
     div()
         .mx(px(space::SM))
         .h(px(dimension::ROW))
@@ -168,7 +173,7 @@ fn direct_message(item: DirectMessageItem) -> impl IntoElement {
         .items_center()
         .gap(px(space::SM))
         .rounded(px(radius::SM))
-        .hover(|style| style.bg(rgb(color::NAV_HOVER)))
+        .hover(|style| style.bg(rgb(palette.nav_hover)))
         .child(
             div()
                 .relative()
@@ -177,8 +182,8 @@ fn direct_message(item: DirectMessageItem) -> impl IntoElement {
                 .items_center()
                 .justify_center()
                 .rounded(px(radius::SM))
-                .bg(rgb(color::ACCENT_SOFT))
-                .text_color(rgb(color::ACCENT))
+                .bg(rgb(palette.accent_soft))
+                .text_color(rgb(palette.accent))
                 .text_size(px(typography::SECTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(item.initial)
@@ -191,8 +196,8 @@ fn direct_message(item: DirectMessageItem) -> impl IntoElement {
                             .size(px(7.))
                             .rounded_full()
                             .border_1()
-                            .border_color(rgb(color::NAV_SIDEBAR))
-                            .bg(rgb(color::SUCCESS)),
+                            .border_color(rgb(palette.nav_sidebar))
+                            .bg(rgb(palette.success)),
                     )
                 }),
         )

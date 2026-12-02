@@ -4,7 +4,7 @@ use matrix_workspace_core::Message;
 
 use crate::{
     MessageExtras,
-    design::tokens::{color, dimension, radius, space, typography},
+    design::tokens::{color::Palette, dimension, radius, space, typography},
 };
 
 pub fn message_row(
@@ -13,8 +13,9 @@ pub fn message_row(
     extras: MessageExtras,
     narrow: bool,
     row_width: Pixels,
+    palette: Palette,
 ) -> impl IntoElement {
-    let (avatar_background, avatar_text) = avatar_colors(index);
+    let (avatar_background, avatar_text) = avatar_colors(index, palette);
     let sender_initials = initials(&message.sender);
     let horizontal_padding = if narrow { space::LG } else { space::XXL } * 2.;
     let available_body_width = row_width - px(horizontal_padding + dimension::AVATAR + space::MD);
@@ -42,7 +43,7 @@ pub fn message_row(
                 .child(
                     div()
                         .text_size(px(typography::META))
-                        .text_color(rgb(color::TEXT_MUTED))
+                        .text_color(rgb(palette.text_muted))
                         .child(message.timestamp),
                 ),
         )
@@ -60,11 +61,12 @@ pub fn message_row(
 
     if !extras.reactions.is_empty() {
         content = content.child(
-            div()
-                .mt(px(space::XS))
-                .flex()
-                .gap(px(space::SM))
-                .children(extras.reactions.into_iter().map(reaction)),
+            div().mt(px(space::XS)).flex().gap(px(space::SM)).children(
+                extras
+                    .reactions
+                    .into_iter()
+                    .map(|label| reaction(label, palette)),
+            ),
         );
     }
 
@@ -72,7 +74,7 @@ pub fn message_row(
         content = content.child(
             div()
                 .mt(px(space::XS))
-                .text_color(rgb(color::ACCENT))
+                .text_color(rgb(palette.accent))
                 .text_size(px(typography::META))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(summary),
@@ -87,7 +89,7 @@ pub fn message_row(
         .py(px(space::MD))
         .flex()
         .gap(px(space::MD))
-        .hover(|style| style.bg(rgb(color::SURFACE_HOVER)))
+        .hover(|style| style.bg(rgb(palette.surface_hover)))
         .child(
             div()
                 .size(px(dimension::AVATAR))
@@ -112,17 +114,17 @@ pub fn initials(name: &str) -> String {
         .collect()
 }
 
-fn avatar_colors(index: usize) -> (u32, u32) {
-    const COLORS: [(u32, u32); 4] = [
-        (color::AVATAR_BLUE, color::AVATAR_BLUE_TEXT),
-        (color::AVATAR_GOLD, color::AVATAR_GOLD_TEXT),
-        (color::AVATAR_GREEN, color::AVATAR_GREEN_TEXT),
-        (color::AVATAR_LILAC, color::AVATAR_LILAC_TEXT),
+fn avatar_colors(index: usize, palette: Palette) -> (u32, u32) {
+    let colors = [
+        (palette.avatar_blue, palette.avatar_blue_text),
+        (palette.avatar_gold, palette.avatar_gold_text),
+        (palette.avatar_green, palette.avatar_green_text),
+        (palette.avatar_lilac, palette.avatar_lilac_text),
     ];
-    COLORS[index % COLORS.len()]
+    colors[index % colors.len()]
 }
 
-fn reaction(label: String) -> impl IntoElement {
+fn reaction(label: String, palette: Palette) -> impl IntoElement {
     div()
         .h(px(24.))
         .px(px(space::SM))
@@ -130,8 +132,8 @@ fn reaction(label: String) -> impl IntoElement {
         .items_center()
         .rounded_full()
         .border_1()
-        .border_color(rgb(color::BORDER))
-        .bg(rgb(color::SURFACE_SUBTLE))
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.surface_subtle))
         .text_size(px(typography::META))
         .child(label)
 }

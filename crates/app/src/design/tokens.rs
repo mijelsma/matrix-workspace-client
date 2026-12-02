@@ -1,35 +1,106 @@
 //! Shared baseline tokens for the 0.1.0 workspace interface.
 
 pub mod color {
-    pub const NAV_RAIL: u32 = 0x241126;
-    pub const NAV_SIDEBAR: u32 = 0x3b183d;
-    pub const NAV_HOVER: u32 = 0x4d2850;
-    pub const NAV_ACTIVE: u32 = 0x5b4ab3;
-    pub const NAV_TEXT: u32 = 0xfffaff;
-    pub const NAV_MUTED: u32 = 0xcdbfce;
-    pub const SURFACE: u32 = 0xffffff;
-    pub const SURFACE_SUBTLE: u32 = 0xf8f7fa;
-    pub const SURFACE_HOVER: u32 = 0xf4f1f5;
-    pub const BORDER: u32 = 0xe7e3e8;
-    pub const BORDER_STRONG: u32 = 0xc9c3cb;
-    pub const TEXT: u32 = 0x1d1c1d;
-    pub const TEXT_MUTED: u32 = 0x6f6871;
-    pub const ACCENT: u32 = 0x5b4ab3;
-    pub const ACCENT_SOFT: u32 = 0xeeebff;
-    pub const FOCUS: u32 = 0x1677d2;
-    pub const SUCCESS: u32 = 0x217a4a;
-    pub const WARNING: u32 = 0x8a5a00;
-    pub const WARNING_SOFT: u32 = 0xfff4d6;
-    pub const DANGER: u32 = 0xb42318;
-    pub const DANGER_SOFT: u32 = 0xffe9e7;
-    pub const AVATAR_BLUE: u32 = 0xdff1fb;
-    pub const AVATAR_BLUE_TEXT: u32 = 0x126b94;
-    pub const AVATAR_GOLD: u32 = 0xffedcc;
-    pub const AVATAR_GOLD_TEXT: u32 = 0x8a5500;
-    pub const AVATAR_GREEN: u32 = 0xdff4e9;
-    pub const AVATAR_GREEN_TEXT: u32 = 0x19613b;
-    pub const AVATAR_LILAC: u32 = 0xeee7ff;
-    pub const AVATAR_LILAC_TEXT: u32 = 0x5c3a9e;
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct Palette {
+        pub nav_rail: u32,
+        pub nav_sidebar: u32,
+        pub nav_hover: u32,
+        pub nav_active: u32,
+        pub nav_text: u32,
+        pub nav_muted: u32,
+        pub surface: u32,
+        pub surface_subtle: u32,
+        pub surface_hover: u32,
+        pub border: u32,
+        pub border_strong: u32,
+        pub text: u32,
+        pub text_muted: u32,
+        pub accent: u32,
+        pub accent_soft: u32,
+        pub focus: u32,
+        pub success: u32,
+        pub warning: u32,
+        pub warning_soft: u32,
+        pub danger: u32,
+        pub danger_soft: u32,
+        pub avatar_blue: u32,
+        pub avatar_blue_text: u32,
+        pub avatar_gold: u32,
+        pub avatar_gold_text: u32,
+        pub avatar_green: u32,
+        pub avatar_green_text: u32,
+        pub avatar_lilac: u32,
+        pub avatar_lilac_text: u32,
+    }
+
+    pub const LIGHT: Palette = Palette {
+        nav_rail: 0x241126,
+        nav_sidebar: 0x3b183d,
+        nav_hover: 0x4d2850,
+        nav_active: 0x5b4ab3,
+        nav_text: 0xfffaff,
+        nav_muted: 0xcdbfce,
+        surface: 0xffffff,
+        surface_subtle: 0xf8f7fa,
+        surface_hover: 0xf4f1f5,
+        border: 0xe7e3e8,
+        border_strong: 0xc9c3cb,
+        text: 0x1d1c1d,
+        text_muted: 0x6f6871,
+        accent: 0x5b4ab3,
+        accent_soft: 0xeeebff,
+        focus: 0x98d6ff,
+        success: 0x217a4a,
+        warning: 0x8a5a00,
+        warning_soft: 0xfff4d6,
+        danger: 0xb42318,
+        danger_soft: 0xffe9e7,
+        avatar_blue: 0xdff1fb,
+        avatar_blue_text: 0x126b94,
+        avatar_gold: 0xffedcc,
+        avatar_gold_text: 0x8a5500,
+        avatar_green: 0xdff4e9,
+        avatar_green_text: 0x19613b,
+        avatar_lilac: 0xeee7ff,
+        avatar_lilac_text: 0x5c3a9e,
+    };
+
+    pub const DARK: Palette = Palette {
+        nav_rail: 0x181019,
+        nav_sidebar: 0x3b183d,
+        nav_hover: 0x542a56,
+        nav_active: 0x6b5ac7,
+        nav_text: 0xfffaff,
+        nav_muted: 0xd8ccd9,
+        surface: 0x1a1d21,
+        surface_subtle: 0x222529,
+        surface_hover: 0x272a2e,
+        border: 0x35383d,
+        border_strong: 0x565960,
+        text: 0xe8e8e8,
+        text_muted: 0xababad,
+        accent: 0xa89cf0,
+        accent_soft: 0x302a55,
+        focus: 0xa2d9ff,
+        success: 0x73c991,
+        warning: 0xf0b95d,
+        warning_soft: 0x4a3820,
+        danger: 0xff8a80,
+        danger_soft: 0x4c2626,
+        avatar_blue: 0x213f4f,
+        avatar_blue_text: 0xa9dff5,
+        avatar_gold: 0x49391f,
+        avatar_gold_text: 0xffd88a,
+        avatar_green: 0x203e31,
+        avatar_green_text: 0xa4e4bf,
+        avatar_lilac: 0x372d54,
+        avatar_lilac_text: 0xd5c4ff,
+    };
+
+    pub fn for_dark_mode(dark: bool) -> Palette {
+        if dark { DARK } else { LIGHT }
+    }
 }
 
 pub mod space {
@@ -66,4 +137,49 @@ pub mod radius {
 pub mod breakpoint {
     pub const NARROW: f32 = 760.;
     pub const WIDE: f32 = 960.;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::color;
+
+    #[test]
+    fn light_and_dark_palettes_share_semantics_without_sharing_surfaces() {
+        assert_eq!(color::for_dark_mode(false), color::LIGHT);
+        assert_eq!(color::for_dark_mode(true), color::DARK);
+        assert_ne!(color::LIGHT.surface, color::DARK.surface);
+        assert_ne!(color::LIGHT.text, color::DARK.text);
+        assert_ne!(color::LIGHT.border, color::DARK.border);
+    }
+
+    #[test]
+    fn rail_text_badges_and_channel_focus_keep_contrast_in_both_modes() {
+        for palette in [color::LIGHT, color::DARK] {
+            assert!(contrast(palette.nav_sidebar, palette.nav_text) >= 4.5);
+            assert!(contrast(palette.danger, palette.danger_soft) >= 4.5);
+            assert!(contrast(palette.focus, palette.nav_sidebar) >= 3.);
+            assert!(contrast(palette.focus, palette.nav_active) >= 3.);
+        }
+    }
+
+    fn contrast(foreground: u32, background: u32) -> f64 {
+        fn luminance(color: u32) -> f64 {
+            [(16, 0.2126), (8, 0.7152), (0, 0.0722)]
+                .into_iter()
+                .map(|(shift, weight)| {
+                    let channel = f64::from((color >> shift) & 0xff) / 255.;
+                    let linear = if channel <= 0.04045 {
+                        channel / 12.92
+                    } else {
+                        ((channel + 0.055) / 1.055).powf(2.4)
+                    };
+                    weight * linear
+                })
+                .sum()
+        }
+
+        let a = luminance(foreground);
+        let b = luminance(background);
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
 }

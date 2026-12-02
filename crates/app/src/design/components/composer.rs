@@ -5,16 +5,21 @@ use gpui_kit::component::{
 };
 use gpui_kit::{Entity, IntoElement, TestSupportExt as _, div, prelude::*, px, rgb};
 
-use crate::design::tokens::{color, dimension, radius, space, typography};
+use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
-pub fn composer(state: Entity<TextareaState>, room_name: String, narrow: bool) -> impl IntoElement {
+pub fn composer(
+    state: Entity<TextareaState>,
+    room_name: String,
+    narrow: bool,
+    palette: Palette,
+) -> impl IntoElement {
     div()
         .id("composer-region")
         .min_h(px(dimension::COMPOSER_MIN))
         .px(px(if narrow { space::LG } else { space::XXL }))
         .pt(px(space::SM))
         .pb(px(if narrow { space::MD } else { space::XL }))
-        .bg(rgb(color::SURFACE))
+        .bg(rgb(palette.surface))
         .child(
             div()
                 .id("message-composer")
@@ -22,8 +27,8 @@ pub fn composer(state: Entity<TextareaState>, room_name: String, narrow: bool) -
                 .overflow_hidden()
                 .rounded(px(radius::MD))
                 .border_1()
-                .border_color(rgb(color::BORDER_STRONG))
-                .bg(rgb(color::SURFACE))
+                .border_color(rgb(palette.border_strong))
+                .bg(rgb(palette.surface))
                 .child(
                     Textarea::new(&state)
                         .appearance(false)
@@ -40,7 +45,7 @@ pub fn composer(state: Entity<TextareaState>, room_name: String, narrow: bool) -
                         .items_center()
                         .justify_between()
                         .border_t_1()
-                        .border_color(rgb(color::BORDER))
+                        .border_color(rgb(palette.border))
                         .child(
                             div()
                                 .flex()
@@ -58,7 +63,7 @@ pub fn composer(state: Entity<TextareaState>, room_name: String, narrow: bool) -
                                 .child(
                                     div()
                                         .text_size(px(typography::SECTION))
-                                        .text_color(rgb(color::TEXT_MUTED))
+                                        .text_color(rgb(palette.text_muted))
                                         .child("Shift+Enter for new line"),
                                 )
                                 .child(

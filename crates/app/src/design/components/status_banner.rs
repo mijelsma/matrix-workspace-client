@@ -2,26 +2,26 @@ use gpui_kit::{FontWeight, IntoElement, TestSupportExt as _, div, prelude::*, px
 
 use crate::{
     WorkspaceStatus,
-    design::tokens::{color, space, typography},
+    design::tokens::{color::Palette, space, typography},
 };
 
-pub fn status_banner(kind: WorkspaceStatus) -> impl IntoElement {
+pub fn status_banner(kind: WorkspaceStatus, palette: Palette) -> impl IntoElement {
     let (background, foreground, symbol, label) = match kind {
         WorkspaceStatus::Preview => (
-            color::ACCENT_SOFT,
-            color::ACCENT,
+            palette.accent_soft,
+            palette.accent,
             "◇",
             "Preview mode · realistic synthetic conversation data",
         ),
         WorkspaceStatus::Offline => (
-            color::WARNING_SOFT,
-            color::WARNING,
+            palette.warning_soft,
+            palette.warning,
             "↻",
             "You're offline · drafts remain available while we reconnect",
         ),
         WorkspaceStatus::Error => (
-            color::DANGER_SOFT,
-            color::DANGER,
+            palette.danger_soft,
+            palette.danger,
             "!",
             "Messages could not refresh · Retry",
         ),

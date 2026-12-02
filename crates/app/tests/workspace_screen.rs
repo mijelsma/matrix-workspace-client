@@ -1,6 +1,6 @@
 use std::{cell::Cell, future::pending, rc::Rc};
 
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _};
 use gpui_kit::{
     AppContext as _, Bounds, ClipboardItem, ElementInputHandler, Point, ScrollDelta,
     TestAppContext, WindowBounds, WindowOptions,
@@ -147,6 +147,57 @@ fn switches_channels_with_tab_enter_and_space(cx: &mut TestAppContext) {
         assert_eq!(window.find_all_by_label("Message #general").len(), 1);
     })
     .expect("channel navigation should remain keyboard accessible");
+}
+
+#[gpui_kit::test]
+fn keeps_composer_state_when_the_shared_theme_changes(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| Theme::change(ThemeMode::Light, None, cx));
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    fixed_discovery(Ok(discovery_result())),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("theme test window should open")
+    });
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = window.find_by_label("Message #general");
+        let composer_id = composer
+            .path()
+            .last()
+            .expect("the composer should expose its input id")
+            .clone();
+        window.within("message-composer").click(composer_id, cx);
+        window.input("Unsent draft", cx);
+    })
+    .expect("the light workspace should remain interactive");
+
+    cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(cx.theme().is_dark());
+        let composer = window.find_by_label("Message #general");
+        assert_eq!(composer.focused(), Some(true));
+        assert_eq!(composer.value(), Some("Unsent draft"));
+        assert_eq!(window.find_all("conversation-sidebar").len(), 1);
+        assert_eq!(window.find_all("message-composer").len(), 1);
+    })
+    .expect("the dark workspace should preserve focus and draft state");
 }
 
 #[gpui_kit::test]
@@ -1016,6 +1067,20 @@ fn renders_the_component_gallery(cx: &mut TestAppContext) {
         assert_eq!(window.find_all("account-session").len(), 1);
     })
     .expect("gallery frame should render");
+
+    cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
+    cx.simulate_window_resize(window, size(px(620.), px(820.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(cx.theme().is_dark());
+        assert_eq!(window.find_all("component-gallery").len(), 1);
+        assert_eq!(window.find_all(("status-banner", 0usize)).len(), 1);
+        assert_eq!(window.find_all("account-session").len(), 1);
+        assert_eq!(window.find_all("conversation-sidebar").len(), 1);
+        assert_eq!(window.find_all("message-composer").len(), 1);
+    })
+    .expect("the narrow dark gallery should render shared components");
 }
 
 fn large_timeline_presentation(message_count: usize) -> WorkspacePresentation {

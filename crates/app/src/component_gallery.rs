@@ -1,9 +1,12 @@
 use std::rc::Rc;
 
-use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    input::{InputState, TextareaState},
+};
 use gpui_kit::{
-    Context, Entity, FontWeight, IntoElement, Render, TestSupportExt as _, Window, div, prelude::*,
-    px, rgb,
+    Context, Entity, FontWeight, IntoElement, Render, Subscription, TestSupportExt as _, Window,
+    div, prelude::*, px, rgb,
 };
 use matrix_workspace_core::{AuthenticatedAccount, RemoteSignOutStatus, SignOutOutcome};
 
@@ -13,15 +16,17 @@ use crate::{
     demo_presentation,
     design::{
         components::{
-            AccountSessionActions, SelectRoom, account_session_panel, composer,
-            conversation_header, conversation_sidebar, message_row, status_banner,
+            AccountSessionActions, AccountSessionPanelConfig, SelectRoom, account_session_panel,
+            composer, conversation_header, conversation_sidebar, message_row, status_banner,
         },
+        follow_system_theme,
         tokens::{breakpoint, color, radius, space, typography},
     },
     local_matrix_data_state::LocalMatrixDataState,
 };
 
 pub struct ComponentGallery {
+    _system_theme: Subscription,
     composer: Entity<TextareaState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
@@ -30,6 +35,7 @@ pub struct ComponentGallery {
 impl ComponentGallery {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            _system_theme: follow_system_theme(window, cx),
             composer: cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .placeholder("Message #design-system")
@@ -47,8 +53,10 @@ impl ComponentGallery {
 }
 
 impl Render for ComponentGallery {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let is_narrow = window.viewport_size().width < px(breakpoint::NARROW);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = window.viewport_size().width;
+        let is_narrow = width < px(breakpoint::NARROW);
+        let palette = color::for_dark_mode(cx.theme().is_dark());
         let presentation = demo_presentation();
         let workspace = presentation.workspace();
         let selected_room = workspace
@@ -62,8 +70,8 @@ impl Render for ComponentGallery {
             .test_support()
             .size_full()
             .overflow_y_scroll()
-            .bg(rgb(color::SURFACE_SUBTLE))
-            .text_color(rgb(color::TEXT))
+            .bg(rgb(palette.surface_subtle))
+            .text_color(rgb(palette.text))
             .p(px(space::XXL))
             .flex()
             .flex_col()
@@ -82,7 +90,7 @@ impl Render for ComponentGallery {
                     .child(
                         div()
                             .text_size(px(typography::BODY))
-                            .text_color(rgb(color::TEXT_MUTED))
+                            .text_color(rgb(palette.text_muted))
                             .child(
                                 "Shared tokens, recurring components, and representative states.",
                             ),
@@ -94,14 +102,14 @@ impl Render for ComponentGallery {
                     .flex()
                     .flex_wrap()
                     .gap(px(space::SM))
-                    .child(swatch("Navigation", color::NAV_SIDEBAR))
-                    .child(swatch("Active", color::NAV_ACTIVE))
-                    .child(swatch("Accent", color::ACCENT))
-                    .child(swatch("Focus", color::FOCUS))
-                    .child(swatch("Surface", color::SURFACE))
-                    .child(swatch("Success", color::SUCCESS))
-                    .child(swatch("Warning", color::WARNING))
-                    .child(swatch("Danger", color::DANGER)),
+                    .child(swatch("Navigation", palette.nav_sidebar, palette))
+                    .child(swatch("Active", palette.nav_active, palette))
+                    .child(swatch("Accent", palette.accent, palette))
+                    .child(swatch("Focus", palette.focus, palette))
+                    .child(swatch("Surface", palette.surface, palette))
+                    .child(swatch("Success", palette.success, palette))
+                    .child(swatch("Warning", palette.warning, palette))
+                    .child(swatch("Danger", palette.danger, palette)),
             ))
             .child(section(
                 "Authentication and local data",
@@ -109,38 +117,47 @@ impl Render for ComponentGallery {
                     .overflow_hidden()
                     .rounded(px(radius::MD))
                     .border_1()
-                    .border_color(rgb(color::BORDER))
+                    .border_color(rgb(palette.border))
                     .child(account_session_panel(
                         self.username.clone(),
                         self.password.clone(),
-                        AccountSessionState::Authenticated(AuthenticatedAccount::new(
-                            "@alex:example.org".into(),
-                        )),
-                        LocalMatrixDataState::Absent,
-                        true,
-                        is_narrow,
+                        AccountSessionPanelConfig {
+                            state: AccountSessionState::Authenticated(AuthenticatedAccount::new(
+                                "@alex:example.org".into(),
+                            )),
+                            local_data_state: LocalMatrixDataState::Absent,
+                            password_sign_in_available: true,
+                            narrow: is_narrow,
+                            palette,
+                        },
                         no_op_account_session_actions(),
                     ))
                     .child(account_session_panel(
                         self.username.clone(),
                         self.password.clone(),
-                        AccountSessionState::SignedOut(SignOutOutcome::new(
-                            RemoteSignOutStatus::Confirmed,
-                        )),
-                        LocalMatrixDataState::Available,
-                        true,
-                        is_narrow,
+                        AccountSessionPanelConfig {
+                            state: AccountSessionState::SignedOut(SignOutOutcome::new(
+                                RemoteSignOutStatus::Confirmed,
+                            )),
+                            local_data_state: LocalMatrixDataState::Available,
+                            password_sign_in_available: true,
+                            narrow: is_narrow,
+                            palette,
+                        },
                         no_op_account_session_actions(),
                     ))
                     .child(account_session_panel(
                         self.username.clone(),
                         self.password.clone(),
-                        AccountSessionState::SignedOut(SignOutOutcome::new(
-                            RemoteSignOutStatus::Confirmed,
-                        )),
-                        LocalMatrixDataState::ConfirmingRemoval,
-                        false,
-                        is_narrow,
+                        AccountSessionPanelConfig {
+                            state: AccountSessionState::SignedOut(SignOutOutcome::new(
+                                RemoteSignOutStatus::Confirmed,
+                            )),
+                            local_data_state: LocalMatrixDataState::ConfirmingRemoval,
+                            password_sign_in_available: false,
+                            narrow: is_narrow,
+                            palette,
+                        },
                         no_op_account_session_actions(),
                     )),
             ))
@@ -150,10 +167,10 @@ impl Render for ComponentGallery {
                     .overflow_hidden()
                     .rounded(px(radius::MD))
                     .border_1()
-                    .border_color(rgb(color::BORDER))
-                    .child(status_banner(WorkspaceStatus::Preview))
-                    .child(status_banner(WorkspaceStatus::Offline))
-                    .child(status_banner(WorkspaceStatus::Error)),
+                    .border_color(rgb(palette.border))
+                    .child(status_banner(WorkspaceStatus::Preview, palette))
+                    .child(status_banner(WorkspaceStatus::Offline, palette))
+                    .child(status_banner(WorkspaceStatus::Error, palette)),
             ))
             .child(section(
                 "Sidebar",
@@ -169,6 +186,7 @@ impl Render for ComponentGallery {
                         workspace.selected_room().map(|room| room.id.clone()),
                         presentation.direct_messages().to_vec(),
                         no_op,
+                        palette,
                     )),
             ))
             .child(section(
@@ -177,13 +195,14 @@ impl Render for ComponentGallery {
                     .overflow_hidden()
                     .rounded(px(radius::MD))
                     .border_1()
-                    .border_color(rgb(color::BORDER))
-                    .bg(rgb(color::SURFACE))
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.surface))
                     .child(conversation_header(
                         selected_room.name.clone(),
                         selected_room.topic.clone(),
                         presentation.room_member_count(&selected_room.id),
-                        false,
+                        is_narrow,
+                        palette,
                     ))
                     .child(
                         div().h(px(118.)).child(message_row(
@@ -193,14 +212,16 @@ impl Render for ComponentGallery {
                                 .message_extras(&message.id)
                                 .cloned()
                                 .unwrap_or_default(),
-                            false,
-                            px(960.),
+                            is_narrow,
+                            width - px(2. * space::XXL + 2.),
+                            palette,
                         )),
                     )
                     .child(composer(
                         self.composer.clone(),
                         selected_room.name.clone(),
-                        false,
+                        is_narrow,
+                        palette,
                     )),
             ))
     }
@@ -220,14 +241,14 @@ fn section(title: &'static str, content: impl IntoElement) -> impl IntoElement {
         .child(content)
 }
 
-fn swatch(label: &'static str, value: u32) -> impl IntoElement {
+fn swatch(label: &'static str, value: u32, palette: color::Palette) -> impl IntoElement {
     div()
         .w(px(128.))
         .overflow_hidden()
         .rounded(px(radius::SM))
         .border_1()
-        .border_color(rgb(color::BORDER))
-        .bg(rgb(color::SURFACE))
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.surface))
         .child(div().h(px(48.)).bg(rgb(value)))
         .child(
             div()

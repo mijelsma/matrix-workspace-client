@@ -1,8 +1,12 @@
 use gpui_kit::{FontWeight, IntoElement, div, prelude::*, px, rgb};
 
-use crate::design::tokens::{color, dimension, radius, space, typography};
+use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
-pub fn workspace_rail(workspace_name: String, unread_count: u32) -> impl IntoElement {
+pub fn workspace_rail(
+    workspace_name: String,
+    unread_count: u32,
+    palette: Palette,
+) -> impl IntoElement {
     let workspace_initial = workspace_name.chars().next().unwrap_or('W').to_string();
 
     div()
@@ -12,8 +16,8 @@ pub fn workspace_rail(workspace_name: String, unread_count: u32) -> impl IntoEle
         .flex()
         .flex_col()
         .items_center()
-        .bg(rgb(color::NAV_RAIL))
-        .text_color(rgb(color::NAV_TEXT))
+        .bg(rgb(palette.nav_rail))
+        .text_color(rgb(palette.nav_text))
         .py(px(space::MD))
         .gap(px(space::SM))
         .child(
@@ -25,8 +29,8 @@ pub fn workspace_rail(workspace_name: String, unread_count: u32) -> impl IntoEle
                 .items_center()
                 .justify_center()
                 .rounded(px(radius::MD))
-                .bg(rgb(color::SURFACE))
-                .text_color(rgb(color::NAV_SIDEBAR))
+                .bg(rgb(palette.nav_text))
+                .text_color(rgb(palette.nav_sidebar))
                 .font_weight(FontWeight::BOLD)
                 .child(workspace_initial)
                 .when(unread_count > 0, |rail| {
@@ -42,16 +46,29 @@ pub fn workspace_rail(workspace_name: String, unread_count: u32) -> impl IntoEle
                             .items_center()
                             .justify_center()
                             .rounded_full()
-                            .bg(rgb(color::DANGER))
+                            .bg(rgb(palette.danger_soft))
+                            .text_color(rgb(palette.danger))
                             .text_size(px(typography::SECTION))
                             .child(unread_count.to_string()),
                     )
                 }),
         )
-        .child(rail_action("rail-home", "⌂", "Home", true))
-        .child(rail_action("rail-activity", "◉", "Activity", false))
+        .child(rail_action("rail-home", "⌂", "Home", true, palette))
+        .child(rail_action(
+            "rail-activity",
+            "◉",
+            "Activity",
+            false,
+            palette,
+        ))
         .child(div().flex_1())
-        .child(rail_action("rail-add", "+", "Add workspace", false))
+        .child(rail_action(
+            "rail-add",
+            "+",
+            "Add workspace",
+            false,
+            palette,
+        ))
 }
 
 fn rail_action(
@@ -59,6 +76,7 @@ fn rail_action(
     symbol: &'static str,
     label: &'static str,
     active: bool,
+    palette: Palette,
 ) -> impl IntoElement {
     div()
         .id(id)
@@ -70,12 +88,12 @@ fn rail_action(
         .gap(px(2.))
         .rounded(px(radius::SM))
         .text_color(rgb(if active {
-            color::NAV_TEXT
+            palette.nav_text
         } else {
-            color::NAV_MUTED
+            palette.nav_muted
         }))
-        .when(active, |action| action.bg(rgb(color::NAV_HOVER)))
-        .hover(|style| style.bg(rgb(color::NAV_HOVER)))
+        .when(active, |action| action.bg(rgb(palette.nav_hover)))
+        .hover(|style| style.bg(rgb(palette.nav_hover)))
         .child(div().text_size(px(20.)).child(symbol))
         .child(div().text_size(px(9.)).child(label))
 }
