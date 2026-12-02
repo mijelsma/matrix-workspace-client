@@ -3,8 +3,7 @@
 #[cfg_attr(target_family = "wasm", path = "browser_appearance_store.rs")]
 #[cfg_attr(not(target_family = "wasm"), path = "native_appearance_store.rs")]
 mod appearance_store;
-#[cfg(any(test, target_family = "wasm"))]
-mod web_assets;
+mod workspace_assets;
 
 #[cfg(target_family = "wasm")]
 use std::borrow::Cow;
@@ -19,6 +18,7 @@ use matrix_workspace_client::{AccountSessionServices, WorkspaceScreen, demo_pres
 use matrix_workspace_matrix::{MatrixAccountSession, MatrixHomeserverDiscovery};
 
 use crate::appearance_store::AppearanceStore;
+use crate::workspace_assets::WorkspaceAssets;
 
 #[cfg(target_family = "wasm")]
 const NOTO_SANS_CJK_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansCJK-Regular.ttc");
@@ -45,7 +45,7 @@ pub fn start() {
 
 fn run(mode: RunMode) {
     gpui_kit::application()
-        .with_assets(assets())
+        .with_assets(WorkspaceAssets)
         .run(move |cx| {
             #[cfg(target_family = "wasm")]
             load_web_fonts(cx);
@@ -104,16 +104,6 @@ fn web_fonts() -> Vec<Cow<'static, [u8]>> {
         Cow::Borrowed(epaint_default_fonts::HACK_REGULAR),
         Cow::Borrowed(NOTO_SANS_CJK_REGULAR),
     ]
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn assets() -> gpui_kit::assets::Assets {
-    gpui_kit::assets::Assets
-}
-
-#[cfg(target_family = "wasm")]
-fn assets() -> web_assets::WebAssets {
-    web_assets::WebAssets
 }
 
 #[derive(Clone, Copy)]

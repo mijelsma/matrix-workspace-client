@@ -1,4 +1,6 @@
-use gpui_kit::{FontWeight, IntoElement, div, prelude::*, px, rgb};
+use gpui_kit::{
+    FontWeight, IntoElement, assets::IconName, component::Icon, div, prelude::*, px, rgb,
+};
 
 use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
@@ -53,10 +55,16 @@ pub fn workspace_rail(
                     )
                 }),
         )
-        .child(rail_action("rail-home", "⌂", "Home", true, palette))
+        .child(rail_action(
+            "rail-home",
+            IconName::House,
+            "Home",
+            true,
+            palette,
+        ))
         .child(rail_action(
             "rail-activity",
-            "◉",
+            IconName::CircleDot,
             "Activity",
             false,
             palette,
@@ -64,7 +72,7 @@ pub fn workspace_rail(
         .child(div().flex_1())
         .child(rail_action(
             "rail-add",
-            "+",
+            IconName::Plus,
             "Add workspace",
             false,
             palette,
@@ -73,7 +81,7 @@ pub fn workspace_rail(
 
 fn rail_action(
     id: &'static str,
-    symbol: &'static str,
+    icon: IconName,
     label: &'static str,
     active: bool,
     palette: Palette,
@@ -94,6 +102,6 @@ fn rail_action(
         }))
         .when(active, |action| action.bg(rgb(palette.nav_hover)))
         .hover(|style| style.bg(rgb(palette.nav_hover)))
-        .child(div().text_size(px(20.)).child(symbol))
+        .child(Icon::new(icon).size(px(dimension::RAIL_ICON)))
         .child(div().text_size(px(9.)).child(label))
 }

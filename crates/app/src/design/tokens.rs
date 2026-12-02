@@ -114,8 +114,10 @@ pub mod space {
 
 pub mod dimension {
     pub const WORKSPACE_RAIL: f32 = 64.;
+    pub const RAIL_ICON: f32 = 20.;
     pub const SIDEBAR: f32 = 248.;
     pub const HEADER: f32 = 68.;
+    pub const HEADER_ACTION: f32 = 32.;
     pub const COMPOSER_MIN: f32 = 104.;
     pub const AVATAR: f32 = 38.;
     pub const ROW: f32 = 34.;

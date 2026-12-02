@@ -1,8 +1,13 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, FontWeight, IntoElement, TestSupportExt as _, Window, base::Button, div, prelude::*, px,
-    rgb,
+    App, FontWeight, IntoElement, TestSupportExt as _, Window,
+    assets::IconName,
+    base::Button,
+    component::{Icon, Sizable as _},
+    div,
+    prelude::*,
+    px, rgb,
 };
 use matrix_workspace_core::Room;
 
@@ -76,7 +81,7 @@ pub fn conversation_sidebar(
                 .bg(rgb(palette.nav_hover))
                 .text_color(rgb(palette.nav_muted))
                 .text_size(px(typography::META))
-                .child("⌕")
+                .child(Icon::new(IconName::Search).small())
                 .child("Search workspace"),
         )
         .child(

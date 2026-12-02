@@ -1,0 +1,30 @@
+// Desktop and browser use the same local GPUI Kit icon bundle.
+gpui_kit::assets::icon_assets!(
+    pub(crate) WorkspaceAssets,
+    [Check, CircleDot, Eye, EyeOff, House, Menu, Plus, Search, Users]
+);
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AssetSource as _;
+
+    use super::WorkspaceAssets;
+
+    #[test]
+    fn embeds_workspace_and_component_icons_for_every_platform() {
+        for path in [
+            "icons/check.svg",
+            "icons/circle-dot.svg",
+            "icons/eye.svg",
+            "icons/eye-off.svg",
+            "icons/house.svg",
+            "icons/menu.svg",
+            "icons/plus.svg",
+            "icons/search.svg",
+            "icons/users.svg",
+        ] {
+            let icon = WorkspaceAssets.load(path).unwrap().expect(path);
+            assert!(icon.starts_with(b"<svg"), "{path}");
+        }
+    }
+}

@@ -1,4 +1,11 @@
-use gpui_kit::{AnyElement, FontWeight, IntoElement, div, prelude::*, px, rgb};
+use gpui_kit::{
+    AnyElement, FontWeight, IntoElement,
+    assets::IconName,
+    component::{Icon, Sizable as _},
+    div,
+    prelude::*,
+    px, rgb,
+};
 
 use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
@@ -11,7 +18,7 @@ pub fn conversation_header(
     palette: Palette,
 ) -> impl IntoElement {
     let member_action = (!narrow)
-        .then(|| member_count.map(|count| format!("◉  {count} members")))
+        .then(|| member_count.map(|count| format!("{count} members")))
         .flatten();
 
     div()
@@ -32,18 +39,7 @@ pub fn conversation_header(
                 .items_center()
                 .gap(px(space::MD))
                 .when(narrow, |header| {
-                    header.child(
-                        div()
-                            .size(px(34.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(radius::SM))
-                            .border_1()
-                            .border_color(rgb(palette.border))
-                            .text_color(rgb(palette.text_muted))
-                            .child("☰"),
-                    )
+                    header.child(header_action(IconName::Menu, None, palette))
                 })
                 .child(
                     div()
@@ -73,24 +69,30 @@ pub fn conversation_header(
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(space::SM))
-                .children(member_action.map(|label| header_action(label, palette)))
-                .child(header_action("⌕".into(), palette))
+                .children(
+                    member_action.map(|label| header_action(IconName::Users, Some(label), palette)),
+                )
+                .child(header_action(IconName::Search, None, palette))
                 .children(appearance_control),
         )
 }
 
-fn header_action(label: String, palette: Palette) -> impl IntoElement {
+fn header_action(icon: IconName, label: Option<String>, palette: Palette) -> impl IntoElement {
     div()
-        .h(px(32.))
+        .h(px(dimension::HEADER_ACTION))
+        .min_w(px(dimension::HEADER_ACTION))
+        .flex_shrink_0()
         .px(px(space::SM))
         .flex()
         .items_center()
         .justify_center()
+        .gap(px(space::XS))
         .rounded(px(radius::SM))
         .border_1()
         .border_color(rgb(palette.border))
         .text_color(rgb(palette.text_muted))
         .text_size(px(typography::META))
         .hover(|style| style.bg(rgb(palette.surface_hover)))
-        .child(label)
+        .child(Icon::new(icon).small())
+        .children(label)
 }
