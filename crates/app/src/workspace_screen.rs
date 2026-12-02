@@ -6,20 +6,21 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     HomeserverDiscovery, Message, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInRequest, WorkspaceSnapshot,
+    PasswordSignInRequest, SessionRestorer, WorkspaceSnapshot,
 };
 
 use crate::{
     DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus,
+    account_session_state::AccountSessionState,
     design::{
         components::{
-            SelectRoom, SubmitPasswordSignIn, composer, conversation_header, conversation_sidebar,
-            homeserver_connection, message_row, password_sign_in, status_banner, workspace_rail,
+            SelectRoom, SubmitPasswordSignIn, account_session_panel, composer, conversation_header,
+            conversation_sidebar, homeserver_connection, message_row, status_banner,
+            workspace_rail,
         },
         tokens::{breakpoint, color, radius, space, typography},
     },
     homeserver_connection_state::HomeserverConnectionState,
-    password_sign_in_state::PasswordSignInState,
 };
 
 pub struct WorkspaceScreen {
@@ -39,7 +40,9 @@ pub struct WorkspaceScreen {
     password_authenticator: Rc<dyn PasswordAuthenticator>,
     username_input: Entity<InputState>,
     password_input: Entity<InputState>,
-    password_sign_in_state: PasswordSignInState,
+    account_session_state: AccountSessionState,
+    // Retaining the task ties restore cancellation to the owning screen.
+    _session_restore_request: Option<Task<()>>,
     password_request: Option<Task<()>>,
     password_request_id: u64,
 }
@@ -49,6 +52,7 @@ impl WorkspaceScreen {
         presentation: WorkspacePresentation,
         homeserver_discovery: Rc<dyn HomeserverDiscovery>,
         password_authenticator: Rc<dyn PasswordAuthenticator>,
+        session_restorer: Rc<dyn SessionRestorer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -76,6 +80,17 @@ impl WorkspaceScreen {
                 .placeholder("Password")
                 .masked(true)
         });
+        let session_restore_request = Some(cx.spawn(async move |screen, cx| {
+            let result = session_restorer.restore().await;
+            let _ = screen.update(cx, |screen, cx| {
+                screen.account_session_state = match result {
+                    Ok(Some(account)) => AccountSessionState::Authenticated(account),
+                    Ok(None) => AccountSessionState::Idle,
+                    Err(error) => AccountSessionState::RestoreFailed(error),
+                };
+                cx.notify();
+            });
+        }));
 
         Self {
             workspace,
@@ -94,7 +109,8 @@ impl WorkspaceScreen {
             password_authenticator,
             username_input,
             password_input,
-            password_sign_in_state: PasswordSignInState::Idle,
+            account_session_state: AccountSessionState::Restoring,
+            _session_restore_request: session_restore_request,
             password_request: None,
             password_request_id: 0,
         }
@@ -138,7 +154,7 @@ impl WorkspaceScreen {
     fn reset_password_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.password_request_id = self.password_request_id.wrapping_add(1);
         self.password_request = None;
-        self.password_sign_in_state = PasswordSignInState::Idle;
+        self.account_session_state = AccountSessionState::Idle;
         self.username_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.password_input
@@ -151,8 +167,8 @@ impl WorkspaceScreen {
         self.password_request = None;
 
         let Some(homeserver) = self.password_homeserver().map(str::to_owned) else {
-            self.password_sign_in_state =
-                PasswordSignInState::Failed(PasswordSignInError::UnsupportedServer);
+            self.account_session_state =
+                AccountSessionState::PasswordFailed(PasswordSignInError::UnsupportedServer);
             cx.notify();
             return;
         };
@@ -164,7 +180,7 @@ impl WorkspaceScreen {
         let request = match request {
             Ok(request) => request,
             Err(error) => {
-                self.password_sign_in_state = PasswordSignInState::Failed(error);
+                self.account_session_state = AccountSessionState::PasswordFailed(error);
                 cx.notify();
                 return;
             }
@@ -174,7 +190,7 @@ impl WorkspaceScreen {
         // state immediately so a secret is not retained after submission.
         self.password_input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.password_sign_in_state = PasswordSignInState::SigningIn;
+        self.account_session_state = AccountSessionState::SigningIn;
         cx.notify();
 
         let authenticator = self.password_authenticator.clone();
@@ -184,9 +200,9 @@ impl WorkspaceScreen {
                 if screen.password_request_id != request_id {
                     return;
                 }
-                screen.password_sign_in_state = match result {
-                    Ok(account) => PasswordSignInState::Authenticated(account),
-                    Err(error) => PasswordSignInState::Failed(error),
+                screen.account_session_state = match result {
+                    Ok(account) => AccountSessionState::Authenticated(account),
+                    Err(error) => AccountSessionState::PasswordFailed(error),
                 };
                 cx.notify();
             });
@@ -227,6 +243,13 @@ impl Render for WorkspaceScreen {
         let rooms = self.workspace.rooms().to_vec();
         let unread_count = self.workspace.total_unread_count();
         let password_sign_in_available = self.password_homeserver().is_some();
+        let session_restoring = self.account_session_state == AccountSessionState::Restoring;
+        let session_authenticated = matches!(
+            self.account_session_state,
+            AccountSessionState::Authenticated(_)
+        );
+        let show_account_session = password_sign_in_available
+            || !matches!(self.account_session_state, AccountSessionState::Idle);
         let entity = cx.entity();
         let on_select: SelectRoom = Rc::new(move |room_id, window, cx| {
             entity.update(cx, |screen, cx| screen.select_room(room_id, window, cx));
@@ -306,17 +329,20 @@ impl Render for WorkspaceScreen {
                                 is_narrow,
                             ))
                             .children(self.status.map(status_banner))
-                            .child(homeserver_connection(
-                                self.homeserver_input.clone(),
-                                self.homeserver_state.clone(),
-                                is_narrow,
-                                on_connect,
-                            ))
-                            .children(password_sign_in_available.then(|| {
-                                password_sign_in(
+                            .when(!session_restoring && !session_authenticated, |pane| {
+                                pane.child(homeserver_connection(
+                                    self.homeserver_input.clone(),
+                                    self.homeserver_state.clone(),
+                                    is_narrow,
+                                    on_connect,
+                                ))
+                            })
+                            .children(show_account_session.then(|| {
+                                account_session_panel(
                                     self.username_input.clone(),
                                     self.password_input.clone(),
-                                    self.password_sign_in_state.clone(),
+                                    self.account_session_state.clone(),
+                                    password_sign_in_available,
                                     is_narrow,
                                     on_password_sign_in,
                                 )

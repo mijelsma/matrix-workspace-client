@@ -9,28 +9,31 @@ use gpui_kit::{
     App, Entity, FontWeight, IntoElement, Role, TestSupportExt as _, Window, div, prelude::*, px,
     rgb,
 };
-use matrix_workspace_core::PasswordSignInError;
+use matrix_workspace_core::{PasswordSignInError, SessionRestoreError};
 
 use crate::{
+    account_session_state::AccountSessionState,
     design::tokens::{color, space, typography},
-    password_sign_in_state::PasswordSignInState,
 };
 
 pub type SubmitPasswordSignIn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub fn password_sign_in(
+pub fn account_session_panel(
     username: Entity<InputState>,
     password: Entity<InputState>,
-    state: PasswordSignInState,
+    state: AccountSessionState,
+    password_sign_in_available: bool,
     narrow: bool,
     on_submit: SubmitPasswordSignIn,
 ) -> impl IntoElement {
-    let signing_in = state == PasswordSignInState::SigningIn;
-    let authenticated = matches!(state, PasswordSignInState::Authenticated(_));
+    let signing_in = state == AccountSessionState::SigningIn;
+    let restoring = state == AccountSessionState::Restoring;
+    let authenticated = matches!(state, AccountSessionState::Authenticated(_));
+    let show_password_form = password_sign_in_available && !authenticated && !restoring;
     let (symbol, status, status_color) = status_content(&state);
 
     div()
-        .id("password-sign-in")
+        .id("account-session")
         .test_support()
         .px(px(if narrow { space::LG } else { space::XXL }))
         .py(px(space::MD))
@@ -44,11 +47,15 @@ pub fn password_sign_in(
             div()
                 .text_size(px(typography::META))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Sign in with a Matrix account"),
+                .child(if authenticated {
+                    "Matrix account"
+                } else {
+                    "Sign in with a Matrix account"
+                }),
         )
         .child(
             div()
-                .id("password-sign-in-status")
+                .id("account-session-status")
                 .test_support()
                 .role(Role::Status)
                 .aria_label(status.clone())
@@ -59,7 +66,7 @@ pub fn password_sign_in(
                 .child(div().flex_shrink_0().child(symbol))
                 .child(status),
         )
-        .when(!authenticated, |panel| {
+        .when(show_password_form, |panel| {
             panel.child(
                 div()
                     .w_full()
@@ -100,24 +107,34 @@ pub fn password_sign_in(
         })
 }
 
-fn status_content(state: &PasswordSignInState) -> (&'static str, String, u32) {
+fn status_content(state: &AccountSessionState) -> (&'static str, String, u32) {
     match state {
-        PasswordSignInState::Idle => (
+        AccountSessionState::Idle => (
             "◇",
             "Use your Matrix ID or username. The password is sent only to this homeserver.".into(),
             color::TEXT_MUTED,
         ),
-        PasswordSignInState::SigningIn => ("↻", "Signing in securely…".into(), color::ACCENT),
-        PasswordSignInState::Authenticated(account) => (
+        AccountSessionState::Restoring => (
+            "↻",
+            "Restoring your signed-in Matrix session…".into(),
+            color::ACCENT,
+        ),
+        AccountSessionState::SigningIn => ("↻", "Signing in securely…".into(), color::ACCENT),
+        AccountSessionState::Authenticated(account) => (
             "✓",
             format!("Signed in as {}", account.user_id()),
             color::SUCCESS,
         ),
-        PasswordSignInState::Failed(error) => ("!", error_message(*error).into(), color::DANGER),
+        AccountSessionState::PasswordFailed(error) => {
+            ("!", password_error_message(*error).into(), color::DANGER)
+        }
+        AccountSessionState::RestoreFailed(error) => {
+            ("!", restore_error_message(*error).into(), color::DANGER)
+        }
     }
 }
 
-fn error_message(error: PasswordSignInError) -> &'static str {
+fn password_error_message(error: PasswordSignInError) -> &'static str {
     match error {
         PasswordSignInError::MissingCredentials => "Enter a username and password",
         PasswordSignInError::InvalidCredentials => "The username or password is incorrect",
@@ -126,5 +143,20 @@ fn error_message(error: PasswordSignInError) -> &'static str {
         }
         PasswordSignInError::UnsupportedServer => "This homeserver did not accept password sign-in",
         PasswordSignInError::Unexpected => "Sign-in failed safely. Try again",
+    }
+}
+
+fn restore_error_message(error: SessionRestoreError) -> &'static str {
+    match error {
+        SessionRestoreError::CredentialStoreUnavailable => {
+            "Secure session storage is unavailable. Unlock it, then restart or sign in again"
+        }
+        SessionRestoreError::CorruptSession => {
+            "The saved session is unreadable. Sign in again; local encrypted data was preserved"
+        }
+        SessionRestoreError::MatrixStoreUnavailable => {
+            "The local Matrix store could not be opened. No local data was removed"
+        }
+        SessionRestoreError::RestoreFailed => "The saved session is no longer valid. Sign in again",
     }
 }

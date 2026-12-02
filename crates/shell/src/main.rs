@@ -10,7 +10,7 @@ use gpui_kit::{Bounds, Point, WindowBounds, px, size};
 #[cfg(not(target_family = "wasm"))]
 use matrix_workspace_client::ComponentGallery;
 use matrix_workspace_client::{WorkspaceScreen, demo_presentation};
-use matrix_workspace_matrix::{MatrixHomeserverDiscovery, MatrixPasswordAuthenticator};
+use matrix_workspace_matrix::{MatrixAccountSession, MatrixHomeserverDiscovery};
 
 #[cfg(not(target_family = "wasm"))]
 fn main() {
@@ -45,12 +45,14 @@ fn run(mode: RunMode) {
                     .expect("failed to open the component gallery");
                 }
                 _ => {
+                    let account_session = Rc::new(MatrixAccountSession::default());
                     gpui_kit::open_window(mode.window_options(), cx, |window, cx| {
                         cx.new(|cx| {
                             WorkspaceScreen::new(
                                 demo_presentation(),
                                 Rc::new(MatrixHomeserverDiscovery),
-                                Rc::new(MatrixPasswordAuthenticator::default()),
+                                account_session.clone(),
+                                account_session,
                                 window,
                                 cx,
                             )

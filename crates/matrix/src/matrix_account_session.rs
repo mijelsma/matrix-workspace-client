@@ -1,0 +1,503 @@
+use std::{cell::RefCell, rc::Rc};
+
+use matrix_sdk::{Client, ClientBuildError, Error};
+use matrix_workspace_core::{
+    AuthenticatedAccount, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
+    PasswordSignInRequest, SessionRestoreFuture, SessionRestorer,
+};
+
+#[cfg(not(target_family = "wasm"))]
+use crate::{NativeSessionPersistence, NativeSessionPersistenceError, open_persistent_client};
+use crate::{PersistentClientError, homeserver_input::validate_homeserver_input};
+#[cfg(not(target_family = "wasm"))]
+use matrix_workspace_core::SessionRestoreError;
+
+/// Owns the active Matrix SDK client across authentication and restoration.
+///
+/// Native authentication is not reported as successful until the session has
+/// been attached to its encrypted persistent SDK store and saved in the OS
+/// credential store. Browser persistence is implemented by #54.
+#[derive(Clone)]
+pub struct MatrixAccountSession {
+    authenticated_client: Rc<RefCell<Option<Client>>>,
+    #[cfg(not(target_family = "wasm"))]
+    native_persistence: Option<NativeSessionPersistence>,
+}
+
+impl Default for MatrixAccountSession {
+    fn default() -> Self {
+        Self {
+            authenticated_client: Rc::new(RefCell::new(None)),
+            #[cfg(not(target_family = "wasm"))]
+            native_persistence: NativeSessionPersistence::system(),
+        }
+    }
+}
+
+impl PasswordAuthenticator for MatrixAccountSession {
+    fn authenticate(&self, request: PasswordSignInRequest) -> PasswordSignInFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        #[cfg(not(target_family = "wasm"))]
+        let native_persistence = self.native_persistence.clone();
+        Box::pin(async move {
+            let (homeserver, username, password) = request.into_parts();
+            validate_homeserver_input(&homeserver)
+                .map_err(|_| PasswordSignInError::UnsupportedServer)?;
+            let transient_client = Client::builder()
+                .server_name_or_homeserver_url(&homeserver)
+                .build()
+                .await
+                .map_err(map_build_error)?;
+            transient_client
+                .matrix_auth()
+                .login_username(username, &password)
+                .initial_device_display_name("Matrix Workspace Client")
+                .request_refresh_token()
+                .send()
+                .await
+                .map_err(map_login_error)?;
+
+            #[cfg(target_family = "wasm")]
+            {
+                let account = authenticated_account(&transient_client)
+                    .ok_or(PasswordSignInError::Unexpected)?;
+                authenticated_client.replace(Some(transient_client));
+                Ok(account)
+            }
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let persistence = native_persistence.ok_or(PasswordSignInError::Unexpected)?;
+                let session = transient_client
+                    .matrix_auth()
+                    .session()
+                    .ok_or(PasswordSignInError::Unexpected)?;
+                let existing = match persistence.load().await {
+                    Ok(record) => record,
+                    Err(NativeSessionPersistenceError::Corrupt) => None,
+                    Err(NativeSessionPersistenceError::Unavailable) => {
+                        return Err(PasswordSignInError::Unexpected);
+                    }
+                };
+                let record = persistence
+                    .record_for(transient_client.homeserver().to_string(), session, existing)
+                    .await
+                    .map_err(map_persistence_sign_in_error)?;
+                let store_path = persistence
+                    .store_path(&record)
+                    .map_err(map_persistence_sign_in_error)?;
+                let persistent_client = open_persistent_client(
+                    record.homeserver(),
+                    store_path,
+                    Some(record.store_passphrase()),
+                )
+                .await
+                .map_err(map_persistent_sign_in_error)?;
+                persistent_client
+                    .restore_session(record.session().clone())
+                    .await
+                    .map_err(map_login_error)?;
+                persistence
+                    .save(&record)
+                    .await
+                    .map_err(map_persistence_sign_in_error)?;
+                let client = persistent_client.into_client();
+                let account =
+                    authenticated_account(&client).ok_or(PasswordSignInError::Unexpected)?;
+                authenticated_client.replace(Some(client));
+                Ok(account)
+            }
+        })
+    }
+}
+
+impl SessionRestorer for MatrixAccountSession {
+    fn restore(&self) -> SessionRestoreFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        #[cfg(not(target_family = "wasm"))]
+        let native_persistence = self.native_persistence.clone();
+        Box::pin(async move {
+            #[cfg(target_family = "wasm")]
+            {
+                let _ = authenticated_client;
+                Ok(None)
+            }
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let persistence =
+                    native_persistence.ok_or(SessionRestoreError::CredentialStoreUnavailable)?;
+                let Some(record) = persistence.load().await.map_err(map_restore_error)? else {
+                    return Ok(None);
+                };
+                let store_path = persistence.store_path(&record).map_err(map_restore_error)?;
+                let persistent_client = open_persistent_client(
+                    record.homeserver(),
+                    store_path,
+                    Some(record.store_passphrase()),
+                )
+                .await
+                .map_err(|_| SessionRestoreError::MatrixStoreUnavailable)?;
+                persistent_client
+                    .restore_session(record.session().clone())
+                    .await
+                    .map_err(|_| SessionRestoreError::RestoreFailed)?;
+                let client = persistent_client.into_client();
+                validate_restored_account(&client, record.session().meta.user_id.as_str()).await?;
+                let account =
+                    authenticated_account(&client).ok_or(SessionRestoreError::RestoreFailed)?;
+                authenticated_client.replace(Some(client));
+                Ok(Some(account))
+            }
+        })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl MatrixAccountSession {
+    #[cfg(test)]
+    pub(crate) fn with_native_persistence(native_persistence: NativeSessionPersistence) -> Self {
+        Self {
+            authenticated_client: Rc::new(RefCell::new(None)),
+            native_persistence: Some(native_persistence),
+        }
+    }
+}
+
+fn authenticated_account(client: &Client) -> Option<AuthenticatedAccount> {
+    Some(AuthenticatedAccount::new(client.user_id()?.to_string()))
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn validate_restored_account(
+    client: &Client,
+    expected_user_id: &str,
+) -> Result<(), SessionRestoreError> {
+    match client.whoami().await {
+        Ok(response) if response.user_id.as_str() == expected_user_id => Ok(()),
+        Ok(_) => Err(SessionRestoreError::RestoreFailed),
+        Err(error)
+            if error
+                .as_client_api_error()
+                .is_some_and(|error| error.status_code.as_u16() == 401) =>
+        {
+            Err(SessionRestoreError::RestoreFailed)
+        }
+        // A transport failure leaves the locally restored session intact. Sync
+        // owns reconnecting and will later surface a rejected access token.
+        Err(_) => Ok(()),
+    }
+}
+
+fn map_build_error(error: ClientBuildError) -> PasswordSignInError {
+    match PersistentClientError::from(error) {
+        PersistentClientError::ConnectionFailed => PasswordSignInError::ConnectionFailed,
+        PersistentClientError::InvalidInput
+        | PersistentClientError::DiscoveryFailed
+        | PersistentClientError::UnsupportedConfiguration => PasswordSignInError::UnsupportedServer,
+        PersistentClientError::StoreUnavailable => PasswordSignInError::Unexpected,
+    }
+}
+
+fn map_login_error(error: Error) -> PasswordSignInError {
+    if error
+        .as_client_api_error()
+        .is_some_and(|error| error.status_code.as_u16() == 403)
+    {
+        return PasswordSignInError::InvalidCredentials;
+    }
+
+    match error {
+        Error::Http(_) | Error::Io(_) | Error::Timeout => PasswordSignInError::ConnectionFailed,
+        _ => PasswordSignInError::Unexpected,
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn map_persistent_sign_in_error(error: PersistentClientError) -> PasswordSignInError {
+    match error {
+        PersistentClientError::InvalidInput
+        | PersistentClientError::DiscoveryFailed
+        | PersistentClientError::UnsupportedConfiguration => PasswordSignInError::UnsupportedServer,
+        PersistentClientError::ConnectionFailed => PasswordSignInError::ConnectionFailed,
+        PersistentClientError::StoreUnavailable => PasswordSignInError::Unexpected,
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn map_persistence_sign_in_error(_: NativeSessionPersistenceError) -> PasswordSignInError {
+    PasswordSignInError::Unexpected
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn map_restore_error(error: NativeSessionPersistenceError) -> SessionRestoreError {
+    match error {
+        NativeSessionPersistenceError::Unavailable => {
+            SessionRestoreError::CredentialStoreUnavailable
+        }
+        NativeSessionPersistenceError::Corrupt => SessionRestoreError::CorruptSession,
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    #[cfg(target_os = "macos")]
+    use std::{env, process::Command};
+
+    use tempfile::TempDir;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    use super::*;
+    use crate::native_session_persistence::NativeSessionSecretStore;
+
+    #[tokio::test]
+    async fn authenticates_persists_and_restores_the_same_sdk_store() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        mock_whoami(&server, 200, successful_whoami()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let persistence = NativeSessionPersistence::new(directory.path().into(), secrets.clone());
+        let first = MatrixAccountSession::with_native_persistence(persistence.clone());
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+
+        let account = first
+            .authenticate(request)
+            .await
+            .expect("mock login should persist");
+        assert_eq!(account.user_id(), "@alice:example.org");
+        assert!(first.authenticated_client.borrow().is_some());
+        drop(first);
+
+        let restored = MatrixAccountSession::with_native_persistence(persistence)
+            .restore()
+            .await
+            .expect("saved session should restore")
+            .expect("saved session should exist");
+        assert_eq!(restored.user_id(), "@alice:example.org");
+        assert!(secrets.saved.lock().expect("lock test store").is_some());
+        assert!(directory.path().join("matrix-sdk").is_dir());
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "uses an isolated macOS Keychain entry and a second test process"]
+    async fn restores_the_same_sdk_store_after_a_process_restart() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let (service, account) = isolated_keyring_identity();
+        let entry = keyring::Entry::new(&service, &account)
+            .expect("open isolated Keychain verification entry");
+        let _cleanup = KeyringCleanup(entry);
+        let persistence = NativeSessionPersistence::with_keyring(
+            directory.path().into(),
+            service.clone(),
+            account.clone(),
+        );
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+
+        MatrixAccountSession::with_native_persistence(persistence)
+            .authenticate(request)
+            .await
+            .expect("mock login should persist before restart");
+        drop(server);
+
+        let status = Command::new(env::current_exe().expect("locate Matrix test executable"))
+            .arg("matrix_account_session::tests::restore_saved_session_in_fresh_process")
+            .arg("--exact")
+            .arg("--ignored")
+            .arg("--nocapture")
+            .env("MATRIX_TEST_DATA_ROOT", directory.path())
+            .env("MATRIX_TEST_KEYRING_SERVICE", &service)
+            .env("MATRIX_TEST_KEYRING_ACCOUNT", &account)
+            .status()
+            .expect("start fresh Matrix restore test process");
+
+        assert!(status.success(), "fresh restore process should succeed");
+        assert!(directory.path().join("matrix-sdk").is_dir());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "helper for the process-restart integration test"]
+    fn restore_saved_session_in_fresh_process() {
+        let Some(data_root) = env::var_os("MATRIX_TEST_DATA_ROOT") else {
+            return;
+        };
+        let service = env::var("MATRIX_TEST_KEYRING_SERVICE")
+            .expect("restart test should provide a synthetic service name");
+        let account = env::var("MATRIX_TEST_KEYRING_ACCOUNT")
+            .expect("restart test should provide a synthetic account name");
+        let persistence =
+            NativeSessionPersistence::with_keyring(data_root.into(), service, account);
+        let runtime = tokio::runtime::Runtime::new().expect("start restore runtime");
+
+        let restored = runtime
+            .block_on(MatrixAccountSession::with_native_persistence(persistence).restore())
+            .expect("saved session should restore in a fresh process")
+            .expect("saved session should exist in a fresh process");
+        assert_eq!(restored.user_id(), "@alice:example.org");
+    }
+
+    #[tokio::test]
+    async fn maps_forbidden_without_persisting_the_server_message() {
+        let server = matrix_homeserver().await;
+        mock_login(
+            &server,
+            403,
+            r#"{"errcode":"M_FORBIDDEN","error":"server-specific detail"}"#,
+        )
+        .await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let session = MatrixAccountSession::with_native_persistence(NativeSessionPersistence::new(
+            directory.path().into(),
+            secrets.clone(),
+        ));
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+
+        assert_eq!(
+            session.authenticate(request).await,
+            Err(PasswordSignInError::InvalidCredentials),
+        );
+        assert!(secrets.saved.lock().expect("lock test store").is_none());
+    }
+
+    #[tokio::test]
+    async fn missing_and_corrupt_records_fail_safely() {
+        let directory = TempDir::new().expect("create isolated app data");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let persistence = NativeSessionPersistence::new(directory.path().into(), secrets.clone());
+        assert_eq!(
+            MatrixAccountSession::with_native_persistence(persistence.clone())
+                .restore()
+                .await,
+            Ok(None),
+        );
+
+        *secrets.saved.lock().expect("lock test store") = Some(vec![1, 2, 3]);
+        assert_eq!(
+            MatrixAccountSession::with_native_persistence(persistence)
+                .restore()
+                .await,
+            Err(SessionRestoreError::CorruptSession),
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_local_data_when_the_server_rejects_a_restored_session() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        mock_whoami(
+            &server,
+            401,
+            r#"{"errcode":"M_UNKNOWN_TOKEN","error":"synthetic expired session"}"#,
+        )
+        .await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let persistence = NativeSessionPersistence::new(directory.path().into(), secrets.clone());
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+        MatrixAccountSession::with_native_persistence(persistence.clone())
+            .authenticate(request)
+            .await
+            .expect("mock login should persist before revocation");
+
+        assert_eq!(
+            MatrixAccountSession::with_native_persistence(persistence)
+                .restore()
+                .await,
+            Err(SessionRestoreError::RestoreFailed),
+        );
+        assert!(secrets.saved.lock().expect("lock test store").is_some());
+        assert!(directory.path().join("matrix-sdk").is_dir());
+    }
+
+    #[derive(Default)]
+    struct MemorySecretStore {
+        saved: Mutex<Option<Vec<u8>>>,
+    }
+
+    impl NativeSessionSecretStore for MemorySecretStore {
+        fn load(&self) -> Result<Option<Vec<u8>>, NativeSessionPersistenceError> {
+            Ok(self.saved.lock().expect("lock test store").clone())
+        }
+
+        fn save(&self, secret: &[u8]) -> Result<(), NativeSessionPersistenceError> {
+            *self.saved.lock().expect("lock test store") = Some(secret.to_vec());
+            Ok(())
+        }
+    }
+
+    async fn matrix_homeserver() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/versions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"versions":["v1.11"],"unstable_features":{}}"#,
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn mock_login(server: &MockServer, status: u16, body: &'static str) {
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/login"))
+            .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/json"))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    async fn mock_whoami(server: &MockServer, status: u16, body: &'static str) {
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/account/whoami"))
+            .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/json"))
+            .mount(server)
+            .await;
+    }
+
+    fn successful_login() -> &'static str {
+        r#"{"user_id":"@alice:example.org","access_token":"synthetic-access-token","home_server":"example.org","device_id":"TESTDEVICE"}"#
+    }
+
+    fn successful_whoami() -> &'static str {
+        r#"{"user_id":"@alice:example.org","device_id":"TESTDEVICE","is_guest":false}"#
+    }
+
+    #[cfg(target_os = "macos")]
+    fn isolated_keyring_identity() -> (String, String) {
+        let mut suffix = zeroize::Zeroizing::new([0_u8; 8]);
+        getrandom::fill(&mut *suffix).expect("generate isolated keychain account suffix");
+        (
+            "com.jelsmadevelopment.matrix-workspace-client.verification".into(),
+            format!("process-restart-{}", hex::encode(*suffix)),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    struct KeyringCleanup(keyring::Entry);
+
+    #[cfg(target_os = "macos")]
+    impl Drop for KeyringCleanup {
+        fn drop(&mut self) {
+            let _ = self.0.delete_credential();
+        }
+    }
+}

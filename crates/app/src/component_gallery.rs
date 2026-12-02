@@ -8,15 +8,16 @@ use gpui_kit::{
 use matrix_workspace_core::PasswordSignInError;
 
 use crate::{
-    WorkspaceStatus, demo_presentation,
+    WorkspaceStatus,
+    account_session_state::AccountSessionState,
+    demo_presentation,
     design::{
         components::{
-            SelectRoom, composer, conversation_header, conversation_sidebar, message_row,
-            password_sign_in, status_banner,
+            SelectRoom, account_session_panel, composer, conversation_header, conversation_sidebar,
+            message_row, status_banner,
         },
         tokens::{breakpoint, color, radius, space, typography},
     },
-    password_sign_in_state::PasswordSignInState,
 };
 
 pub struct ComponentGallery {
@@ -119,10 +120,13 @@ impl Render for ComponentGallery {
                     .rounded(px(radius::MD))
                     .border_1()
                     .border_color(rgb(color::BORDER))
-                    .child(password_sign_in(
+                    .child(account_session_panel(
                         self.username.clone(),
                         self.password.clone(),
-                        PasswordSignInState::Failed(PasswordSignInError::InvalidCredentials),
+                        AccountSessionState::PasswordFailed(
+                            PasswordSignInError::InvalidCredentials,
+                        ),
+                        true,
                         is_narrow,
                         Rc::new(|_, _| {}),
                     )),

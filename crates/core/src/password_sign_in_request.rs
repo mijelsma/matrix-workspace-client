@@ -1,4 +1,5 @@
 use crate::PasswordSignInError;
+use zeroize::Zeroizing;
 
 /// Credentials for one password sign-in attempt.
 ///
@@ -7,7 +8,7 @@ use crate::PasswordSignInError;
 pub struct PasswordSignInRequest {
     homeserver: String,
     username: String,
-    password: String,
+    password: Zeroizing<String>,
 }
 
 impl PasswordSignInRequest {
@@ -24,11 +25,11 @@ impl PasswordSignInRequest {
         Ok(Self {
             homeserver,
             username,
-            password,
+            password: Zeroizing::new(password),
         })
     }
 
-    pub fn into_parts(self) -> (String, String, String) {
+    pub fn into_parts(self) -> (String, String, Zeroizing<String>) {
         (self.homeserver, self.username, self.password)
     }
 }
@@ -61,13 +62,10 @@ mod tests {
         )
         .expect("complete credentials should be accepted");
 
-        assert_eq!(
-            request.into_parts(),
-            (
-                "https://matrix.example.org".into(),
-                "alice".into(),
-                "  password with spaces  ".into(),
-            )
-        );
+        let (homeserver, username, password) = request.into_parts();
+        assert_eq!(homeserver, "https://matrix.example.org");
+        assert_eq!(username, "alice");
+        assert!(password.starts_with("  "));
+        assert!(password.ends_with("  "));
     }
 }

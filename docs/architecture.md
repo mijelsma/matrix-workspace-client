@@ -8,12 +8,12 @@ and remain responsive with large histories. GPUI renders application-owned state
 it does not own Matrix protocol state.
 
 In the current implementation, `crates/core` contains deterministic workspace
-domain snapshots and the homeserver-discovery port, `crates/app` renders the
-shared GPUI workspace, `crates/matrix` implements credential-free discovery and
-platform-specific persistent SDK stores, translates advertised password/SSO
-capabilities, and `crates/shell` composes the concrete desktop/web executable.
-Login, session restoration, sync, sending, production encryption/recovery, and
-release packaging are not implemented or verified.
+domain snapshots and application ports, `crates/app` renders the shared GPUI
+workspace, `crates/matrix` implements discovery, password authentication, native
+session restoration, and platform-specific persistent SDK stores, and
+`crates/shell` composes the concrete desktop/web executable. Browser session
+restoration, sync, sending, production encryption/recovery, and release packaging
+are not implemented or verified.
 
 Reconfirm this snapshot against the current commit when starting work. These
 documents are not independent verification of code, skill implementations, or CI.
@@ -66,11 +66,14 @@ IME/accessibility behavior remain unproven.
 Matrix SDK infrastructure. Its discovery adapter resolves a server name or secure
 homeserver URL, follows Matrix client discovery, validates supported protocol
 versions, and translates advertised password/SSO identity providers into
-application-owned values. Its persistent client factory uses encrypted SQLite
-stores natively and IndexedDB in the browser. It rejects URL credentials and does
-not authenticate, restore a session, sync, or expose SDK event/room types. Native
-tests use local synthetic servers; a public homeserver probe is manual evidence,
-not an availability guarantee.
+application-owned values. One account-session adapter owns password login and the
+active SDK client. On native targets, it transfers a successful session into an
+encrypted SQLite SDK store, keeps the token record and store passphrase in the OS
+credential service, and restores that same store at startup. Browser login remains
+in-memory until the IndexedDB restoration slice is implemented. The crate rejects
+URL credentials and does not sync or expose SDK event/room types. Native tests use
+local synthetic servers; a public homeserver probe is manual evidence, not an
+availability guarantee.
 
 ### `crates/shell`
 
@@ -97,9 +100,9 @@ after repairs.
 
 Application use cases will own commands and lifecycle orchestration through ports.
 The Matrix infrastructure crate owns `matrix-sdk` and the initial homeserver probe;
-it will also own authentication, sync, encryption state, SDK stores, and
-translation to application/domain updates as those focused slices are implemented.
-It must not expose SDK room/event types to GPUI.
+it also owns authentication, native session restoration, and SDK stores, and will
+own sync, encryption state, and translation to application/domain updates as those
+focused slices are implemented. It must not expose SDK room/event types to GPUI.
 
 The intended startup sequence is:
 
@@ -110,7 +113,9 @@ The intended startup sequence is:
 5. Apply narrow updates for events, pagination, local echo, redaction, and
    decryption without replacing whole timelines.
 
-This is target architecture, not current functionality.
+The first step is implemented for native targets. The remaining startup sequence,
+and browser restoration for step one, are target architecture rather than current
+functionality.
 
 ## State and async lifecycle
 
@@ -137,6 +142,13 @@ Use platform-appropriate secure storage for tokens, credentials, recovery data,
 and encryption material. Never log or put real secrets/decrypted user messages in
 source, tests, tickets, screenshots, or docs. Missing keys are a visible recovery
 state, never permission to reset identity or claim recovered history.
+
+Native session metadata, access/refresh tokens, and the per-account SDK-store
+passphrase are serialized into the platform credential service through `keyring`;
+the SDK owns the encrypted SQLite store beneath the application data directory.
+Credential-service access runs off the GPUI/render path. Records use validated,
+hashed account/store identifiers so serialized data cannot select an arbitrary
+filesystem path. Browser storage requires a separate target-specific adapter.
 
 ## Codebase health
 

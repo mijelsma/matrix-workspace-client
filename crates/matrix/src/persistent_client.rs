@@ -2,6 +2,8 @@
 use std::path::Path;
 
 use matrix_sdk::Client;
+#[cfg(not(target_family = "wasm"))]
+use matrix_sdk::{Error, authentication::matrix::MatrixSession, store::RoomLoadSettings};
 
 use crate::{PersistentClientError, homeserver_input::validate_homeserver_input};
 
@@ -17,6 +19,19 @@ pub struct PersistentMatrixClient {
 impl PersistentMatrixClient {
     pub fn resolved_homeserver(&self) -> String {
         self.client.homeserver().to_string()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn restore_session(&self, session: MatrixSession) -> Result<(), Error> {
+        self.client
+            .matrix_auth()
+            .restore_session(session, RoomLoadSettings::default())
+            .await
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn into_client(self) -> Client {
+        self.client
     }
 }
 

@@ -13,13 +13,16 @@ This repository is at its first bootstrap milestone. It currently provides:
 - a virtualized synthetic-data timeline and lightweight component gallery;
 - a UI-independent Rust domain model with tests;
 - credential-free homeserver and supported sign-in-method discovery from the
-  workspace shell, backed by matrix-rust-sdk; and
-- platform-specific persistent Matrix SDK store configuration with encryption
-  support, ready for the later authentication/session flow.
+  workspace shell, backed by matrix-rust-sdk;
+- password authentication through an application-owned boundary; and
+- encrypted persistent Matrix SDK stores, including secure native session storage
+  and startup restoration through the platform credential service.
 
-It does **not** yet authenticate, restore a session, synchronize rooms, send
-messages, or prove production encryption/recovery. The current connection check
-sends no credentials. GitHub [Milestones](https://github.com/mijelsma/matrix-workspace-client/milestones) and linked Issues are the planning source of truth; [docs/roadmap.md](docs/roadmap.md) is a navigation index.
+Browser session restoration, synchronization, message sending, SSO, logout, and
+production encryption/recovery are not implemented yet. GitHub
+[Milestones](https://github.com/mijelsma/matrix-workspace-client/milestones) and
+linked Issues are the planning source of truth; [docs/roadmap.md](docs/roadmap.md)
+is a navigation index.
 
 ## Technology
 
