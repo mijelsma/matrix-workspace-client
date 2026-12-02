@@ -890,6 +890,7 @@ fn restores_a_saved_account_before_showing_sign_in(cx: &mut TestAppContext) {
             window.find("account-session-status").label(),
             Some("Signed in as @alice:example.org")
         );
+        assert!(window.find("account-session").bounds().size.height <= px(48.));
     })
     .expect("restored account should render");
 

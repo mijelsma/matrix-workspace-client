@@ -1,3 +1,5 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use gpui_kit::component::text::TextView;
 use gpui_kit::{FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*, px, rgb};
 use matrix_workspace_core::Message;
@@ -21,7 +23,7 @@ pub(crate) fn message_row(
     palette: Palette,
     format: MessageBodyFormat,
 ) -> impl IntoElement {
-    let (avatar_background, avatar_text) = avatar_colors(index, palette);
+    let (avatar_background, avatar_text) = avatar_colors(&message.sender, palette);
     let sender_initials = initials(&message.sender);
     let horizontal_padding = if narrow { space::LG } else { space::XXL } * 2.;
     let available_body_width = row_width - px(horizontal_padding + dimension::AVATAR + space::MD);
@@ -69,7 +71,7 @@ pub(crate) fn message_row(
                 .min_w(px(0.))
                 .whitespace_normal()
                 .text_size(px(typography::BODY))
-                .line_height(px(21.)),
+                .line_height(px(dimension::MESSAGE_LINE)),
         );
 
     if !extras.reactions.is_empty() {
@@ -99,7 +101,7 @@ pub(crate) fn message_row(
         .h_full()
         .min_w(px(0.))
         .px(px(if narrow { space::LG } else { space::XXL }))
-        .py(px(space::MD))
+        .py(px(space::SM))
         .flex()
         .gap(px(space::MD))
         .hover(|style| style.bg(rgb(palette.surface_hover)))
@@ -139,14 +141,16 @@ fn plain_text_document(text: &str) -> String {
     format!("<p>{}</p>", escaped.replace('\n', "<br>"))
 }
 
-fn avatar_colors(index: usize, palette: Palette) -> (u32, u32) {
+fn avatar_colors(sender: &str, palette: Palette) -> (u32, u32) {
     let colors = [
         (palette.avatar_blue, palette.avatar_blue_text),
         (palette.avatar_gold, palette.avatar_gold_text),
         (palette.avatar_green, palette.avatar_green_text),
         (palette.avatar_lilac, palette.avatar_lilac_text),
     ];
-    colors[index % colors.len()]
+    let mut hash = DefaultHasher::new();
+    sender.hash(&mut hash);
+    colors[(hash.finish() % colors.len() as u64) as usize]
 }
 
 fn reaction(label: String, palette: Palette) -> impl IntoElement {

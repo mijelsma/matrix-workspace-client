@@ -29,7 +29,7 @@ use crate::{
             composer, conversation_sidebar, message_row, status_banner, workspace_empty_state,
             workspace_header, workspace_rail,
         },
-        tokens::{breakpoint, color},
+        tokens::{breakpoint, color, dimension},
     },
     narrow_navigation::NarrowNavigation,
     workspace_connection::WorkspaceConnection,
@@ -481,12 +481,18 @@ fn timeline_row_height(
     };
     let lines = message
         .body
-        .chars()
-        .count()
-        .div_ceil(characters_per_line)
-        .max(1);
-    let decoration = if has_accessories { 30. } else { 0. };
-    (70. + (lines.saturating_sub(1) as f32 * 21.) + decoration).clamp(82., 166.)
+        .split('\n')
+        .map(|line| line.chars().count().div_ceil(characters_per_line).max(1))
+        .sum::<usize>();
+    let decoration = if has_accessories {
+        dimension::MESSAGE_ACCESSORIES
+    } else {
+        0.
+    };
+    (dimension::MESSAGE_ROW_MIN
+        + (lines.saturating_sub(1) as f32 * dimension::MESSAGE_LINE)
+        + decoration)
+        .min(dimension::MESSAGE_ROW_MAX)
 }
 
 #[cfg(test)]
@@ -500,6 +506,18 @@ mod tests {
         assert!(
             timeline_row_height(&message, true, px(620.), false)
                 > timeline_row_height(&message, false, px(868.), false)
+        );
+    }
+
+    #[test]
+    fn compact_rows_still_make_space_for_explicit_line_breaks() {
+        let short = Message::new("one", "Maya", "09:12", "Hello");
+        let multiline = Message::new("two", "Maya", "09:12", "Hello\n\nworld");
+
+        assert_eq!(
+            timeline_row_height(&multiline, false, px(868.), false)
+                - timeline_row_height(&short, false, px(868.), false),
+            2. * dimension::MESSAGE_LINE,
         );
     }
 }

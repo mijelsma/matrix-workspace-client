@@ -1,11 +1,11 @@
 use gpui_kit::{
-    App, FocusHandle, FontWeight, IntoElement, RenderOnce, ScrollHandle, Subscription, Window,
-    base::Button, div, prelude::*, px, rgb,
+    App, FocusHandle, FontWeight, IntoElement, Pixels, RenderOnce, ScrollHandle, Subscription,
+    Window, base::Button, div, prelude::*, px, rgb,
 };
 use matrix_workspace_core::Room;
 
 use super::sidebar::SelectRoom;
-use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
+use crate::design::tokens::{color::Palette, radius, space, typography};
 
 #[derive(IntoElement)]
 pub(super) struct SidebarRoomRow {
@@ -15,6 +15,7 @@ pub(super) struct SidebarRoomRow {
     pub(super) on_select: SelectRoom,
     pub(super) palette: Palette,
     pub(super) scroll: ScrollHandle,
+    pub(super) height: Pixels,
 }
 
 struct RowFocus {
@@ -31,6 +32,7 @@ impl RenderOnce for SidebarRoomRow {
             on_select,
             palette,
             scroll,
+            height,
         } = self;
         let focus = window.use_keyed_state(("sidebar-room-focus", index), cx, |window, cx| {
             let handle = cx.focus_handle();
@@ -50,7 +52,7 @@ impl RenderOnce for SidebarRoomRow {
             .track_focus(focus)
             .accessibility_label(format!("Open #{}", room.name))
             .mx(px(space::SM))
-            .h(px(dimension::ROW))
+            .h(height)
             .flex_shrink_0()
             .px(px(space::SM))
             .flex()
@@ -75,13 +77,19 @@ impl RenderOnce for SidebarRoomRow {
                     } else {
                         FontWeight::NORMAL
                     })
-                    .child(div().text_color(rgb(palette.nav_muted)).child("#"))
-                    .child(room.name),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(palette.nav_muted))
+                            .child("#"),
+                    )
+                    .child(div().min_w(px(0.)).truncate().child(room.name)),
             )
             .when(room.unread_count > 0, |row| {
                 row.child(
                     div()
                         .min_w(px(20.))
+                        .flex_shrink_0()
                         .h(px(20.))
                         .px(px(space::XS))
                         .flex()

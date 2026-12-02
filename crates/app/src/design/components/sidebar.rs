@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, FontWeight, IntoElement, ScrollHandle, TestSupportExt as _, Window,
+    AnyElement, App, FontWeight, IntoElement, Pixels, ScrollHandle, TestSupportExt as _, Window,
     assets::IconName,
     component::{Icon, Sizable as _},
     div,
@@ -39,6 +39,11 @@ pub(crate) fn conversation_sidebar(
         scroll,
     } = layout;
     let fills_window = back.is_some();
+    let row_height = px(if fills_window {
+        dimension::CONVERSATION_ROW_NARROW
+    } else {
+        dimension::CONVERSATION_ROW
+    });
     let has_direct_messages = !direct_messages.is_empty();
 
     div()
@@ -115,7 +120,7 @@ pub(crate) fn conversation_sidebar(
                 .text_size(px(typography::SECTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(palette.nav_muted))
-                .child("CHANNELS")
+                .child("Channels")
                 .child("+"),
         )
         .child(
@@ -139,6 +144,7 @@ pub(crate) fn conversation_sidebar(
                             on_select: on_select.clone(),
                             palette,
                             scroll: scroll.clone(),
+                            height: row_height,
                         }),
                 )
                 .when(has_direct_messages, |sidebar| {
@@ -151,21 +157,21 @@ pub(crate) fn conversation_sidebar(
                                 .text_size(px(typography::SECTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette.nav_muted))
-                                .child("DIRECT MESSAGES"),
+                                .child("Direct messages"),
                         )
                         .children(
                             direct_messages
                                 .into_iter()
-                                .map(|item| direct_message(item, palette)),
+                                .map(|item| direct_message(item, row_height, palette)),
                         )
                 }),
         )
 }
 
-fn direct_message(item: DirectMessageItem, palette: Palette) -> impl IntoElement {
+fn direct_message(item: DirectMessageItem, height: Pixels, palette: Palette) -> impl IntoElement {
     div()
         .mx(px(space::SM))
-        .h(px(dimension::ROW))
+        .h(height)
         .flex_shrink_0()
         .px(px(space::SM))
         .flex()
