@@ -57,9 +57,14 @@ GPUI presentation. GPUI Kit supplies the compatible GPUI family. The workspace
 uses a bounded virtual list with estimated variable row heights, selectable GPUI
 Kit text, real input controls, and shared desktop/narrow layouts. It invokes only
 application-owned ports; concrete adapters are injected by the shell. Headless
-tests and macOS visual inspection cover a representative slice; large-history
-position preservation, manual selection/copy, keyboard traversal, and broader
-IME/accessibility behavior remain unproven.
+tests and macOS visual inspection cover a representative slice. A workspace-level
+interaction test now proves drag selection and clipboard copy plus Shift+Enter,
+multiline Unicode/emoji input, and text-composition commit through the real
+components. Served Chrome evidence proves visible drag selection and preserves the
+exact composed value in its platform textarea. Large-history position preservation,
+browser shortcut copy, keyboard traversal, manual platform-IME coverage, and broader
+accessibility behavior remain unproven. Browser CJK glyph fallback is tracked by
+#61 and must not be inferred from correct input-state storage.
 
 ### `crates/matrix`
 

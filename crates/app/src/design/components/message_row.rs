@@ -1,5 +1,5 @@
 use gpui_kit::component::text::TextView;
-use gpui_kit::{FontWeight, IntoElement, Pixels, div, prelude::*, px, rgb};
+use gpui_kit::{FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*, px, rgb};
 use matrix_workspace_core::Message;
 
 use crate::{
@@ -20,6 +20,8 @@ pub fn message_row(
     let available_body_width = row_width - px(horizontal_padding + dimension::AVATAR + space::MD);
     let body_width = available_body_width.min(px(760.));
     let mut content = div()
+        .id(("message-content", index))
+        .test_support()
         .w(available_body_width)
         .max_w(available_body_width)
         .min_w(px(0.))

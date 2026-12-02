@@ -1,8 +1,13 @@
 use std::{cell::Cell, future::pending, rc::Rc};
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
-    test::{TestQueryExt as _, TestWindowExt as _},
+    AppContext as _, Bounds, ClipboardItem, ElementInputHandler, Point, TestAppContext,
+    WindowBounds, WindowOptions,
+    base::TextSelection,
+    component::input::Copy,
+    point, px, size,
+    test::{TestInput, TestQueryExt as _, TestWindowExt as _},
 };
 use matrix_workspace_client::{
     AccountSessionServices, ComponentGallery, WorkspaceScreen, demo_presentation,
@@ -91,6 +96,109 @@ fn renders_desktop_and_narrow_workspace_layouts(cx: &mut TestAppContext) {
         })
         .expect("workspace frame should render");
     }
+}
+
+#[gpui_kit::test]
+fn selects_message_text_and_composes_multiline_unicode(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    fixed_discovery(Ok(discovery_result())),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("workspace test window should open")
+    });
+    cx.run_until_parked();
+
+    let selected = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let content = window.find(("message-content", 0usize)).bounds();
+            let selection_y = content.top() + px(36.);
+            window.drag(
+                point(content.left() + px(4.), selection_y),
+                point(
+                    (content.left() + px(240.)).min(content.right() - px(4.)),
+                    selection_y,
+                ),
+                cx,
+            );
+            let selected = TextSelection::selected_text(window, cx).trim().to_owned();
+            assert!(
+                !selected.is_empty(),
+                "dragging a message should select text"
+            );
+            assert!(
+                "Good morning! The research notes from yesterday are in the project folder."
+                    .contains(&selected),
+                "selection should contain only rendered message content",
+            );
+
+            cx.write_to_clipboard(ClipboardItem::new_string("stale clipboard".into()));
+            window.dispatch_action(Box::new(Copy), cx);
+            selected
+        })
+        .expect("message selection should remain interactive");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some(selected),
+    );
+
+    cx.update_window(window, |_, window, cx| {
+        TextSelection::clear(window, cx);
+        let composer = window.find_by_label("Message #general");
+        let composer_id = composer
+            .path()
+            .last()
+            .expect("composer should expose its input id")
+            .clone();
+        window
+            .within("message-composer")
+            .click(composer_id.clone(), cx);
+        window.input("Hello 🌍", cx);
+        window.press("shift-enter", cx);
+        window.input("こんにちは", cx);
+        assert_eq!(
+            window
+                .within("message-composer")
+                .find(composer_id.clone())
+                .value(),
+            Some("Hello 🌍\nこんにちは"),
+        );
+
+        let textarea = window
+            .focused_input(cx)
+            .and_then(|input| input.as_textarea().cloned())
+            .expect("the composer should own the focused Textarea state");
+        let bounds = window
+            .within("message-composer")
+            .find(composer_id.clone())
+            .bounds();
+        let mut input = TestInput::new(ElementInputHandler::new(bounds, textarea), window);
+        input.compose_text(None, "に", None, cx);
+        assert!(input.marked_text_range(cx).is_some());
+        input.commit_text("日本語", cx);
+        drop(input);
+        window.render_frame(cx);
+        assert_eq!(
+            window.within("message-composer").find(composer_id).value(),
+            Some("Hello 🌍\nこんにちは日本語"),
+        );
+    })
+    .expect("composer input should remain interactive");
 }
 
 #[gpui_kit::test]
