@@ -1,0 +1,134 @@
+use std::{error::Error, fmt};
+
+use crate::Room;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspaceSnapshot {
+    pub name: String,
+    rooms: Vec<Room>,
+    selected_room_id: Option<String>,
+}
+
+impl WorkspaceSnapshot {
+    pub fn new(
+        name: impl Into<String>,
+        rooms: Vec<Room>,
+        selected_room_id: Option<String>,
+    ) -> Result<Self, SelectRoomError> {
+        let workspace = Self {
+            name: name.into(),
+            rooms,
+            selected_room_id,
+        };
+
+        if let Some(room_id) = workspace.selected_room_id.as_deref()
+            && workspace.room(room_id).is_none()
+        {
+            return Err(SelectRoomError::UnknownRoom(room_id.to_owned()));
+        }
+
+        Ok(workspace)
+    }
+
+    pub fn rooms(&self) -> &[Room] {
+        &self.rooms
+    }
+
+    pub fn selected_room(&self) -> Option<&Room> {
+        self.selected_room_id
+            .as_deref()
+            .and_then(|room_id| self.room(room_id))
+    }
+
+    pub fn select_room(&mut self, room_id: &str) -> Result<(), SelectRoomError> {
+        if self.room(room_id).is_none() {
+            return Err(SelectRoomError::UnknownRoom(room_id.to_owned()));
+        }
+
+        self.selected_room_id = Some(room_id.to_owned());
+        Ok(())
+    }
+
+    pub fn total_unread_count(&self) -> u32 {
+        self.rooms.iter().map(|room| room.unread_count).sum()
+    }
+
+    fn room(&self, room_id: &str) -> Option<&Room> {
+        self.rooms.iter().find(|room| room.id == room_id)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SelectRoomError {
+    UnknownRoom(String),
+}
+
+impl fmt::Display for SelectRoomError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownRoom(room_id) => write!(formatter, "unknown room: {room_id}"),
+        }
+    }
+}
+
+impl Error for SelectRoomError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room(id: &str, unread_count: u32) -> Room {
+        Room::new(id, id, "", unread_count, Vec::new())
+    }
+
+    #[test]
+    fn selects_an_existing_room() {
+        let mut workspace = WorkspaceSnapshot::new(
+            "Example",
+            vec![room("general", 2), room("design", 3)],
+            Some("general".into()),
+        )
+        .expect("fixture should be valid");
+
+        workspace
+            .select_room("design")
+            .expect("room should be selectable");
+
+        assert_eq!(
+            workspace.selected_room().map(|room| room.id.as_str()),
+            Some("design")
+        );
+    }
+
+    #[test]
+    fn rejects_an_unknown_room_without_losing_the_selection() {
+        let mut workspace =
+            WorkspaceSnapshot::new("Example", vec![room("general", 0)], Some("general".into()))
+                .expect("fixture should be valid");
+
+        let result = workspace.select_room("missing");
+
+        assert_eq!(result, Err(SelectRoomError::UnknownRoom("missing".into())));
+        assert_eq!(
+            workspace.selected_room().map(|room| room.id.as_str()),
+            Some("general")
+        );
+    }
+
+    #[test]
+    fn adds_unread_counts_across_rooms() {
+        let workspace =
+            WorkspaceSnapshot::new("Example", vec![room("general", 2), room("design", 3)], None)
+                .expect("fixture should be valid");
+
+        assert_eq!(workspace.total_unread_count(), 5);
+    }
+
+    #[test]
+    fn rejects_an_invalid_initial_selection() {
+        let result =
+            WorkspaceSnapshot::new("Example", vec![room("general", 0)], Some("missing".into()));
+
+        assert_eq!(result, Err(SelectRoomError::UnknownRoom("missing".into())));
+    }
+}
