@@ -11,7 +11,6 @@ until its issues are verified, merged, and released with product-owner approval.
 | [0.2.0](https://github.com/mijelsma/matrix-workspace-client/milestone/2) | richer chat and organization: threads, search/navigation, multiple accounts, key import/export, administration/moderation, notification controls, expressive content, organization, presence, and verified PWA support |
 | [0.3.0](https://github.com/mijelsma/matrix-workspace-client/milestone/3) | interoperable audio/video calling and separately scoped screen sharing, with platform/media infrastructure proven first |
 | [0.4.0](https://github.com/mijelsma/matrix-workspace-client/milestone/4) | extended themes/accent colors, typography/density/layout, workspace appearance, persisted customization, optional effects/reduced motion, and refined notification presentation; basic themes belong to 0.1.0 |
-| [0.5.0](https://github.com/mijelsma/matrix-workspace-client/milestone/5) | Slack-compatible incoming webhooks with a documented compatibility matrix and secure server-side delivery component |
 
 ## Traceability
 
@@ -23,7 +22,11 @@ or independently verified.
 - 0.2.0: [threads #11](https://github.com/mijelsma/matrix-workspace-client/issues/11), [search/quick navigation #12](https://github.com/mijelsma/matrix-workspace-client/issues/12), [multiple accounts #13](https://github.com/mijelsma/matrix-workspace-client/issues/13), [key import/export #14](https://github.com/mijelsma/matrix-workspace-client/issues/14), [room/Space management #15](https://github.com/mijelsma/matrix-workspace-client/issues/15), [notification controls #16](https://github.com/mijelsma/matrix-workspace-client/issues/16), [stickers/GIFs/custom emoji #17](https://github.com/mijelsma/matrix-workspace-client/issues/17), [saved and organized work #18](https://github.com/mijelsma/matrix-workspace-client/issues/18), [presence/status #19](https://github.com/mijelsma/matrix-workspace-client/issues/19), and [PWA #20](https://github.com/mijelsma/matrix-workspace-client/issues/20).
 - 0.3.0: [audio/video calls #21](https://github.com/mijelsma/matrix-workspace-client/issues/21) and [screen/window sharing #22](https://github.com/mijelsma/matrix-workspace-client/issues/22).
 - 0.4.0: [themes/typography/layout #23](https://github.com/mijelsma/matrix-workspace-client/issues/23), [workspace appearance #24](https://github.com/mijelsma/matrix-workspace-client/issues/24), [optional effects #25](https://github.com/mijelsma/matrix-workspace-client/issues/25), and [notification presentation #26](https://github.com/mijelsma/matrix-workspace-client/issues/26).
-- 0.5.0: [incoming webhooks #27](https://github.com/mijelsma/matrix-workspace-client/issues/27).
+
+Milestone 0.5.0 and [incoming-webhook issue #27](https://github.com/mijelsma/matrix-workspace-client/issues/27)
+were retired after product-scope review: an always-on Slack-compatible receiver is
+a separate server-side Matrix bridge or integration gateway, not a responsibility
+of this desktop/web client. The closed records remain available as history.
 
 Unscheduled backlog issues have no milestone: [native iOS/Android #28](https://github.com/mijelsma/matrix-workspace-client/issues/28), [polls #29](https://github.com/mijelsma/matrix-workspace-client/issues/29), [voice messages #30](https://github.com/mijelsma/matrix-workspace-client/issues/30), [media/file gallery #31](https://github.com/mijelsma/matrix-workspace-client/issues/31), [message links/deep links #32](https://github.com/mijelsma/matrix-workspace-client/issues/32), [optional direct GitLab profile sync #33](https://github.com/mijelsma/matrix-workspace-client/issues/33), and [persistent drop-in calls #34](https://github.com/mijelsma/matrix-workspace-client/issues/34). Native mobile has no invented release commitment.
 

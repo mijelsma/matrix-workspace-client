@@ -20,7 +20,13 @@ External contributors continue to use an issue-numbered branch and linked draft
 pull request. Before development beyond 0.1.0, restore the recorded PR protection
 and automatic CI, then return authorized agent work to reviewed pull requests.
 
-GitHub Issues and Milestones are the sole planning system. Milestones 0.1.0 through 0.5.0 hold agreed release scope; unscheduled features remain backlog issues without an invented milestone. Agents may create and update issues, labels, milestones, branches, commits, pushes, and draft or ready pull requests. The temporary direct-`main` authority is limited to reaching 0.1.0. A human decides releases, deployments, paid services, and when 0.1.0 has been reached.
+GitHub Issues and Milestones are the sole planning system. Open milestones hold
+agreed release scope; closed or retired milestones remain historical records.
+Unscheduled features remain backlog issues without an invented milestone. Agents
+may create and update issues, labels, milestones, branches, commits, pushes, and
+draft or ready pull requests. The temporary direct-`main` authority is limited to
+reaching 0.1.0. A human decides releases, deployments, paid services, and when
+0.1.0 has been reached.
 
 ## Commit messages
 
