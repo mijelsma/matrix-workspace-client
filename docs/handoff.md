@@ -27,43 +27,64 @@ current branch, commit, PR state, and CI before resuming.
 - Reported workflow blockers: none known at that time. Product/runtime gaps
   remain explicit in `docs/architecture.md` and the foundation issues.
 
-## Documentation changes prepared for reconciliation
+## Active stacked UI implementation
 
-- `AGENTS.md` requires architecture/health and verification gates on every
-  implementation, plus the UI gate for presentation changes.
-- The current router lists seven skills, including `matrix-ui`; the historical
-  execution report above covered six. Confirm all seven files and their contents
-  before claiming the current skill set is validated.
-- `docs/architecture.md` distinguishes declared check coverage from verified
-  behavior and defines separate browser-startup, runtime, and Matrix evidence.
-- `docs/roadmap.md` clarifies focused child issues, baseline UI scope, and the
-  actual 0.1.0 install/restart update requirement.
-- These edits do not update GitHub issues or prove corresponding changes to
-  `.agents/skills/`, `xtask`, CI, or the UI-direction document. Reconcile those
-  implementations and remote acceptance criteria in the repository.
+- Active issue: [#36 Establish the workspace UI design foundation](https://github.com/mijelsma/matrix-workspace-client/issues/36), a focused child slice of #4.
+- Branch and implementation commit: `feat/36-workspace-design-foundation` at
+  `107aa49`, stacked on `chore/3-agent-workflow` without changing draft #35.
+- Pull request: [draft #37](https://github.com/mijelsma/matrix-workspace-client/pull/37),
+  base `chore/3-agent-workflow`. It remains open and unmerged.
+- Implemented: concrete UI direction and feedback questions; shared tokens and
+  GPUI components; explicit presentation/demo boundary; responsive desktop/narrow
+  workspace; real multiline composer; selectable message text; bounded estimated
+  variable-height rows; component gallery; synthetic screenshots; and the seventh
+  routed project skill, `matrix-ui`.
+- Local verification: `cargo xtask ci` passed formatting, Clippy with warnings
+  denied, 13 tests, project skill/router validation, dependency-boundary checks,
+  and stable WASM library compilation.
+- Runtime evidence: the actual macOS app was visually inspected in desktop
+  (1180 x 832), narrow (620 x 812), and gallery (1040 x 852) modes. Headless GPUI
+  tests exercised rendering, composer focus and Unicode input, room selection,
+  accessible labels, and gallery states.
+- CI verification: [run 46909289534](https://github.com/mijelsma/matrix-workspace-client/actions/runs/46909289534)
+  passed the macOS repository gate in 4m54s, Ubuntu compilation in 2m06s, and
+  Windows compilation in 2m46s for commit `107aa49`.
+- Remaining limitations: no browser startup, Windows/Linux runtime, manual IME,
+  complete keyboard traversal, copy/selection, hover behavior, or large-history
+  scroll restoration was exercised. Sending, Matrix integration, production
+  threads, and customization remain owned by #2/#7/#11/#23.
+- Review: the implementing context completed the mandatory self-review; no
+  independent human review or submitted finding exists yet.
+
+## Instruction reconciliation
+
+- The updated `AGENTS.md`, architecture, roadmap, and previous handoff content
+  were reloaded before the final ownership cleanup and preserved in the branch.
+- The current router and `xtask` validate all seven skills. Implementation and PR
+  follow-through procedures explicitly compose architecture, verification, and
+  applicable UI review gates.
+- `docs/architecture.md` now records the implemented presentation evidence without
+  weakening the separate browser, platform, Matrix, or update acceptance rules.
+- The remote criteria for #2, #4, #10, and #36 were inspected. #36 contains the
+  completed slice evidence, and #4 links it once; #2 and #10 were not reduced or
+  marked complete.
 
 ## Exact next action
 
-1. Inspect Git status and PR #35. Apply these documentation changes to the
-   appropriate branch without overwriting unrelated work or assuming the PR
-   remains open/unmerged.
-2. Verify all seven routed skills and their discovery instructions. Ensure
-   `matrix-issue-to-pr` and `matrix-full-stop` explicitly apply architecture/health,
-   verification, and applicable UI gates; PR repairs must reapply affected gates.
-3. Inspect the actual `xtask` and CI implementations. Verify claimed coverage,
-   including meaningful dependency-boundary enforcement. Validate references and
-   the UI-direction document. Record self-review or independent review honestly.
-4. Inspect existing acceptance criteria and child issues for #2, #4, and #10.
-   Reconcile them with the agreed runtime and updater requirements without
-   duplicates or scope reduction. Split broad work before execution where needed.
-5. Run checks appropriate to the resulting changes and record exact commands,
-   results, and remaining limitations. Open/update the relevant draft PR.
-6. The product owner decides whether to merge. After required workflow changes
-   are merged, execute the next unblocked foundation slice under issue #2 with
-   `$matrix-full-stop`. Do not bypass the merge boundary.
+1. The product owner reviews and decides whether to merge workflow draft #35.
+2. Review the rendered direction and six explicit product questions in
+   `docs/design/ui-direction.md`, then review stacked draft #37. Record feedback in
+   the direction and shared owners rather than patching one screen.
+3. Keep #37 stacked until its base is accepted, then rebase or retarget it as
+   needed and repeat affected CI/review gates. The product owner alone decides
+   merge; do not enable auto-merge.
+4. After the required workflow base is merged, select the next focused, unblocked
+   foundation slice under #2/#4 using `$matrix-plan-work` and `$matrix-full-stop`.
+   Preserve the runtime, Matrix, updater, and platform acceptance still pending.
 
-## Validation of this documentation revision
+## Validation of this handoff
 
-Only document-level consistency, formatting, and preserved planning links were
-checked for this revision. No Rust build, tests, CI run, skill behavior, application
-runtime, or GitHub mutation was performed as part of this revision.
+Repository state, issues #2/#4/#10/#36, drafts #35/#37, local checks, application
+windows, screenshots, and CI run 46909289534 were inspected directly. Compilation
+and screenshots are not represented as browser, cross-platform, accessibility,
+Matrix, or full interaction verification.
