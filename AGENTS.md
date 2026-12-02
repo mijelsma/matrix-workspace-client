@@ -52,10 +52,12 @@ Detailed architecture and health rules are in
 - Use `feat/<issue>-description`, `fix/<issue>-description`,
   `refactor/<issue>-description`, or `chore/<issue>-description` from the correct
   base. Use Conventional Commits with `(#<issue>)` and open a linked draft PR to
-  claim work when practical. One issue/topic per PR.
+  claim work when practical. After the complete local gate passes, agents mark
+  the PR ready for review and follow the resulting full CI. One issue/topic per
+  PR.
 - Agents may create/update issues, labels, milestones, branches, commits, pushes,
-  and draft PRs. A human decides merges, releases, deployments, paid services,
-  and auto-merge. Never cross that boundary.
+  and draft/ready PRs. A human decides merges, releases, deployments, paid
+  services, and auto-merge. Never cross that boundary.
 - Record reproducible bugs, missing acceptance coverage, separate architecture
   problems, material technical debt, and platform blockers as actionable issues.
   Include evidence and verification; do not file speculative spam.
@@ -85,19 +87,28 @@ Detailed architecture and health rules are in
 
 ## Required checks
 
-Before requesting review, run:
+During draft implementation, run the fast local gate for compact feedback:
+
+```sh
+cargo xtask fast
+```
+
+Before marking a PR ready for review, run:
 
 ```sh
 cargo xtask ci
 ```
 
-The required gate covers formatting, Clippy with warnings denied, workspace
-tests, skill/router validation, stable-Rust WASM compilation, and Cargo
-dependency-boundary checks. Inspect the actual implementation before claiming
-coverage; skill/router validation alone does not establish skill behavior.
-Cargo dependency checks cannot prove semantic ownership or lack of duplication.
-Platform compilation and runtime evidence remain distinct; follow
-[matrix-verify](.agents/skills/matrix-verify/SKILL.md).
+The fast gate covers formatting, native workspace compilation, skill/router
+validation, and Cargo dependency-boundary checks. Draft PRs run that gate only.
+Ready PRs and subsequent ready-state pushes additionally run the complete macOS
+gate plus Linux and Windows compilation. The complete gate covers formatting,
+Clippy with warnings denied, workspace tests, skill/router validation,
+stable-Rust WASM compilation, and dependency-boundary checks. Inspect the actual
+implementation before claiming coverage; skill/router validation alone does not
+establish skill behavior. Cargo dependency checks cannot prove semantic ownership
+or lack of duplication. Platform compilation and runtime evidence remain
+distinct; follow [matrix-verify](.agents/skills/matrix-verify/SKILL.md).
 A green build does not prove maintainability: the explicit codebase-health review
 above is also mandatory.
 
@@ -115,7 +126,7 @@ triggers. Discovery details are in [.agents/skills/README.md](.agents/skills/REA
 | Work | Skill |
 | --- | --- |
 | Discover, refine, prioritize, or create issues | `matrix-plan-work` |
-| Claim an issue and produce a verified draft PR | `matrix-issue-to-pr` |
+| Claim an issue and produce a verified review-ready PR | `matrix-issue-to-pr` |
 | Design, refactor, dependency boundaries, health review | `matrix-architecture` |
 | Design or review workspace UI, components, states, and responsiveness | `matrix-ui` |
 | Automated tests, runtime checks, platform/Matrix evidence | `matrix-verify` |

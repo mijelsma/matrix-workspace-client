@@ -58,10 +58,12 @@ keyboard traversal, IME/accessibility behavior, and browser runtime remain unpro
 
 ### `xtask`
 
-Repository automation. `cargo xtask ci` runs formatting, Clippy, tests,
-skill/router validation, stable WASM compilation for the web-capable app library,
-and dependency-boundary checks. It must run real commands and fail loudly; it is
-not a substitute for runtime evidence or focused architecture review.
+Repository automation. `cargo xtask fast` runs formatting, native workspace
+compilation, skill/router validation, and dependency-boundary checks for draft
+feedback. Before review, `cargo xtask ci` additionally runs Clippy, tests, and
+stable WASM compilation for the web-capable app library. Both commands must run
+real checks and fail loudly; neither substitutes for runtime evidence or focused
+architecture review.
 
 Skill validation must distinguish parseable files and valid router links from
 actual workflow behavior. Issue-to-PR and end-to-end procedures must apply

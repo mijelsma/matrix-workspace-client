@@ -1,6 +1,6 @@
 ---
 name: matrix-full-stop
-description: Execute one authorized Matrix Workspace Client issue end to end through a review-ready draft pull request. Use when the agent should select or accept work, claim it, implement and verify it, review codebase health, push, follow CI/review, repair findings, and stop before merge.
+description: Execute one authorized Matrix Workspace Client issue end to end through a review-ready pull request. Use when the agent should select or accept work, claim it, implement and verify it, review codebase health, push, follow CI/review, repair findings, mark it ready for review, and stop before merge.
 ---
 
 # End-to-end execution
@@ -22,6 +22,7 @@ merge, release, deploy, purchase services, or enable auto-merge.
 4. Invoke `$matrix-verify`: run `cargo xtask ci` and risk-appropriate runtime or
    integration checks. Record actual evidence and limitations.
 5. Push coherent commits and keep the draft PR description complete and current.
+   After the full local gate passes, mark it ready for review.
 6. Invoke `$matrix-follow-pr`: inspect actual CI and review, fix actionable
    findings, rerun affected checks, push repairs, and repeat within bounded limits.
 7. Update `docs/handoff.md`, the issue/PR, and workflow labels with exact state and
@@ -44,11 +45,12 @@ or that a bot/background worker exists unless one is actually configured.
 
 ## Stop condition
 
-Stop at a review-ready draft PR only when acceptance criteria are met or remaining
-blocks are explicit; the complete diff and callers were health-reviewed; relevant
-checks pass on the current diff; runtime/platform limitations are recorded; CI and
-review have no unaddressed actionable findings; obsolete code is removed; docs and
-handoff are current; and issue, branch, commits, and PR link correctly.
+Stop at an open, non-draft, review-ready PR only when acceptance criteria are met
+or remaining blocks are explicit; the complete diff and callers were
+health-reviewed; relevant checks pass on the current diff; runtime/platform
+limitations are recorded; CI and review have no unaddressed actionable findings;
+obsolete code is removed; docs and handoff are current; and issue, branch,
+commits, and PR link correctly.
 
 A local pass, open PR, approval, merge, and release are different states. Human
 control begins no later than merge.

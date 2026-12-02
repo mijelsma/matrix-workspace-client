@@ -1,6 +1,6 @@
 ---
 name: matrix-follow-pr
-description: Follow a pushed Matrix Workspace Client pull request through actual CI and review. Use after any PR push to inspect checks and comments, fix actionable findings, rerun affected verification, push repairs, and leave the draft ready for human review.
+description: Follow a pushed Matrix Workspace Client pull request through actual CI and review. Use after any PR push to inspect checks and comments, fix actionable findings, rerun affected verification, push repairs, and leave the pull request ready for human review.
 ---
 
 # Pull-request follow-through
@@ -56,6 +56,9 @@ introduced abstractions/dependencies and rationale, obsolete code removed,
 security impact, explicit non-goals, and linked architectural debt. Resolve
 conversations only when the finding is actually addressed.
 
-Leave the PR draft while work or actionable failures remain. Marking ready for
-review is allowed only when requested/authorized by repository convention; it is
-not a merge. Human maintainers decide merge, release, deployment, and auto-merge.
+Leave the PR draft while work or actionable failures remain. After the complete
+local gate passes, repository convention requires the agent to mark it ready for
+review and follow the resulting full CI. Return it to draft if an actionable
+failure requires repair, then repeat the gate before marking it ready again.
+Marking ready is not a merge. Human maintainers decide merge, release, deployment,
+and auto-merge.

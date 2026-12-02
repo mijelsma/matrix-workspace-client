@@ -20,6 +20,7 @@ const PROJECT_SKILLS: [&str; 7] = [
 
 fn main() -> Result<(), Box<dyn Error>> {
     match env::args().nth(1).as_deref() {
+        Some("fast") => fast(),
         Some("ci") => ci(),
         Some("architecture") => architecture(),
         Some("skills") => skills(),
@@ -30,11 +31,23 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn usage() -> &'static str {
-    "usage: cargo xtask <ci|architecture|skills|wasm>"
+    "usage: cargo xtask <fast|ci|architecture|skills|wasm>"
+}
+
+fn fast() -> Result<(), Box<dyn Error>> {
+    format()?;
+    run_cargo(
+        "workspace check",
+        &["check", "--workspace", "--all-targets"],
+    )?;
+    architecture()?;
+    skills()?;
+    println!("fast repository checks passed");
+    Ok(())
 }
 
 fn ci() -> Result<(), Box<dyn Error>> {
-    run_cargo("format", &["fmt", "--all", "--", "--check"])?;
+    format()?;
     run_cargo(
         "Clippy",
         &[
@@ -52,6 +65,10 @@ fn ci() -> Result<(), Box<dyn Error>> {
     wasm()?;
     println!("all repository checks passed");
     Ok(())
+}
+
+fn format() -> Result<(), Box<dyn Error>> {
+    run_cargo("format", &["fmt", "--all", "--", "--check"])
 }
 
 fn skills() -> Result<(), Box<dyn Error>> {
