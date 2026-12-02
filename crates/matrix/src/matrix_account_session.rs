@@ -1,5 +1,8 @@
+#[cfg(target_family = "wasm")]
+mod browser_sso;
 #[cfg(not(target_family = "wasm"))]
 mod native_sso;
+mod sso_callback;
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -165,12 +168,21 @@ impl SessionRestorer for MatrixAccountSession {
     fn restore(&self) -> SessionRestoreFuture {
         let authenticated_client = self.authenticated_client.clone();
         #[cfg(target_family = "wasm")]
+        let account_session = self.clone();
+        #[cfg(target_family = "wasm")]
         let browser_persistence = self.browser_persistence.clone();
         #[cfg(not(target_family = "wasm"))]
         let native_persistence = self.native_persistence.clone();
         let operation = async move {
             #[cfg(target_family = "wasm")]
             {
+                if let Some(account) = account_session
+                    .resume_browser_sso()
+                    .await
+                    .map_err(SessionRestoreError::BrowserSignInFailed)?
+                {
+                    return Ok(Some(account));
+                }
                 let persistence =
                     browser_persistence.ok_or(SessionRestoreError::CredentialStoreUnavailable)?;
                 let Some(record) = persistence.load().map_err(map_browser_restore_error)? else {

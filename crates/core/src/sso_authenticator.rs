@@ -1,9 +1,8 @@
 use std::{future::Future, pin::Pin};
 
-use crate::{AuthenticatedAccount, SsoSignInError};
+use crate::{SsoSignInError, SsoSignInOutcome};
 
-pub type SsoSignInFuture =
-    Pin<Box<dyn Future<Output = Result<AuthenticatedAccount, SsoSignInError>>>>;
+pub type SsoSignInFuture = Pin<Box<dyn Future<Output = Result<SsoSignInOutcome, SsoSignInError>>>>;
 
 /// Signs in through the identity provider advertised by a Matrix homeserver.
 pub trait SsoAuthenticator {

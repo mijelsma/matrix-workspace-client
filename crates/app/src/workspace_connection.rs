@@ -10,7 +10,7 @@ use gpui_kit::{
 use matrix_workspace_core::{
     AuthenticatedAccount, HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError,
     LocalMatrixDataStatus, PasswordAuthenticator, PasswordSignInError, PasswordSignInRequest,
-    SessionSignOut, SignInProvider, SsoAuthenticator,
+    SessionSignOut, SignInProvider, SsoAuthenticator, SsoSignInOutcome,
 };
 
 use crate::{
@@ -230,7 +230,10 @@ impl WorkspaceConnection {
                     .authenticate_sso(homeserver, provider_id)
                     .await
                 {
-                    Ok(account) => AccountSessionState::Authenticated(account),
+                    Ok(SsoSignInOutcome::Authenticated(account)) => {
+                        AccountSessionState::Authenticated(account)
+                    }
+                    Ok(SsoSignInOutcome::Redirecting) => AccountSessionState::SigningInWithSso,
                     Err(error) => AccountSessionState::SsoFailed(error),
                 }
             },

@@ -77,12 +77,9 @@ fn run(launch: LaunchOptions) {
                 }
                 RunMode::Workspace => {
                     let account_session = Rc::new(MatrixAccountSession::default());
-                    #[cfg(not(target_family = "wasm"))]
                     let sso_authenticator =
                         Some(account_session.clone()
                             as Rc<dyn matrix_workspace_core::SsoAuthenticator>);
-                    #[cfg(target_family = "wasm")]
-                    let sso_authenticator = None;
                     let appearance_store = Rc::new(AppearanceStore::new(cx));
                     let workspace = WorkspaceSnapshot::new("Matrix Workspace", Vec::new(), None)
                         .expect("an empty workspace is valid");
@@ -163,7 +160,11 @@ impl LaunchOptions {
         let preview = web_sys::window()
             .and_then(|window| window.location().search().ok())
             .and_then(|query| web_sys::UrlSearchParams::new_with_str(&query).ok())
-            .is_some_and(|parameters| parameters.get("preview").as_deref() == Some("1"));
+            .is_some_and(|parameters| {
+                parameters.get("preview").as_deref() == Some("1")
+                    && !parameters.has("loginToken")
+                    && !parameters.has("matrix_sso")
+            });
         let mode = if preview {
             RunMode::Preview
         } else {

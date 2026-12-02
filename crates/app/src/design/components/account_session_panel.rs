@@ -457,5 +457,6 @@ fn restore_error_message(error: SessionRestoreError) -> &'static str {
             "The local Matrix store could not be opened. No local data was removed"
         }
         SessionRestoreError::RestoreFailed => "The saved session is no longer valid. Sign in again",
+        SessionRestoreError::BrowserSignInFailed(error) => sso_error_message(error),
     }
 }

@@ -24,6 +24,7 @@ mod sign_in_capabilities;
 mod sign_in_provider;
 mod sso_authenticator;
 mod sso_sign_in_error;
+mod sso_sign_in_outcome;
 mod workspace;
 
 pub use appearance_preference::AppearancePreference;
@@ -58,4 +59,5 @@ pub use sign_in_capabilities::SignInCapabilities;
 pub use sign_in_provider::SignInProvider;
 pub use sso_authenticator::{SsoAuthenticator, SsoSignInFuture};
 pub use sso_sign_in_error::SsoSignInError;
+pub use sso_sign_in_outcome::SsoSignInOutcome;
 pub use workspace::{SelectRoomError, WorkspaceSnapshot};

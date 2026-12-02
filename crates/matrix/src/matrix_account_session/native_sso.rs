@@ -1,17 +1,18 @@
-use std::{future::IntoFuture, time::Duration};
+use std::future::IntoFuture;
 
 use matrix_sdk::utils::local_server::{
     LocalServerBuilder, LocalServerIpAddress, LocalServerResponse,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, SsoAuthenticator, SsoSignInError, SsoSignInFuture,
+    AuthenticatedAccount, SsoAuthenticator, SsoSignInError, SsoSignInFuture, SsoSignInOutcome,
 };
-use url::form_urlencoded;
 use zeroize::Zeroizing;
 
-use super::{MatrixAccountSession, build_sign_in_client};
+use super::{
+    MatrixAccountSession, build_sign_in_client,
+    sso_callback::{CALLBACK_LIFETIME, callback_state, callback_token, exchange_callback},
+};
 
-const CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
 const CALLBACK_PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <title>Matrix Workspace Client</title>
@@ -26,6 +27,7 @@ impl SsoAuthenticator for MatrixAccountSession {
                 open::that_detached(url).map_err(|_| SsoSignInError::BrowserUnavailable)
             })
             .await
+            .map(SsoSignInOutcome::Authenticated)
         })
     }
 }
@@ -39,9 +41,7 @@ pub(super) async fn sign_in(
     let client = build_sign_in_client(homeserver)
         .await
         .map_err(|_| SsoSignInError::SignInFailed)?;
-    let mut random = Zeroizing::new([0u8; 32]);
-    getrandom::fill(&mut *random).map_err(|_| SsoSignInError::CallbackUnavailable)?;
-    let state = Zeroizing::new(hex::encode(*random));
+    let state = callback_state()?;
 
     let (mut redirect, listener) = LocalServerBuilder::new()
         .ip_address(LocalServerIpAddress::Localhostv4)
@@ -59,66 +59,11 @@ pub(super) async fn sign_in(
         .map_err(|_| SsoSignInError::SignInFailed)?;
     open_browser(&url)?;
 
-    let query = tokio::time::timeout(CALLBACK_TIMEOUT, listener.into_future())
+    let query = tokio::time::timeout(CALLBACK_LIFETIME, listener.into_future())
         .await
         .map_err(|_| SsoSignInError::TimedOut)?
         .ok_or(SsoSignInError::InvalidCallback)?;
     let query = Zeroizing::new(query.0);
     let token = callback_token(&query, &state)?;
-    client
-        .matrix_auth()
-        .login_token(&token)
-        .initial_device_display_name("Matrix Workspace Client")
-        .request_refresh_token()
-        .send()
-        .await
-        .map_err(|_| SsoSignInError::SignInFailed)?;
-    session
-        .activate_session(client)
-        .await
-        .map_err(|_| SsoSignInError::SessionUnavailable)
-}
-
-fn callback_token(query: &str, expected_state: &str) -> Result<Zeroizing<String>, SsoSignInError> {
-    if query.len() > 8192 {
-        return Err(SsoSignInError::InvalidCallback);
-    }
-
-    let mut state = None;
-    let mut token = None;
-    for (name, value) in form_urlencoded::parse(query.as_bytes()) {
-        match name.as_ref() {
-            "state" if state.is_none() => state = Some(value),
-            "loginToken" if token.is_none() => token = Some(Zeroizing::new(value.into_owned())),
-            "state" | "loginToken" => return Err(SsoSignInError::InvalidCallback),
-            _ => {}
-        }
-    }
-    token
-        .filter(|token| !token.is_empty() && state.as_deref() == Some(expected_state))
-        .ok_or(SsoSignInError::InvalidCallback)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn accepts_only_one_matching_callback_state_and_token() {
-        let token = callback_token("state=expected&loginToken=synthetic%2Btest", "expected")
-            .expect("matching callback");
-        assert_eq!(token.as_str(), "synthetic+test");
-        for invalid in [
-            "loginToken=synthetic",
-            "state=wrong&loginToken=synthetic",
-            "state=expected&loginToken=",
-            "state=expected&state=expected&loginToken=synthetic",
-            "state=expected&loginToken=synthetic&loginToken=second",
-        ] {
-            assert_eq!(
-                callback_token(invalid, "expected").err(),
-                Some(SsoSignInError::InvalidCallback)
-            );
-        }
-    }
+    exchange_callback(session, client, token).await
 }

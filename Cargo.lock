@@ -5547,6 +5547,7 @@ dependencies = [
  "futures-channel",
  "getrandom 0.4.3",
  "hex",
+ "js-sys",
  "keyring",
  "matrix-sdk",
  "matrix-workspace-core",

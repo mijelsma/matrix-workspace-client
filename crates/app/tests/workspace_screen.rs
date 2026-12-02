@@ -28,7 +28,7 @@ use matrix_workspace_core::{
     Room, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomReader, SessionRestoreError,
     SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
     SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
-    WorkspaceSnapshot,
+    SsoSignInOutcome, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -1237,7 +1237,7 @@ fn advertises_and_cancels_sso_then_allows_a_fresh_attempt(cx: &mut TestAppContex
                 let _signal = signal;
                 pending().await
             }),
-            Box::pin(async { Ok(authenticated_account()) }),
+            Box::pin(async { Ok(SsoSignInOutcome::Authenticated(authenticated_account())) }),
         ];
         let adapter = Rc::new(SsoFixture {
             attempts: RefCell::new(attempts.into_iter().collect()),
