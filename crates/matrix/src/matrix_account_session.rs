@@ -2,11 +2,12 @@ use std::{cell::RefCell, rc::Rc};
 
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
-    AuthenticatedAccount, JoinedRooms, JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData,
+    AuthenticatedAccount, JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData,
     LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
     PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomReader, SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut,
+    SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -15,7 +16,8 @@ use crate::{BrowserSessionPersistence, BrowserSessionPersistenceError};
 use crate::{NativeSessionPersistence, NativeSessionPersistenceError};
 use crate::{
     PersistentClientError, homeserver_input::validate_homeserver_input,
-    joined_rooms::load_joined_rooms, open_persistent_client, sdk_operation::run_sdk_operation,
+    joined_rooms::load_joined_rooms, open_persistent_client, room_history::load_recent_messages,
+    sdk_operation::run_sdk_operation,
 };
 
 /// Owns the active Matrix SDK client across authentication and restoration.
@@ -212,19 +214,29 @@ impl SessionRestorer for MatrixAccountSession {
     }
 }
 
-impl JoinedRooms for MatrixAccountSession {
+impl RoomReader for MatrixAccountSession {
     fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture {
         let authenticated_client = self.authenticated_client.clone();
         let operation = async move {
-            let client = authenticated_client
-                .borrow()
-                .as_ref()
-                .filter(|client| authenticated_account(client).as_ref() == Some(&account))
-                .cloned()
+            let client = active_client(&authenticated_client, &account)
                 .ok_or(JoinedRoomsError::SessionChanged)?;
             load_joined_rooms(client).await
         };
         run_sdk_operation(operation, JoinedRoomsError::Unavailable)
+    }
+
+    fn load_recent_messages(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+    ) -> RoomHistoryFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(RoomHistoryError::RoomUnavailable)?;
+            load_recent_messages(client, room_id).await
+        };
+        run_sdk_operation(operation, RoomHistoryError::RequestFailed)
     }
 }
 
@@ -392,6 +404,21 @@ fn authenticated_account(client: &Client) -> Option<AuthenticatedAccount> {
     Some(AuthenticatedAccount::new(client.user_id()?.to_string()))
 }
 
+fn active_client(
+    client: &RefCell<Option<Client>>,
+    account: &AuthenticatedAccount,
+) -> Option<Client> {
+    client
+        .borrow()
+        .as_ref()
+        .filter(|client| {
+            client
+                .user_id()
+                .is_some_and(|id| id.as_str() == account.user_id())
+        })
+        .cloned()
+}
+
 async fn validate_restored_account(
     client: &Client,
     expected_user_id: &str,
@@ -540,7 +567,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn loads_joined_channel_metadata_for_the_authenticated_account() {
+    async fn reads_joined_channels_and_recent_text_for_the_authenticated_account() {
         let server = matrix_homeserver().await;
         mock_login(&server, 200, successful_login()).await;
         let directory = TempDir::new().expect("create isolated app data");
@@ -598,7 +625,7 @@ mod tests {
             .await;
 
         let rooms = session
-            .load_joined_rooms(account)
+            .load_joined_rooms(account.clone())
             .await
             .expect("SDK should project the joined channels");
         assert_eq!(rooms.len(), 2);
@@ -620,6 +647,42 @@ mod tests {
             .expect("sync should carry its metadata filter");
         let filter: serde_json::Value = serde_json::from_str(&filter).expect("sync filter JSON");
         assert_eq!(filter["room"]["timeline"]["types"], serde_json::json!([]));
+
+        assert!(matches!(
+            session
+                .load_recent_messages(account.clone(), "!space:example.org".into())
+                .await,
+            Err(RoomHistoryError::RoomUnavailable),
+        ));
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(r"/_matrix/client/v3/rooms/.*zebra.*/messages$"))
+            .and(wiremock::matchers::query_param("dir", "b"))
+            .and(wiremock::matchers::query_param("limit", "30"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{
+                    "start":"newest",
+                    "chunk":[
+                        {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":120000,"room_id":"!zebra:example.org","event_id":"$new","content":{"msgtype":"m.text","body":"Newer synthetic message"}},
+                        {"type":"m.room.encrypted","sender":"@alice:example.org","origin_server_ts":90000,"room_id":"!zebra:example.org","event_id":"$encrypted","content":{"algorithm":"m.megolm.v1.aes-sha2","ciphertext":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","session_id":"fixture-only","sender_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","device_id":"TESTDEVICE"}},
+                        {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":60000,"room_id":"!zebra:example.org","event_id":"$old","content":{"msgtype":"m.text","body":"First synthetic message"}},
+                        {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":60000,"room_id":"!zebra:example.org","event_id":"$old","content":{"msgtype":"m.text","body":"First synthetic message"}}
+                    ]
+                }"#,
+                "application/json",
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let history = session
+            .load_recent_messages(account, "!zebra:example.org".into())
+            .await
+            .expect("SDK should return recent text");
+        assert!(history.has_unavailable_encrypted_events);
+        assert_eq!(history.messages.len(), 2);
+        assert_eq!(history.messages[0].body, "First synthetic message");
+        assert_eq!(history.messages[0].sender, "@alice:example.org");
+        assert_eq!(history.messages[0].timestamp, "1970-01-01 00:01 UTC");
+        assert_eq!(history.messages[1].body, "Newer synthetic message");
     }
 
     #[tokio::test]

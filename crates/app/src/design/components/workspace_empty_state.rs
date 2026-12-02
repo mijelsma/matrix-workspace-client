@@ -18,7 +18,13 @@ pub(crate) enum WorkspaceEmptyState {
         detail: &'static str,
         retry: AnyElement,
     },
-    HistoryUnavailable,
+    HistoryLoading,
+    HistoryFailed {
+        detail: &'static str,
+        retry: AnyElement,
+    },
+    RecentHistoryEmpty,
+    EncryptedHistory,
 }
 
 pub(crate) fn workspace_empty_state(
@@ -61,10 +67,31 @@ pub(crate) fn workspace_empty_state(
             Some(detail),
             Some(retry),
         ),
-        WorkspaceEmptyState::HistoryUnavailable => (
-            "channel-history-unavailable",
+        WorkspaceEmptyState::HistoryLoading => (
+            "channel-history-loading",
             IconName::MessageSquare,
-            "Message history is not loaded",
+            "Loading recent messages",
+            None,
+            None,
+        ),
+        WorkspaceEmptyState::HistoryFailed { detail, retry } => (
+            "channel-history-failed",
+            IconName::MessageSquare,
+            "Could not load messages",
+            Some(detail),
+            Some(retry),
+        ),
+        WorkspaceEmptyState::RecentHistoryEmpty => (
+            "channel-recent-history-empty",
+            IconName::MessageSquare,
+            "No recent text messages",
+            None,
+            None,
+        ),
+        WorkspaceEmptyState::EncryptedHistory => (
+            "channel-history-encrypted",
+            IconName::MessageSquare,
+            "Encrypted messages are unavailable",
             None,
             None,
         ),

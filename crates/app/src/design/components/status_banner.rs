@@ -25,6 +25,12 @@ pub fn status_banner(kind: WorkspaceStatus, palette: Palette) -> impl IntoElemen
             "!",
             "Messages could not refresh · Retry",
         ),
+        WorkspaceStatus::EncryptedHistory => (
+            palette.warning_soft,
+            palette.warning,
+            "!",
+            "Some encrypted messages could not be decrypted",
+        ),
     };
 
     div()

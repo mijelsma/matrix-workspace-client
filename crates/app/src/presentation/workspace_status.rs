@@ -3,4 +3,5 @@ pub enum WorkspaceStatus {
     Preview,
     Offline,
     Error,
+    EncryptedHistory,
 }

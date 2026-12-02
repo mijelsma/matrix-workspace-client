@@ -4,15 +4,14 @@ use gpui_kit::{
     App, ClickEvent, Context, Entity, IntoElement, ScrollHandle, Subscription, Task, Window,
     component::button::Button,
 };
-use matrix_workspace_core::{
-    AuthenticatedAccount, ConversationDrafts, JoinedRooms, JoinedRoomsError,
-};
+use matrix_workspace_core::{AuthenticatedAccount, JoinedRoomsError, RoomReader};
 
-use super::{WorkspaceScreen, selected_room_placeholder};
+use super::{WorkspaceScreen, room_history::RoomHistory};
 use crate::{design::components::WorkspaceEmptyState, workspace_connection::WorkspaceConnection};
 
 pub(super) struct LiveRooms {
-    source: Rc<dyn JoinedRooms>,
+    pub(super) source: Rc<dyn RoomReader>,
+    pub(super) history: RoomHistory,
     account: Option<AuthenticatedAccount>,
     phase: LoadPhase,
     request_id: u64,
@@ -28,7 +27,7 @@ enum LoadPhase {
 
 impl LiveRooms {
     pub(super) fn observe(
-        source: Rc<dyn JoinedRooms>,
+        source: Rc<dyn RoomReader>,
         connection: &Entity<WorkspaceConnection>,
         window: &mut Window,
         cx: &mut Context<WorkspaceScreen>,
@@ -40,6 +39,7 @@ impl LiveRooms {
             });
         Self {
             source,
+            history: RoomHistory::default(),
             account: None,
             phase: LoadPhase::Idle,
             request_id: 0,
@@ -49,11 +49,11 @@ impl LiveRooms {
 }
 
 impl WorkspaceScreen {
-    fn active_account<'a>(&'a self, cx: &'a App) -> Option<&'a AuthenticatedAccount> {
+    pub(super) fn active_account<'a>(&'a self, cx: &'a App) -> Option<&'a AuthenticatedAccount> {
         self.connection.as_ref()?.read(cx).authenticated_account()
     }
 
-    fn current_live_rooms(&self, cx: &App) -> Option<&LiveRooms> {
+    pub(super) fn current_live_rooms(&self, cx: &App) -> Option<&LiveRooms> {
         let account = self.active_account(cx)?;
         self.live_rooms
             .as_ref()
@@ -79,16 +79,10 @@ impl WorkspaceScreen {
         }
         live.account = account;
         live.phase = LoadPhase::Idle;
+        live.history.clear();
         self.workspace.replace_rooms(Vec::new());
-        self.drafts = ConversationDrafts::default();
         self.sidebar_scroll = ScrollHandle::new();
         self.narrow_navigation.set_open(false, window, cx);
-
-        let placeholder = selected_room_placeholder(&self.workspace);
-        self.composer.update(cx, |state, cx| {
-            state.set_value("", window, cx);
-            state.set_placeholder(placeholder, window, cx);
-        });
         self.load_live_rooms(cx);
         cx.notify();
     }

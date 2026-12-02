@@ -1,4 +1,5 @@
 mod live_rooms;
+mod room_history;
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -19,8 +20,8 @@ use crate::{
     demo_presentation,
     design::{
         components::{
-            SelectRoom, SidebarLayout, WorkspaceEmptyState, WorkspaceHeading, composer,
-            conversation_sidebar, message_row, status_banner, workspace_empty_state,
+            MessageBodyFormat, SelectRoom, SidebarLayout, WorkspaceEmptyState, WorkspaceHeading,
+            composer, conversation_sidebar, message_row, status_banner, workspace_empty_state,
             workspace_header, workspace_rail,
         },
         tokens::{breakpoint, color},
@@ -57,12 +58,12 @@ impl WorkspaceScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let joined_rooms = account_session_services.joined_rooms.take();
+        let room_reader = account_session_services.room_reader.take();
         let connection = cx.new(|cx| {
             WorkspaceConnection::new(homeserver_discovery, account_session_services, window, cx)
         });
         let live_rooms =
-            joined_rooms.map(|source| LiveRooms::observe(source, &connection, window, cx));
+            room_reader.map(|source| LiveRooms::observe(source, &connection, window, cx));
         let presentation = if live_rooms.is_some() {
             let mut workspace = presentation.workspace;
             workspace.replace_rooms(Vec::new());
@@ -144,17 +145,21 @@ impl WorkspaceScreen {
             return;
         }
 
-        let draft = self.drafts.switch(
-            previous_room,
-            self.composer.read(cx).value().to_string(),
-            &room_id,
-        );
-        let placeholder = selected_room_placeholder(&self.workspace);
-        self.composer.update(cx, |state, cx| {
-            // Loading a draft clears the previous conversation's undo and IME state.
-            state.set_value(draft, window, cx);
-            state.set_placeholder(placeholder, window, cx);
-        });
+        if self.live_rooms.is_some() {
+            self.load_room_history(cx);
+        } else {
+            let draft = self.drafts.switch(
+                previous_room,
+                self.composer.read(cx).value().to_string(),
+                &room_id,
+            );
+            let placeholder = selected_room_placeholder(&self.workspace);
+            self.composer.update(cx, |state, cx| {
+                // Loading a draft clears the previous conversation's undo and IME state.
+                state.set_value(draft, window, cx);
+                state.set_placeholder(placeholder, window, cx);
+            });
+        }
         self.narrow_navigation.set_open(false, window, cx);
         cx.notify();
     }
@@ -176,59 +181,7 @@ impl WorkspaceScreen {
         let timeline = if room.messages.is_empty() {
             workspace_empty_state(WorkspaceEmptyState::Channel, palette).into_any_element()
         } else {
-            let messages = Rc::new(room.messages);
-            let message_extras = self.message_extras.clone();
-            let row_sizes = Rc::new(
-                messages
-                    .iter()
-                    .map(|message| {
-                        let has_accessories = message_extras
-                            .get(&message.id)
-                            .is_some_and(MessageExtras::has_accessories);
-                        size(
-                            timeline_width,
-                            px(timeline_row_height(
-                                message,
-                                narrow,
-                                timeline_width,
-                                has_accessories,
-                            )),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            );
-            div()
-                .id("timeline")
-                .test_support()
-                .min_h(px(0.))
-                .flex_1()
-                .bg(rgb(palette.surface))
-                .child(
-                    gpui_kit::base::v_virtual_list(
-                        cx.entity(),
-                        "timeline-list",
-                        row_sizes,
-                        move |_, range, _, _| {
-                            range
-                                .map(|index| {
-                                    message_row(
-                                        index,
-                                        messages[index].clone(),
-                                        message_extras
-                                            .get(&messages[index].id)
-                                            .cloned()
-                                            .unwrap_or_default(),
-                                        narrow,
-                                        timeline_width,
-                                        palette,
-                                    )
-                                })
-                                .collect()
-                        },
-                    )
-                    .track_scroll(&self.timeline_scroll),
-                )
-                .into_any_element()
+            self.render_timeline(&room.messages, narrow, timeline_width, palette, cx)
         };
 
         div()
@@ -238,6 +191,75 @@ impl WorkspaceScreen {
             .flex_col()
             .child(timeline)
             .child(composer(self.composer.clone(), room.name, narrow, palette))
+    }
+
+    fn render_timeline(
+        &self,
+        messages: &[Message],
+        narrow: bool,
+        timeline_width: Pixels,
+        palette: color::Palette,
+        cx: &Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let messages: Rc<[Message]> = Rc::from(messages);
+        let is_live = self.live_rooms.is_some();
+        let message_extras = self.message_extras.clone();
+        let row_sizes = Rc::new(
+            messages
+                .iter()
+                .map(|message| {
+                    let has_accessories = message_extras
+                        .get(&message.id)
+                        .is_some_and(MessageExtras::has_accessories);
+                    size(
+                        timeline_width,
+                        px(timeline_row_height(
+                            message,
+                            narrow,
+                            timeline_width,
+                            has_accessories,
+                        )),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+        div()
+            .id("timeline")
+            .test_support()
+            .min_h(px(0.))
+            .flex_1()
+            .bg(rgb(palette.surface))
+            .child(
+                gpui_kit::base::v_virtual_list(
+                    cx.entity(),
+                    "timeline-list",
+                    row_sizes,
+                    move |_, range, _, _| {
+                        range
+                            .map(|index| {
+                                message_row(
+                                    index,
+                                    messages[index].clone(),
+                                    message_extras
+                                        .get(&messages[index].id)
+                                        .cloned()
+                                        .unwrap_or_default(),
+                                    narrow,
+                                    timeline_width,
+                                    palette,
+                                    if is_live {
+                                        MessageBodyFormat::PlainText
+                                    } else {
+                                        MessageBodyFormat::Markdown
+                                    },
+                                )
+                            })
+                            .collect()
+                    },
+                )
+                .track_scroll(&self.timeline_scroll),
+            )
+            .into_any_element()
     }
 }
 
@@ -369,8 +391,7 @@ impl Render for WorkspaceScreen {
                     .children(self.connection.clone())
                     .child(match selected_room {
                         Some(_) if self.live_rooms.is_some() => {
-                            workspace_empty_state(WorkspaceEmptyState::HistoryUnavailable, palette)
-                                .into_any_element()
+                            self.render_room_history(is_narrow, timeline_width, palette, cx)
                         }
                         Some(room) => self
                             .render_channel(room, is_narrow, timeline_width, palette, cx)

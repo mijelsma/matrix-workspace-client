@@ -16,18 +16,18 @@ use gpui_kit::{
 };
 use matrix_workspace_client::{
     AccountSessionServices, ComponentGallery, WorkspacePresentation, WorkspaceScreen,
-    demo_presentation,
+    WorkspaceStatus, demo_presentation,
 };
 use matrix_workspace_core::{
     AppearancePreference, AppearancePreferenceStore, AppearanceStorageFuture,
     AppearanceStorageUnavailable, AuthenticatedAccount, HomeserverDiscovery,
-    HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult, JoinedRooms,
+    HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult,
     JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData, LocalMatrixDataError,
     LocalMatrixDataStatus, LocalMatrixDataStatusFuture, Message, PasswordAuthenticator,
     PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
-    Room, SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut,
-    SignInCapabilities, SignInProvider, SignOutError, SignOutFuture, SignOutOutcome,
-    WorkspaceSnapshot,
+    Room, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomReader, SessionRestoreError,
+    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
+    SignOutError, SignOutFuture, SignOutOutcome, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -1216,7 +1216,7 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
             assert_eq!(window.find_all(("room", 1usize)).len(), 0);
             window.click(("room", 0usize), cx);
             window.render_frame(cx);
-            assert_eq!(window.find_all("channel-history-unavailable").len(), 1);
+            assert_eq!(window.find_all("channel-history-loading").len(), 1);
             assert_eq!(window.find_all("channel-without-messages").len(), 0);
             assert_eq!(window.find_all("message-composer").len(), 0);
         })
@@ -1263,11 +1263,11 @@ fn clears_joined_channels_on_sign_out(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.click(("room", 0usize), cx);
         window.render_frame(cx);
-        assert_eq!(window.find_all("channel-history-unavailable").len(), 1);
+        assert_eq!(window.find_all("channel-history-loading").len(), 1);
         window.click("matrix-sign-out", cx);
         window.render_frame(cx);
         assert_eq!(window.find_all(("room", 0usize)).len(), 0);
-        assert_eq!(window.find_all("channel-history-unavailable").len(), 0);
+        assert_eq!(window.find_all("channel-history-loading").len(), 0);
     })
     .expect("sign-out should clear the previous account before it completes");
 }
@@ -1295,6 +1295,128 @@ fn cancels_joined_channel_loading_on_sign_out(cx: &mut TestAppContext) {
     .expect("sign-out should clear the loading state");
     cx.run_until_parked();
     assert!(cancelled.get());
+}
+
+#[gpui_kit::test]
+fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
+    let cancelled = Rc::new(Cell::new(false));
+    let signal = DropSignal(cancelled.clone());
+    let reader = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new(
+                "!engineering:example.org",
+                "engineering",
+                "Build status",
+                0,
+                Vec::new(),
+            ),
+        ])
+    }) as JoinedRoomsFuture]);
+    let requests: [(&str, RoomHistoryFuture); 5] = [
+        (
+            "!studio:example.org",
+            Box::pin(async move {
+                let _signal = signal;
+                pending().await
+            }),
+        ),
+        (
+            "!engineering:example.org",
+            Box::pin(async { Err(RoomHistoryError::RequestFailed) }),
+        ),
+        (
+            "!engineering:example.org",
+            Box::pin(async {
+                Ok(RoomHistoryPage {
+                    messages: (0..30)
+                        .map(|index| {
+                            Message::new(
+                                format!("$demo{index}"),
+                                "@tom:example.org",
+                                "00:00 UTC",
+                                format!("Synthetic update {index}"),
+                            )
+                        })
+                        .collect(),
+                    has_unavailable_encrypted_events: true,
+                })
+            }),
+        ),
+        (
+            "!studio:example.org",
+            Box::pin(async {
+                Ok(RoomHistoryPage {
+                    messages: Vec::new(),
+                    has_unavailable_encrypted_events: false,
+                })
+            }),
+        ),
+        (
+            "!engineering:example.org",
+            Box::pin(async {
+                Ok(RoomHistoryPage {
+                    messages: Vec::new(),
+                    has_unavailable_encrypted_events: true,
+                })
+            }),
+        ),
+    ];
+    reader.history.borrow_mut().extend(requests);
+    let window = open_restored_workspace(cx, reader);
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all("channel-history-loading").len(), 1);
+    })
+    .expect("selected history should start loading");
+    cx.run_until_parked();
+    assert!(!cancelled.get());
+    cx.update_window(window, |_, window, cx| window.click(("room", 1usize), cx))
+        .expect("switch channels");
+    cx.run_until_parked();
+    assert!(cancelled.get());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("channel-history-failed").len(), 1);
+        window.click("retry-room-history", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all("channel-history-loading").len(), 1);
+    })
+    .expect("history failure should be retryable");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all(("message-content", 29usize)).len(), 1);
+        assert_eq!(
+            window
+                .find_all(("status-banner", WorkspaceStatus::EncryptedHistory as usize))
+                .len(),
+            1
+        );
+        assert_eq!(window.find_all("message-composer").len(), 0);
+        window.click(("room", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all(("message-content", 29usize)).len(), 0);
+    })
+    .expect("loaded history should render and clear on switch");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("channel-recent-history-empty").len(), 1);
+        window.click(("room", 1usize), cx);
+    })
+    .expect("empty recent history should have its own state");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("channel-recent-history-empty").len(), 0);
+        assert_eq!(window.find_all("channel-history-encrypted").len(), 1);
+    })
+    .expect("unavailable encrypted history should have its own state");
 }
 
 #[gpui_kit::test]
@@ -1718,7 +1840,7 @@ fn window_options(width: f32, height: f32) -> WindowOptions {
 
 fn open_restored_workspace(
     cx: &mut TestAppContext,
-    joined_rooms: Rc<dyn JoinedRooms>,
+    room_reader: Rc<dyn RoomReader>,
 ) -> AnyWindowHandle {
     cx.update(gpui_kit::init);
     let (window, _) = cx.update(|cx| {
@@ -1734,7 +1856,7 @@ fn open_restored_workspace(
                             RemoteSignOutStatus::Confirmed,
                         ))),
                         no_local_matrix_data(),
-                        Some(joined_rooms),
+                        Some(room_reader),
                     ),
                     Rc::new(TestAppearanceStore::default()),
                     window,
@@ -1757,20 +1879,41 @@ fn joined_channel() -> Room {
     )
 }
 
-struct RoomRequests(RefCell<VecDeque<JoinedRoomsFuture>>);
+struct RoomRequests {
+    rooms: RefCell<VecDeque<JoinedRoomsFuture>>,
+    history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
+}
 
-impl JoinedRooms for RoomRequests {
+impl RoomReader for RoomRequests {
     fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture {
         assert_eq!(account, authenticated_account());
-        self.0
+        self.rooms
             .borrow_mut()
             .pop_front()
             .expect("expected room request")
     }
+
+    fn load_recent_messages(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+    ) -> RoomHistoryFuture {
+        assert_eq!(account, authenticated_account());
+        match self.history.borrow_mut().pop_front() {
+            Some((expected_room, result)) => {
+                assert_eq!(room_id, expected_room);
+                result
+            }
+            None => Box::pin(pending()),
+        }
+    }
 }
 
-fn room_requests(requests: impl IntoIterator<Item = JoinedRoomsFuture>) -> Rc<dyn JoinedRooms> {
-    Rc::new(RoomRequests(RefCell::new(requests.into_iter().collect())))
+fn room_requests(requests: impl IntoIterator<Item = JoinedRoomsFuture>) -> Rc<RoomRequests> {
+    Rc::new(RoomRequests {
+        rooms: RefCell::new(requests.into_iter().collect()),
+        history: RefCell::default(),
+    })
 }
 
 struct FixedDiscovery(Result<HomeserverDiscoveryResult, HomeserverDiscoveryError>);

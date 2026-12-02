@@ -5,7 +5,6 @@ mod conversation_drafts;
 mod homeserver_discovery;
 mod homeserver_discovery_error;
 mod homeserver_discovery_result;
-mod joined_rooms;
 mod joined_rooms_error;
 mod local_matrix_data;
 mod local_matrix_data_error;
@@ -15,6 +14,9 @@ mod password_authenticator;
 mod password_sign_in_error;
 mod password_sign_in_request;
 mod room;
+mod room_history_error;
+mod room_history_page;
+mod room_reader;
 mod session_restore_error;
 mod session_restorer;
 mod session_sign_out;
@@ -31,7 +33,6 @@ pub use conversation_drafts::ConversationDrafts;
 pub use homeserver_discovery::{HomeserverDiscovery, HomeserverDiscoveryFuture};
 pub use homeserver_discovery_error::HomeserverDiscoveryError;
 pub use homeserver_discovery_result::HomeserverDiscoveryResult;
-pub use joined_rooms::{JoinedRooms, JoinedRoomsFuture};
 pub use joined_rooms_error::JoinedRoomsError;
 pub use local_matrix_data::{
     LocalMatrixData, LocalMatrixDataStatusFuture, RemoveLocalMatrixDataFuture,
@@ -43,6 +44,9 @@ pub use password_authenticator::{PasswordAuthenticator, PasswordSignInFuture};
 pub use password_sign_in_error::PasswordSignInError;
 pub use password_sign_in_request::PasswordSignInRequest;
 pub use room::Room;
+pub use room_history_error::RoomHistoryError;
+pub use room_history_page::RoomHistoryPage;
+pub use room_reader::{JoinedRoomsFuture, RoomHistoryFuture, RoomReader};
 pub use session_restore_error::SessionRestoreError;
 pub use session_restorer::{SessionRestoreFuture, SessionRestorer};
 pub use session_sign_out::{

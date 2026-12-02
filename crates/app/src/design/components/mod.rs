@@ -15,7 +15,7 @@ pub use account_session_panel::{
 };
 pub use composer::composer;
 pub use homeserver_connection::homeserver_connection;
-pub use message_row::message_row;
+pub(crate) use message_row::{MessageBodyFormat, message_row};
 pub(crate) use sidebar::{SelectRoom, SidebarLayout, conversation_sidebar};
 pub use status_banner::status_banner;
 pub(crate) use workspace_empty_state::{WorkspaceEmptyState, workspace_empty_state};

@@ -7,19 +7,30 @@ use crate::{
     design::tokens::{color::Palette, dimension, radius, space, typography},
 };
 
-pub fn message_row(
+pub(crate) enum MessageBodyFormat {
+    PlainText,
+    Markdown,
+}
+
+pub(crate) fn message_row(
     index: usize,
     message: Message,
     extras: MessageExtras,
     narrow: bool,
     row_width: Pixels,
     palette: Palette,
+    format: MessageBodyFormat,
 ) -> impl IntoElement {
     let (avatar_background, avatar_text) = avatar_colors(index, palette);
     let sender_initials = initials(&message.sender);
     let horizontal_padding = if narrow { space::LG } else { space::XXL } * 2.;
     let available_body_width = row_width - px(horizontal_padding + dimension::AVATAR + space::MD);
     let body_width = available_body_width.min(px(760.));
+    let body_id = ("message-body", index);
+    let body = match format {
+        MessageBodyFormat::PlainText => TextView::html(body_id, plain_text_document(&message.body)),
+        MessageBodyFormat::Markdown => TextView::markdown(body_id, message.body),
+    };
     let mut content = div()
         .id(("message-content", index))
         .test_support()
@@ -36,20 +47,22 @@ pub fn message_row(
                 .gap(px(space::SM))
                 .child(
                     div()
+                        .min_w(px(0.))
+                        .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(typography::BODY))
                         .child(message.sender),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .text_size(px(typography::META))
                         .text_color(rgb(palette.text_muted))
                         .child(message.timestamp),
                 ),
         )
         .child(
-            TextView::markdown(("message-body", index), message.body)
-                .selectable(true)
+            body.selectable(true)
                 .scrollable(false)
                 .w(body_width)
                 .max_w(body_width)
@@ -108,10 +121,22 @@ pub fn message_row(
 }
 
 pub fn initials(name: &str) -> String {
-    name.split_whitespace()
+    name.trim_start_matches('@')
+        .split_whitespace()
         .filter_map(|part| part.chars().next())
         .take(2)
+        .flat_map(char::to_uppercase)
         .collect()
+}
+
+fn plain_text_document(text: &str) -> String {
+    // TextView has selectable Markdown and HTML modes. Escape the remote text
+    // before putting it inside a text node to keep markup and images inert.
+    let escaped = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!("<p>{}</p>", escaped.replace('\n', "<br>"))
 }
 
 fn avatar_colors(index: usize, palette: Palette) -> (u32, u32) {
@@ -146,5 +171,14 @@ mod tests {
     fn creates_initials_from_the_first_two_words() {
         assert_eq!(initials("Maya Chen"), "MC");
         assert_eq!(initials("Riley"), "R");
+        assert_eq!(initials("@alice:example.org"), "A");
+    }
+
+    #[test]
+    fn remote_message_markup_remains_literal() {
+        assert_eq!(
+            plain_text_document("<img src=\"url\"> & **text**\nnext"),
+            "<p>&lt;img src=\"url\"&gt; &amp; **text**<br>next</p>",
+        );
     }
 }
