@@ -154,6 +154,33 @@ fn switches_channels_with_tab_enter_and_space(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn preview_shows_synthetic_conversations_without_any_matrix_controls(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::preview(Rc::new(TestAppearanceStore::default()), window, cx)
+            })
+        })
+        .unwrap()
+    });
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all(("status-banner", 0usize)).len(), 1);
+        assert_eq!(window.find_all("timeline").len(), 1);
+        assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
+        assert!(window.find_all("homeserver-connection").is_empty());
+        assert!(window.find_all("account-session").is_empty());
+        window.click(("room", 1usize), cx);
+        assert_eq!(window.find_all_by_label("Message #product").len(), 1);
+        assert!(window.find_all("account-session").is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn connects_and_signs_in_with_no_channels(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     for width in [1180., 620.] {
@@ -170,6 +197,7 @@ fn connects_and_signs_in_with_no_channels(cx: &mut TestAppContext) {
             window.render_frame(cx);
             assert_eq!(window.find_all_by_label("No channels to show").len(), 1);
             assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
+            assert!(window.find_all(("status-banner", 0usize)).is_empty());
             assert!(window.find_all("message-composer").is_empty());
             assert!(window.find_all("open-channel-navigation").is_empty());
             window.click("homeserver-input", cx);

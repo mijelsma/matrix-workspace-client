@@ -1,0 +1,385 @@
+use std::rc::Rc;
+
+use gpui_kit::{
+    Context, Entity, IntoElement, Render, Task, Window,
+    component::{ActiveTheme as _, input::InputState},
+    div,
+    prelude::*,
+    px,
+};
+use matrix_workspace_core::{
+    HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInRequest, SessionSignOut,
+};
+
+use crate::{
+    AccountSessionServices,
+    account_session_state::AccountSessionState,
+    design::{
+        components::{
+            AccountSessionActions, AccountSessionPanelConfig, LocalDataAction,
+            SubmitPasswordSignIn, SubmitSignOut, account_session_panel, homeserver_connection,
+        },
+        tokens::{breakpoint, color},
+    },
+    homeserver_connection_state::HomeserverConnectionState,
+    local_matrix_data_state::LocalMatrixDataState,
+};
+
+pub(crate) struct WorkspaceConnection {
+    homeserver_discovery: Rc<dyn HomeserverDiscovery>,
+    homeserver_input: Entity<InputState>,
+    homeserver_state: HomeserverConnectionState,
+    homeserver_request: Option<Task<()>>,
+    homeserver_request_id: u64,
+    password_authenticator: Rc<dyn PasswordAuthenticator>,
+    username_input: Entity<InputState>,
+    password_input: Entity<InputState>,
+    account_session_state: AccountSessionState,
+    // Retaining the task ties restore cancellation to the owning connection.
+    _session_restore_request: Option<Task<()>>,
+    session_sign_out: Rc<dyn SessionSignOut>,
+    sign_out_request: Option<Task<()>>,
+    local_matrix_data: Rc<dyn LocalMatrixData>,
+    local_matrix_data_state: LocalMatrixDataState,
+    local_data_removal_request: Option<Task<()>>,
+    password_request: Option<Task<()>>,
+    password_request_id: u64,
+}
+
+impl WorkspaceConnection {
+    pub(crate) fn new(
+        homeserver_discovery: Rc<dyn HomeserverDiscovery>,
+        account_session_services: AccountSessionServices,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let AccountSessionServices {
+            password_authenticator,
+            session_restorer,
+            session_sign_out,
+            local_matrix_data,
+        } = account_session_services;
+        let homeserver_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("matrix.org or https://matrix.example.com")
+        });
+        let username_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("@you:example.org or username"));
+        let password_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Password")
+                .masked(true)
+        });
+        let local_data_status = local_matrix_data.clone();
+        let session_restore_request = Some(cx.spawn(async move |connection, cx| {
+            let result = session_restorer.restore().await;
+            let local_data_result = local_data_status.status().await;
+            let _ = connection.update(cx, |connection, cx| {
+                connection.account_session_state = match result {
+                    Ok(Some(account)) => AccountSessionState::Authenticated(account),
+                    Ok(None) => AccountSessionState::Idle,
+                    Err(error) => AccountSessionState::RestoreFailed(error),
+                };
+                connection.local_matrix_data_state = match local_data_result {
+                    Ok(LocalMatrixDataStatus::Absent) => LocalMatrixDataState::Absent,
+                    Ok(LocalMatrixDataStatus::Available) => LocalMatrixDataState::Available,
+                    Err(error) => LocalMatrixDataState::RemovalFailed(error),
+                };
+                cx.notify();
+            });
+        }));
+
+        Self {
+            homeserver_discovery,
+            homeserver_input,
+            homeserver_state: HomeserverConnectionState::Idle,
+            homeserver_request: None,
+            homeserver_request_id: 0,
+            password_authenticator,
+            username_input,
+            password_input,
+            account_session_state: AccountSessionState::Restoring,
+            _session_restore_request: session_restore_request,
+            session_sign_out,
+            sign_out_request: None,
+            local_matrix_data,
+            local_matrix_data_state: LocalMatrixDataState::Checking,
+            local_data_removal_request: None,
+            password_request: None,
+            password_request_id: 0,
+        }
+    }
+
+    fn connect_homeserver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_password_sign_in(window, cx);
+        let input = self.homeserver_input.read(cx).value().to_string();
+        let discovery = self.homeserver_discovery.clone();
+        self.homeserver_request_id = self.homeserver_request_id.wrapping_add(1);
+        let request_id = self.homeserver_request_id;
+        self.homeserver_state = HomeserverConnectionState::Checking;
+        cx.notify();
+
+        // Replacing the owned GPUI task cancels an older request. The request id
+        // also rejects a result that completes while cancellation is observed.
+        self.homeserver_request = Some(cx.spawn(async move |connection, cx| {
+            let result = discovery.discover(input).await;
+            let _ = connection.update(cx, |connection, cx| {
+                if connection.homeserver_request_id != request_id {
+                    return;
+                }
+                connection.homeserver_state = result.into();
+                cx.notify();
+            });
+        }));
+    }
+
+    fn reset_password_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password_request_id = self.password_request_id.wrapping_add(1);
+        self.password_request = None;
+        self.account_session_state = AccountSessionState::Idle;
+        self.username_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.password_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn sign_in_with_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password_request_id = self.password_request_id.wrapping_add(1);
+        let request_id = self.password_request_id;
+        self.password_request = None;
+
+        let Some(homeserver) = self.password_homeserver().map(str::to_owned) else {
+            self.account_session_state =
+                AccountSessionState::PasswordFailed(PasswordSignInError::UnsupportedServer);
+            cx.notify();
+            return;
+        };
+        let request = PasswordSignInRequest::new(
+            homeserver,
+            self.username_input.read(cx).value().to_string(),
+            self.password_input.read(cx).value().to_string(),
+        );
+        let request = match request {
+            Ok(request) => request,
+            Err(error) => {
+                self.account_session_state = AccountSessionState::PasswordFailed(error);
+                cx.notify();
+                return;
+            }
+        };
+
+        // The adapter owns the request copy from here; clear the presentation
+        // state immediately so a secret is not retained after submission.
+        self.password_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.account_session_state = AccountSessionState::SigningIn;
+        cx.notify();
+
+        let authenticator = self.password_authenticator.clone();
+        self.password_request = Some(cx.spawn(async move |connection, cx| {
+            let result = authenticator.authenticate(request).await;
+            let _ = connection.update(cx, |connection, cx| {
+                if connection.password_request_id != request_id {
+                    return;
+                }
+                connection.account_session_state = match result {
+                    Ok(account) => AccountSessionState::Authenticated(account),
+                    Err(error) => AccountSessionState::PasswordFailed(error),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if self.sign_out_request.is_some() {
+            return;
+        }
+        let account = match &self.account_session_state {
+            AccountSessionState::Authenticated(account)
+            | AccountSessionState::SignOutFailed(account, _) => account.clone(),
+            _ => return,
+        };
+        self.account_session_state = AccountSessionState::SigningOut;
+        cx.notify();
+        let session_sign_out = self.session_sign_out.clone();
+        let local_matrix_data = self.local_matrix_data.clone();
+        self.sign_out_request = Some(cx.spawn(async move |connection, cx| {
+            let result = session_sign_out.sign_out().await;
+            let local_data_result = if result.is_ok() {
+                Some(local_matrix_data.status().await)
+            } else {
+                None
+            };
+            let _ = connection.update(cx, |connection, cx| {
+                connection.sign_out_request = None;
+                connection.account_session_state = match result {
+                    Ok(outcome) => {
+                        connection.local_matrix_data_state = match local_data_result
+                            .unwrap_or(Err(LocalMatrixDataError::StorageUnavailable))
+                        {
+                            Ok(LocalMatrixDataStatus::Absent) => LocalMatrixDataState::Absent,
+                            Ok(LocalMatrixDataStatus::Available) => LocalMatrixDataState::Available,
+                            Err(error) => LocalMatrixDataState::RemovalFailed(error),
+                        };
+                        AccountSessionState::SignedOut(outcome)
+                    }
+                    Err(error) => AccountSessionState::SignOutFailed(account, error),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    fn request_local_data_removal(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.local_matrix_data_state,
+            LocalMatrixDataState::Available | LocalMatrixDataState::RemovalFailed(_)
+        ) {
+            self.local_matrix_data_state = LocalMatrixDataState::ConfirmingRemoval;
+            cx.notify();
+        }
+    }
+
+    fn cancel_local_data_removal(&mut self, cx: &mut Context<Self>) {
+        if self.local_matrix_data_state == LocalMatrixDataState::ConfirmingRemoval {
+            self.local_matrix_data_state = LocalMatrixDataState::Available;
+            cx.notify();
+        }
+    }
+
+    fn remove_local_data(&mut self, cx: &mut Context<Self>) {
+        if self.local_data_removal_request.is_some()
+            || self.local_matrix_data_state != LocalMatrixDataState::ConfirmingRemoval
+        {
+            return;
+        }
+        self.local_matrix_data_state = LocalMatrixDataState::Removing;
+        cx.notify();
+        let local_matrix_data = self.local_matrix_data.clone();
+        self.local_data_removal_request = Some(cx.spawn(async move |connection, cx| {
+            let result = local_matrix_data.remove().await;
+            let _ = connection.update(cx, |connection, cx| {
+                connection.local_data_removal_request = None;
+                connection.local_matrix_data_state = match result {
+                    Ok(()) => LocalMatrixDataState::Removed,
+                    Err(error) => LocalMatrixDataState::RemovalFailed(error),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    fn password_homeserver(&self) -> Option<&str> {
+        match &self.homeserver_state {
+            HomeserverConnectionState::Available(result)
+                if result
+                    .sign_in_capabilities()
+                    .is_some_and(|capabilities| capabilities.password_supported()) =>
+            {
+                Some(result.resolved_homeserver())
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Render for WorkspaceConnection {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_narrow = window.viewport_size().width < px(breakpoint::NARROW);
+        let palette = color::for_dark_mode(cx.theme().is_dark());
+        let password_sign_in_available = self.password_homeserver().is_some();
+        let session_restoring = self.account_session_state == AccountSessionState::Restoring;
+        let session_account_active = matches!(
+            self.account_session_state,
+            AccountSessionState::Authenticated(_)
+                | AccountSessionState::SigningOut
+                | AccountSessionState::SignOutFailed(_, _)
+        );
+        let local_data_action_active = matches!(
+            self.local_matrix_data_state,
+            LocalMatrixDataState::ConfirmingRemoval | LocalMatrixDataState::Removing
+        );
+        let show_account_session = password_sign_in_available
+            || !matches!(self.account_session_state, AccountSessionState::Idle)
+            || !matches!(
+                self.local_matrix_data_state,
+                LocalMatrixDataState::Checking | LocalMatrixDataState::Absent
+            );
+        let entity = cx.entity();
+        let on_connect = Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+            entity.update(cx, |connection, cx| {
+                connection.connect_homeserver(window, cx)
+            });
+        });
+        let entity = cx.entity();
+        let on_password_sign_in: SubmitPasswordSignIn =
+            Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+                entity.update(cx, |connection, cx| {
+                    connection.sign_in_with_password(window, cx)
+                });
+            });
+        let entity = cx.entity();
+        let on_sign_out: SubmitSignOut = Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+            entity.update(cx, |connection, cx| connection.sign_out(cx));
+        });
+        let entity = cx.entity();
+        let on_request_local_data_removal: LocalDataAction =
+            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                entity.update(cx, |connection, cx| {
+                    connection.request_local_data_removal(cx)
+                });
+            });
+        let entity = cx.entity();
+        let on_cancel_local_data_removal: LocalDataAction =
+            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                entity.update(cx, |connection, cx| {
+                    connection.cancel_local_data_removal(cx)
+                });
+            });
+        let entity = cx.entity();
+        let on_confirm_local_data_removal: LocalDataAction =
+            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                entity.update(cx, |connection, cx| connection.remove_local_data(cx));
+            });
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .when(
+                !session_restoring && !session_account_active && !local_data_action_active,
+                |pane| {
+                    pane.child(homeserver_connection(
+                        self.homeserver_input.clone(),
+                        self.homeserver_state.clone(),
+                        is_narrow,
+                        on_connect,
+                        palette,
+                    ))
+                },
+            )
+            .children(show_account_session.then(|| {
+                account_session_panel(
+                    self.username_input.clone(),
+                    self.password_input.clone(),
+                    AccountSessionPanelConfig {
+                        state: self.account_session_state.clone(),
+                        local_data_state: self.local_matrix_data_state,
+                        password_sign_in_available: password_sign_in_available
+                            && !local_data_action_active,
+                        narrow: is_narrow,
+                        palette,
+                    },
+                    AccountSessionActions {
+                        submit_password: on_password_sign_in,
+                        sign_out: on_sign_out,
+                        request_local_data_removal: on_request_local_data_removal,
+                        cancel_local_data_removal: on_cancel_local_data_removal,
+                        confirm_local_data_removal: on_confirm_local_data_removal,
+                    },
+                )
+            }))
+    }
+}

@@ -8,6 +8,7 @@ mod homeserver_connection_state;
 mod local_matrix_data_state;
 mod narrow_navigation;
 mod presentation;
+mod workspace_connection;
 mod workspace_screen;
 
 pub use account_session_services::AccountSessionServices;

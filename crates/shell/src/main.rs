@@ -16,7 +16,8 @@ use gpui_kit::{AppContext as _, WindowOptions};
 use gpui_kit::{Bounds, Point, WindowBounds, px, size};
 #[cfg(not(target_family = "wasm"))]
 use matrix_workspace_client::ComponentGallery;
-use matrix_workspace_client::{AccountSessionServices, WorkspaceScreen, demo_presentation};
+use matrix_workspace_client::{AccountSessionServices, WorkspacePresentation, WorkspaceScreen};
+use matrix_workspace_core::WorkspaceSnapshot;
 use matrix_workspace_matrix::{MatrixAccountSession, MatrixHomeserverDiscovery};
 
 use crate::appearance_store::AppearanceStore;
@@ -35,17 +36,18 @@ const _: () = assert!(
 
 #[cfg(not(target_family = "wasm"))]
 fn main() -> std::io::Result<()> {
-    native_runtime::run_with_io(|| run(RunMode::from_args()))
+    let launch = LaunchOptions::from_args(std::env::args().skip(1));
+    native_runtime::run_with_io(|| run(launch))
 }
 
 #[cfg(target_family = "wasm")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     gpui_kit::platform::web_init();
-    run(RunMode::Workspace);
+    run(LaunchOptions::from_browser());
 }
 
-fn run(mode: RunMode) {
+fn run(launch: LaunchOptions) {
     gpui_kit::application()
         .with_assets(WorkspaceAssets)
         .run(move |cx| {
@@ -57,21 +59,31 @@ fn run(mode: RunMode) {
                 theme.font_family = "Ubuntu".into();
                 theme.mono_font_family = "Hack".into();
             });
-            match mode {
+            let window_options = launch.window_options();
+            match launch.mode {
                 #[cfg(not(target_family = "wasm"))]
-                RunMode::Gallery | RunMode::GalleryNarrow => {
-                    gpui_kit::open_window(mode.window_options(), cx, |window, cx| {
+                RunMode::Gallery => {
+                    gpui_kit::open_window(window_options, cx, |window, cx| {
                         cx.new(|cx| ComponentGallery::new(window, cx))
                     })
                     .expect("failed to open the component gallery");
                 }
-                _ => {
+                RunMode::Preview => {
+                    let appearance_store = Rc::new(AppearanceStore::new(cx));
+                    gpui_kit::open_window(window_options, cx, |window, cx| {
+                        cx.new(|cx| WorkspaceScreen::preview(appearance_store, window, cx))
+                    })
+                    .expect("failed to open the workspace preview");
+                }
+                RunMode::Workspace => {
                     let account_session = Rc::new(MatrixAccountSession::default());
                     let appearance_store = Rc::new(AppearanceStore::new(cx));
-                    gpui_kit::open_window(mode.window_options(), cx, |window, cx| {
+                    let workspace = WorkspaceSnapshot::new("Matrix Workspace", Vec::new(), None)
+                        .expect("an empty workspace is valid");
+                    gpui_kit::open_window(window_options, cx, |window, cx| {
                         cx.new(|cx| {
                             WorkspaceScreen::new(
-                                demo_presentation(),
+                                WorkspacePresentation::new(workspace),
                                 Rc::new(MatrixHomeserverDiscovery),
                                 AccountSessionServices::new(
                                     account_session.clone(),
@@ -108,35 +120,51 @@ fn web_fonts() -> Vec<Cow<'static, [u8]>> {
     ]
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RunMode {
     Workspace,
-    #[cfg(not(target_family = "wasm"))]
-    Narrow,
+    Preview,
     #[cfg(not(target_family = "wasm"))]
     Gallery,
-    #[cfg(not(target_family = "wasm"))]
-    GalleryNarrow,
 }
 
-impl RunMode {
+struct LaunchOptions {
+    mode: RunMode,
     #[cfg(not(target_family = "wasm"))]
-    fn from_args() -> Self {
-        let arguments = std::env::args().collect::<Vec<_>>();
-        let gallery = arguments.iter().any(|argument| argument == "--gallery");
-        let narrow = arguments.iter().any(|argument| argument == "--narrow");
-        if gallery && narrow {
-            Self::GalleryNarrow
-        } else if gallery {
-            Self::Gallery
-        } else if narrow {
-            Self::Narrow
-        } else {
-            Self::Workspace
+    narrow: bool,
+}
+
+impl LaunchOptions {
+    #[cfg(not(target_family = "wasm"))]
+    fn from_args(arguments: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        let mut mode = RunMode::Workspace;
+        let mut narrow = false;
+        for argument in arguments {
+            match argument.as_ref() {
+                "--gallery" => mode = RunMode::Gallery,
+                "--preview" if mode == RunMode::Workspace => mode = RunMode::Preview,
+                "--narrow" => narrow = true,
+                _ => {}
+            }
         }
+        Self { mode, narrow }
     }
 
-    fn window_options(self) -> WindowOptions {
+    #[cfg(target_family = "wasm")]
+    fn from_browser() -> Self {
+        let preview = web_sys::window()
+            .and_then(|window| window.location().search().ok())
+            .and_then(|query| web_sys::UrlSearchParams::new_with_str(&query).ok())
+            .is_some_and(|parameters| parameters.get("preview").as_deref() == Some("1"));
+        let mode = if preview {
+            RunMode::Preview
+        } else {
+            RunMode::Workspace
+        };
+        Self { mode }
+    }
+
+    fn window_options(&self) -> WindowOptions {
         #[cfg(target_family = "wasm")]
         {
             let _ = self;
@@ -150,12 +178,12 @@ impl RunMode {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn native_window_options(self) -> WindowOptions {
-        let viewport = match self {
-            Self::Workspace => size(px(1180.), px(800.)),
-            Self::Narrow => size(px(620.), px(780.)),
-            Self::Gallery => size(px(1040.), px(940.)),
-            Self::GalleryNarrow => size(px(620.), px(1000.)),
+    fn native_window_options(&self) -> WindowOptions {
+        let viewport = match (self.mode, self.narrow) {
+            (RunMode::Gallery, false) => size(px(1040.), px(940.)),
+            (RunMode::Gallery, true) => size(px(620.), px(1000.)),
+            (_, false) => size(px(1180.), px(800.)),
+            (_, true) => size(px(620.), px(780.)),
         };
 
         WindowOptions {
@@ -165,5 +193,25 @@ impl RunMode {
             })),
             ..Default::default()
         }
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::{LaunchOptions, RunMode};
+
+    #[test]
+    fn starts_the_matrix_workspace_unless_preview_is_explicit() {
+        assert_eq!(
+            LaunchOptions::from_args(["--narrow"]).mode,
+            RunMode::Workspace
+        );
+        let preview = LaunchOptions::from_args(["--preview", "--narrow"]);
+        assert_eq!(preview.mode, RunMode::Preview);
+        assert!(preview.narrow);
+        assert_eq!(
+            LaunchOptions::from_args(["--preview", "--gallery"]).mode,
+            RunMode::Gallery
+        );
     }
 }

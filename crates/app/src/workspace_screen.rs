@@ -1,39 +1,30 @@
 use std::{collections::HashMap, rc::Rc};
 
-use gpui_kit::component::{
-    ActiveTheme as _,
-    button::Button,
-    input::{InputState, TextareaState},
-};
+use gpui_kit::component::{ActiveTheme as _, button::Button, input::TextareaState};
 use gpui_kit::{
     ClickEvent, Context, Entity, IntoElement, KeyDownEvent, Pixels, Render, ScrollHandle,
-    Subscription, Task, TestSupportExt as _, Window, assets::IconName, div, prelude::*, px, rgb,
-    size,
+    Subscription, TestSupportExt as _, Window, assets::IconName, div, prelude::*, px, rgb, size,
 };
 use matrix_workspace_core::{
-    AppearancePreferenceStore, ConversationDrafts, HomeserverDiscovery, LocalMatrixData,
-    LocalMatrixDataError, LocalMatrixDataStatus, Message, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInRequest, Room, SessionSignOut, WorkspaceSnapshot,
+    AppearancePreferenceStore, ConversationDrafts, HomeserverDiscovery, Message, Room,
+    WorkspaceSnapshot,
 };
 
 use crate::{
     AccountSessionServices, DirectMessageItem, MessageExtras, WorkspacePresentation,
     WorkspaceStatus,
-    account_session_state::AccountSessionState,
     appearance_settings::AppearanceSettings,
+    demo_presentation,
     design::{
         components::{
-            AccountSessionActions, AccountSessionPanelConfig, LocalDataAction, SelectRoom,
-            SidebarLayout, SubmitPasswordSignIn, SubmitSignOut, WorkspaceEmptyState,
-            WorkspaceHeading, account_session_panel, composer, conversation_sidebar,
-            homeserver_connection, message_row, status_banner, workspace_empty_state,
+            SelectRoom, SidebarLayout, WorkspaceEmptyState, WorkspaceHeading, composer,
+            conversation_sidebar, message_row, status_banner, workspace_empty_state,
             workspace_header, workspace_rail,
         },
         tokens::{breakpoint, color},
     },
-    homeserver_connection_state::HomeserverConnectionState,
-    local_matrix_data_state::LocalMatrixDataState,
     narrow_navigation::NarrowNavigation,
+    workspace_connection::WorkspaceConnection,
 };
 
 pub struct WorkspaceScreen {
@@ -50,24 +41,7 @@ pub struct WorkspaceScreen {
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
     composer: Entity<TextareaState>,
     drafts: ConversationDrafts,
-    homeserver_discovery: Rc<dyn HomeserverDiscovery>,
-    homeserver_input: Entity<InputState>,
-    homeserver_state: HomeserverConnectionState,
-    homeserver_request: Option<Task<()>>,
-    homeserver_request_id: u64,
-    password_authenticator: Rc<dyn PasswordAuthenticator>,
-    username_input: Entity<InputState>,
-    password_input: Entity<InputState>,
-    account_session_state: AccountSessionState,
-    // Retaining the task ties restore cancellation to the owning screen.
-    _session_restore_request: Option<Task<()>>,
-    session_sign_out: Rc<dyn SessionSignOut>,
-    sign_out_request: Option<Task<()>>,
-    local_matrix_data: Rc<dyn LocalMatrixData>,
-    local_matrix_data_state: LocalMatrixDataState,
-    local_data_removal_request: Option<Task<()>>,
-    password_request: Option<Task<()>>,
-    password_request_id: u64,
+    connection: Option<Entity<WorkspaceConnection>>,
 }
 
 impl WorkspaceScreen {
@@ -79,18 +53,33 @@ impl WorkspaceScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let connection = cx.new(|cx| {
+            WorkspaceConnection::new(homeserver_discovery, account_session_services, window, cx)
+        });
+        Self::build(presentation, Some(connection), appearance_store, window, cx)
+    }
+
+    pub fn preview(
+        appearance_store: Rc<dyn AppearancePreferenceStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(demo_presentation(), None, appearance_store, window, cx)
+    }
+
+    fn build(
+        presentation: WorkspacePresentation,
+        connection: Option<Entity<WorkspaceConnection>>,
+        appearance_store: Rc<dyn AppearancePreferenceStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let appearance = cx.new(|cx| AppearanceSettings::new(appearance_store, window, cx));
         let navigation_resize = cx.observe_window_bounds(window, |screen, window, cx| {
             if window.viewport_size().width >= px(breakpoint::NARROW) {
                 screen.set_narrow_navigation(false, window, cx);
             }
         });
-        let AccountSessionServices {
-            password_authenticator,
-            session_restorer,
-            session_sign_out,
-            local_matrix_data,
-        } = account_session_services;
         let WorkspacePresentation {
             workspace,
             workspace_subtitle,
@@ -105,34 +94,6 @@ impl WorkspaceScreen {
                 .placeholder(placeholder)
                 .rows(2)
         });
-        let homeserver_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("matrix.org or https://matrix.example.com")
-        });
-        let username_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("@you:example.org or username"));
-        let password_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Password")
-                .masked(true)
-        });
-        let local_data_status = local_matrix_data.clone();
-        let session_restore_request = Some(cx.spawn(async move |screen, cx| {
-            let result = session_restorer.restore().await;
-            let local_data_result = local_data_status.status().await;
-            let _ = screen.update(cx, |screen, cx| {
-                screen.account_session_state = match result {
-                    Ok(Some(account)) => AccountSessionState::Authenticated(account),
-                    Ok(None) => AccountSessionState::Idle,
-                    Err(error) => AccountSessionState::RestoreFailed(error),
-                };
-                screen.local_matrix_data_state = match local_data_result {
-                    Ok(LocalMatrixDataStatus::Absent) => LocalMatrixDataState::Absent,
-                    Ok(LocalMatrixDataStatus::Available) => LocalMatrixDataState::Available,
-                    Err(error) => LocalMatrixDataState::RemovalFailed(error),
-                };
-                cx.notify();
-            });
-        }));
 
         Self {
             appearance,
@@ -148,23 +109,7 @@ impl WorkspaceScreen {
             sidebar_scroll: ScrollHandle::new(),
             composer,
             drafts: ConversationDrafts::default(),
-            homeserver_discovery,
-            homeserver_input,
-            homeserver_state: HomeserverConnectionState::Idle,
-            homeserver_request: None,
-            homeserver_request_id: 0,
-            password_authenticator,
-            username_input,
-            password_input,
-            account_session_state: AccountSessionState::Restoring,
-            _session_restore_request: session_restore_request,
-            session_sign_out,
-            sign_out_request: None,
-            local_matrix_data,
-            local_matrix_data_state: LocalMatrixDataState::Checking,
-            local_data_removal_request: None,
-            password_request: None,
-            password_request_id: 0,
+            connection,
         }
     }
 
@@ -273,179 +218,6 @@ impl WorkspaceScreen {
             .child(timeline)
             .child(composer(self.composer.clone(), room.name, narrow, palette))
     }
-
-    fn connect_homeserver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset_password_sign_in(window, cx);
-        let input = self.homeserver_input.read(cx).value().to_string();
-        let discovery = self.homeserver_discovery.clone();
-        self.homeserver_request_id = self.homeserver_request_id.wrapping_add(1);
-        let request_id = self.homeserver_request_id;
-        self.homeserver_state = HomeserverConnectionState::Checking;
-        cx.notify();
-
-        // Replacing the owned GPUI task cancels an older request. The request id
-        // also rejects a result that completes while cancellation is observed.
-        self.homeserver_request = Some(cx.spawn(async move |screen, cx| {
-            let result = discovery.discover(input).await;
-            let _ = screen.update(cx, |screen, cx| {
-                if screen.homeserver_request_id != request_id {
-                    return;
-                }
-                screen.homeserver_state = result.into();
-                cx.notify();
-            });
-        }));
-    }
-
-    fn reset_password_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.password_request_id = self.password_request_id.wrapping_add(1);
-        self.password_request = None;
-        self.account_session_state = AccountSessionState::Idle;
-        self.username_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.password_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-    }
-
-    fn sign_in_with_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.password_request_id = self.password_request_id.wrapping_add(1);
-        let request_id = self.password_request_id;
-        self.password_request = None;
-
-        let Some(homeserver) = self.password_homeserver().map(str::to_owned) else {
-            self.account_session_state =
-                AccountSessionState::PasswordFailed(PasswordSignInError::UnsupportedServer);
-            cx.notify();
-            return;
-        };
-        let request = PasswordSignInRequest::new(
-            homeserver,
-            self.username_input.read(cx).value().to_string(),
-            self.password_input.read(cx).value().to_string(),
-        );
-        let request = match request {
-            Ok(request) => request,
-            Err(error) => {
-                self.account_session_state = AccountSessionState::PasswordFailed(error);
-                cx.notify();
-                return;
-            }
-        };
-
-        // The adapter owns the request copy from here; clear the presentation
-        // state immediately so a secret is not retained after submission.
-        self.password_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.account_session_state = AccountSessionState::SigningIn;
-        cx.notify();
-
-        let authenticator = self.password_authenticator.clone();
-        self.password_request = Some(cx.spawn(async move |screen, cx| {
-            let result = authenticator.authenticate(request).await;
-            let _ = screen.update(cx, |screen, cx| {
-                if screen.password_request_id != request_id {
-                    return;
-                }
-                screen.account_session_state = match result {
-                    Ok(account) => AccountSessionState::Authenticated(account),
-                    Err(error) => AccountSessionState::PasswordFailed(error),
-                };
-                cx.notify();
-            });
-        }));
-    }
-
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
-        if self.sign_out_request.is_some() {
-            return;
-        }
-        let account = match &self.account_session_state {
-            AccountSessionState::Authenticated(account)
-            | AccountSessionState::SignOutFailed(account, _) => account.clone(),
-            _ => return,
-        };
-        self.account_session_state = AccountSessionState::SigningOut;
-        cx.notify();
-        let session_sign_out = self.session_sign_out.clone();
-        let local_matrix_data = self.local_matrix_data.clone();
-        self.sign_out_request = Some(cx.spawn(async move |screen, cx| {
-            let result = session_sign_out.sign_out().await;
-            let local_data_result = if result.is_ok() {
-                Some(local_matrix_data.status().await)
-            } else {
-                None
-            };
-            let _ = screen.update(cx, |screen, cx| {
-                screen.sign_out_request = None;
-                screen.account_session_state = match result {
-                    Ok(outcome) => {
-                        screen.local_matrix_data_state = match local_data_result
-                            .unwrap_or(Err(LocalMatrixDataError::StorageUnavailable))
-                        {
-                            Ok(LocalMatrixDataStatus::Absent) => LocalMatrixDataState::Absent,
-                            Ok(LocalMatrixDataStatus::Available) => LocalMatrixDataState::Available,
-                            Err(error) => LocalMatrixDataState::RemovalFailed(error),
-                        };
-                        AccountSessionState::SignedOut(outcome)
-                    }
-                    Err(error) => AccountSessionState::SignOutFailed(account, error),
-                };
-                cx.notify();
-            });
-        }));
-    }
-
-    fn request_local_data_removal(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.local_matrix_data_state,
-            LocalMatrixDataState::Available | LocalMatrixDataState::RemovalFailed(_)
-        ) {
-            self.local_matrix_data_state = LocalMatrixDataState::ConfirmingRemoval;
-            cx.notify();
-        }
-    }
-
-    fn cancel_local_data_removal(&mut self, cx: &mut Context<Self>) {
-        if self.local_matrix_data_state == LocalMatrixDataState::ConfirmingRemoval {
-            self.local_matrix_data_state = LocalMatrixDataState::Available;
-            cx.notify();
-        }
-    }
-
-    fn remove_local_data(&mut self, cx: &mut Context<Self>) {
-        if self.local_data_removal_request.is_some()
-            || self.local_matrix_data_state != LocalMatrixDataState::ConfirmingRemoval
-        {
-            return;
-        }
-        self.local_matrix_data_state = LocalMatrixDataState::Removing;
-        cx.notify();
-        let local_matrix_data = self.local_matrix_data.clone();
-        self.local_data_removal_request = Some(cx.spawn(async move |screen, cx| {
-            let result = local_matrix_data.remove().await;
-            let _ = screen.update(cx, |screen, cx| {
-                screen.local_data_removal_request = None;
-                screen.local_matrix_data_state = match result {
-                    Ok(()) => LocalMatrixDataState::Removed,
-                    Err(error) => LocalMatrixDataState::RemovalFailed(error),
-                };
-                cx.notify();
-            });
-        }));
-    }
-
-    fn password_homeserver(&self) -> Option<&str> {
-        match &self.homeserver_state {
-            HomeserverConnectionState::Available(result)
-                if result
-                    .sign_in_capabilities()
-                    .is_some_and(|capabilities| capabilities.password_supported()) =>
-            {
-                Some(result.resolved_homeserver())
-            }
-            _ => None,
-        }
-    }
 }
 
 impl Render for WorkspaceScreen {
@@ -504,56 +276,10 @@ impl Render for WorkspaceScreen {
         };
         let rooms = self.workspace.rooms().to_vec();
         let unread_count = self.workspace.total_unread_count();
-        let password_sign_in_available = self.password_homeserver().is_some();
-        let session_restoring = self.account_session_state == AccountSessionState::Restoring;
-        let session_account_active = matches!(
-            self.account_session_state,
-            AccountSessionState::Authenticated(_)
-                | AccountSessionState::SigningOut
-                | AccountSessionState::SignOutFailed(_, _)
-        );
-        let local_data_action_active = matches!(
-            self.local_matrix_data_state,
-            LocalMatrixDataState::ConfirmingRemoval | LocalMatrixDataState::Removing
-        );
-        let show_account_session = password_sign_in_available
-            || !matches!(self.account_session_state, AccountSessionState::Idle)
-            || !matches!(
-                self.local_matrix_data_state,
-                LocalMatrixDataState::Checking | LocalMatrixDataState::Absent
-            );
         let entity = cx.entity();
         let on_select: SelectRoom = Rc::new(move |room_id, window, cx| {
             entity.update(cx, |screen, cx| screen.select_room(room_id, window, cx));
         });
-        let entity = cx.entity();
-        let on_connect = Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
-            entity.update(cx, |screen, cx| screen.connect_homeserver(window, cx));
-        });
-        let entity = cx.entity();
-        let on_password_sign_in: SubmitPasswordSignIn =
-            Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
-                entity.update(cx, |screen, cx| screen.sign_in_with_password(window, cx));
-            });
-        let entity = cx.entity();
-        let on_sign_out: SubmitSignOut = Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-            entity.update(cx, |screen, cx| screen.sign_out(cx));
-        });
-        let entity = cx.entity();
-        let on_request_local_data_removal: LocalDataAction =
-            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-                entity.update(cx, |screen, cx| screen.request_local_data_removal(cx));
-            });
-        let entity = cx.entity();
-        let on_cancel_local_data_removal: LocalDataAction =
-            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-                entity.update(cx, |screen, cx| screen.cancel_local_data_removal(cx));
-            });
-        let entity = cx.entity();
-        let on_confirm_local_data_removal: LocalDataAction =
-            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-                entity.update(cx, |screen, cx| screen.remove_local_data(cx));
-            });
 
         div()
             .id("workspace-shell")
@@ -608,39 +334,7 @@ impl Render for WorkspaceScreen {
                         palette,
                     ))
                     .children(self.status.map(|status| status_banner(status, palette)))
-                    .when(
-                        !session_restoring && !session_account_active && !local_data_action_active,
-                        |pane| {
-                            pane.child(homeserver_connection(
-                                self.homeserver_input.clone(),
-                                self.homeserver_state.clone(),
-                                is_narrow,
-                                on_connect,
-                                palette,
-                            ))
-                        },
-                    )
-                    .children(show_account_session.then(|| {
-                        account_session_panel(
-                            self.username_input.clone(),
-                            self.password_input.clone(),
-                            AccountSessionPanelConfig {
-                                state: self.account_session_state.clone(),
-                                local_data_state: self.local_matrix_data_state,
-                                password_sign_in_available: password_sign_in_available
-                                    && !local_data_action_active,
-                                narrow: is_narrow,
-                                palette,
-                            },
-                            AccountSessionActions {
-                                submit_password: on_password_sign_in,
-                                sign_out: on_sign_out,
-                                request_local_data_removal: on_request_local_data_removal,
-                                cancel_local_data_removal: on_cancel_local_data_removal,
-                                confirm_local_data_removal: on_confirm_local_data_removal,
-                            },
-                        )
-                    }))
+                    .children(self.connection.clone())
                     .child(match selected_room {
                         Some(room) => self
                             .render_channel(room, is_narrow, timeline_width, palette, cx)

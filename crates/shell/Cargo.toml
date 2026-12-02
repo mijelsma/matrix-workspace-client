@@ -24,7 +24,7 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
 [target.'cfg(target_family = "wasm")'.dependencies]
 epaint_default_fonts.workspace = true
 wasm-bindgen.workspace = true
-web-sys.workspace = true
+web-sys = { workspace = true, features = ["Location", "UrlSearchParams"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
