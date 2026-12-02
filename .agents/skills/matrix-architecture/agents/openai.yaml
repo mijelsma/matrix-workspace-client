@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review Matrix architecture and health"
+  short_description: "Protect boundaries, ownership, reuse, state, and cleanup"
+  default_prompt: "Use $matrix-architecture to review boundaries, ownership, reuse, state, persistence, and cleanup."

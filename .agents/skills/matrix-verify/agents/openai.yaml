@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify Matrix client changes"
+  short_description: "Run trustworthy native, WASM, and behavior checks"
+  default_prompt: "Use $matrix-verify to choose and run trustworthy checks and record actual evidence."

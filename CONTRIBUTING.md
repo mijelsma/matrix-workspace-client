@@ -4,21 +4,21 @@ Thank you for helping build Matrix Workspace Client.
 
 ## Development flow
 
-1. Select or create a GitHub issue. Keep one independently reviewable outcome per issue.
-2. Create `issue/<number>-<short-kebab-description>` from `main`.
+1. Select or create a focused GitHub issue. Search existing issues and PRs first; keep one independently reviewable outcome per issue.
+2. Create `feat/<issue>-<short-kebab-description>`, `fix/<issue>-<short-kebab-description>`, `refactor/<issue>-<short-kebab-description>`, or `chore/<issue>-<short-kebab-description>` from the correct base branch.
 3. Implement the smallest complete change. Use multiple commits when they make the reasoning easier to review.
-4. Run the required checks documented in the README.
-5. Open a pull request using the repository template. Link it with `Closes #<number>` only when the PR fully resolves the issue.
-6. Address review feedback and let a human merge.
+4. Run `cargo xtask ci` and relevant runtime verification.
+5. Open a linked draft pull request using the repository template. Use `Closes #...` only when the PR fully resolves the issue.
+6. Inspect actual CI and review results after each push, repair actionable findings, and let a human merge.
 
-Windshift may be used as the planning board, while GitHub issues, branches, pull requests, checks, and review remain the delivery record. A Windshift item should link its GitHub issue rather than duplicate technical acceptance criteria.
+GitHub Issues and Milestones are the sole planning system. Milestones 0.1.0 through 0.5.0 hold agreed release scope; unscheduled features remain backlog issues without an invented milestone. Agents may create and update issues, labels, milestones, branches, commits, pushes, and draft PRs. A human decides merges, releases, deployments, paid services, and auto-merge.
 
 ## Commit messages
 
-Use a concise imperative subject, for example:
+Use Conventional Commits with the GitHub issue number, for example:
 
 ```text
-Add cached room repository boundary
+feat(matrix): add cached room boundary (#42)
 ```
 
 Keep commits coherent. A commit should build and test whenever practical; temporary broken commits must be fixed before review.
@@ -32,6 +32,7 @@ A reviewer must be able to answer:
 - How was it tested?
 - What is deliberately left for later?
 - Does the change introduce security or privacy risk?
+- Which existing components were reused, why any new abstraction exists, and what obsolete code was removed?
+- Was the complete diff reviewed for duplication, dead code, abandoned scaffolding, stale docs, and unfinished refactoring?
 
-The detailed code and architecture rules are in [AGENTS.md](AGENTS.md).
-
+The detailed rules are in [AGENTS.md](AGENTS.md), [docs/architecture.md](docs/architecture.md), and the focused [.agents/skills](.agents/skills/README.md). A green build is required but does not replace codebase-health review.

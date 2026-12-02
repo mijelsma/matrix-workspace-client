@@ -1,0 +1,78 @@
+---
+name: matrix-issue-to-pr
+description: Claim and implement one Matrix Workspace Client GitHub issue as a focused, verified draft pull request. Use when authorized work has clear acceptance criteria and must proceed from issue through branch, implementation, checks, push, and linked PR.
+---
+
+# Issue to draft pull request
+
+Own one issue and one coherent topic. Stop before merge, release, or deployment.
+
+## 1. Confirm and claim
+
+1. Read `AGENTS.md`, the entire issue and comments, linked dependencies, the
+   matching architecture/verification docs, and open PRs.
+2. Confirm the issue is unblocked and not already owned by an overlapping PR.
+3. Inspect the worktree and preserve unrelated edits, including intentional
+   deletions. Start from the correct base.
+4. Create `feat/<issue>-description`, `fix/<issue>-description`,
+   `refactor/<issue>-description`, or `chore/<issue>-description`.
+5. Apply `status: in progress`. Open a linked draft PR early when practical so
+   ownership is visible; otherwise create it immediately after the first coherent
+   verified commit.
+
+## 2. Run the codebase-health gate before coding
+
+- Search with `rg` for existing behavior, helpers, components, ports, services,
+  tests, and documentation.
+- Identify the correct domain/layer and current owner.
+- Extend or refactor the owner when appropriate. Do not create a slightly
+  different copy to avoid understanding the existing design.
+- Read `$matrix-architecture` before changing boundaries, state, persistence,
+  async ownership, dependencies, or significant public types.
+
+## 3. Implement a coherent outcome
+
+- Keep responsibilities and dependencies explicit. Refactor when the design no
+  longer fits instead of stacking flags, wrappers, forwarding layers, or special
+  cases.
+- Keep genuinely distinct domain rules separate; do not force them into a
+  flag-heavy abstraction.
+- Add deterministic tests for observable behavior. Add comments only for
+  meaningful intent, invariants, coordination, or constraints.
+- Keep scope proportional. Record larger unrelated findings using
+  `$matrix-plan-work`; do not leave a TODO for work required by this issue.
+- Use Conventional Commits such as `chore(workflow): add project checks (#3)`.
+
+## 4. Review the finished design
+
+Inspect the complete diff and affected callers. Search for and remove superseded
+implementations, duplicate helpers, unreachable code, unused functions/types/
+imports/dependencies, abandoned scaffolding, commented-out implementations, and
+stale documentation. Do not add `allow(dead_code)` to preserve unused work.
+
+Update callers, tests, and docs to the final design. Temporary compatibility code
+requires a real compatibility need and a linked removal condition. Run
+`$matrix-architecture` explicitly; a passing build does not prove maintainability.
+
+## 5. Verify and file the draft PR
+
+Use `$matrix-verify` to select risk-appropriate checks. At minimum run:
+
+```sh
+cargo xtask ci
+```
+
+Record exact results and limitations. Push coherent commits and open/update a
+draft PR with:
+
+- `Closes #<issue>` only when the PR fully resolves it; otherwise `Part of #...`;
+- outcome and important design choices;
+- automated and manual verification actually performed;
+- reused components/helpers;
+- every introduced abstraction or dependency and why it exists;
+- obsolete code removed;
+- remaining architectural debt linked to a concrete issue;
+- security/privacy impact and explicit non-goals.
+
+Then invoke `$matrix-follow-pr`. Do not call self-review independent review, and
+never merge, enable auto-merge, publish, release, or deploy.

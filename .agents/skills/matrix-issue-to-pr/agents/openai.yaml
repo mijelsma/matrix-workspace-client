@@ -1,0 +1,4 @@
+interface:
+  display_name: "Take a Matrix issue to draft PR"
+  short_description: "Implement one issue as a focused, verified draft PR"
+  default_prompt: "Use $matrix-issue-to-pr to claim an issue, implement it, verify it, and open a linked draft PR."
