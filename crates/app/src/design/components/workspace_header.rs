@@ -9,22 +9,46 @@ use gpui_kit::{
 
 use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
-pub fn conversation_header(
-    name: String,
-    topic: String,
-    member_count: Option<u32>,
+pub(crate) enum WorkspaceHeading {
+    Workspace {
+        name: String,
+        subtitle: Option<String>,
+    },
+    Channel {
+        name: String,
+        topic: String,
+        member_count: Option<u32>,
+    },
+}
+
+pub(crate) fn workspace_header(
+    heading: WorkspaceHeading,
     narrow: bool,
     navigation_control: Option<AnyElement>,
     appearance_control: Option<AnyElement>,
     palette: Palette,
 ) -> impl IntoElement {
+    let (title, subtitle, member_count, has_channel) = match heading {
+        WorkspaceHeading::Workspace { name, subtitle } => (name, subtitle, None, false),
+        WorkspaceHeading::Channel {
+            name,
+            topic,
+            member_count,
+        } => (
+            format!("# {name}"),
+            (!topic.is_empty()).then_some(topic),
+            member_count,
+            true,
+        ),
+    };
     let member_action = (!narrow)
         .then(|| member_count.map(|count| format!("{count} members")))
         .flatten();
 
     div()
-        .id("conversation-header")
+        .id("workspace-header")
         .h(px(dimension::HEADER))
+        .flex_shrink_0()
         .px(px(if narrow { space::LG } else { space::XXL }))
         .flex()
         .items_center()
@@ -51,15 +75,15 @@ pub fn conversation_header(
                                 .text_size(px(typography::TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
-                                .child(format!("# {name}")),
+                                .child(title),
                         )
-                        .child(
+                        .children(subtitle.map(|subtitle| {
                             div()
                                 .text_size(px(typography::META))
                                 .text_color(rgb(palette.text_muted))
                                 .truncate()
-                                .child(topic),
-                        ),
+                                .child(subtitle)
+                        })),
                 ),
         )
         .child(
@@ -71,7 +95,9 @@ pub fn conversation_header(
                 .children(
                     member_action.map(|label| header_action(IconName::Users, Some(label), palette)),
                 )
-                .child(header_action(IconName::Search, None, palette))
+                .when(has_channel, |header| {
+                    header.child(header_action(IconName::Search, None, palette))
+                })
                 .children(appearance_control),
         )
 }

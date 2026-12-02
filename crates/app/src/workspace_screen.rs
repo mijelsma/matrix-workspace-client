@@ -6,13 +6,14 @@ use gpui_kit::component::{
     input::{InputState, TextareaState},
 };
 use gpui_kit::{
-    ClickEvent, Context, Entity, IntoElement, KeyDownEvent, Render, ScrollHandle, Subscription,
-    Task, TestSupportExt as _, Window, assets::IconName, div, prelude::*, px, rgb, size,
+    ClickEvent, Context, Entity, IntoElement, KeyDownEvent, Pixels, Render, ScrollHandle,
+    Subscription, Task, TestSupportExt as _, Window, assets::IconName, div, prelude::*, px, rgb,
+    size,
 };
 use matrix_workspace_core::{
     AppearancePreferenceStore, ConversationDrafts, HomeserverDiscovery, LocalMatrixData,
     LocalMatrixDataError, LocalMatrixDataStatus, Message, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInRequest, SessionSignOut, WorkspaceSnapshot,
+    PasswordSignInError, PasswordSignInRequest, Room, SessionSignOut, WorkspaceSnapshot,
 };
 
 use crate::{
@@ -23,11 +24,12 @@ use crate::{
     design::{
         components::{
             AccountSessionActions, AccountSessionPanelConfig, LocalDataAction, SelectRoom,
-            SidebarLayout, SubmitPasswordSignIn, SubmitSignOut, account_session_panel, composer,
-            conversation_header, conversation_sidebar, homeserver_connection, message_row,
-            status_banner, workspace_rail,
+            SidebarLayout, SubmitPasswordSignIn, SubmitSignOut, WorkspaceEmptyState,
+            WorkspaceHeading, account_session_panel, composer, conversation_sidebar,
+            homeserver_connection, message_row, status_banner, workspace_empty_state,
+            workspace_header, workspace_rail,
         },
-        tokens::{breakpoint, color, radius, space, typography},
+        tokens::{breakpoint, color},
     },
     homeserver_connection_state::HomeserverConnectionState,
     local_matrix_data_state::LocalMatrixDataState,
@@ -195,6 +197,81 @@ impl WorkspaceScreen {
         if self.narrow_navigation.set_open(open, window, cx) {
             cx.notify();
         }
+    }
+
+    fn render_channel(
+        &self,
+        room: Room,
+        narrow: bool,
+        timeline_width: Pixels,
+        palette: color::Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let timeline = if room.messages.is_empty() {
+            workspace_empty_state(WorkspaceEmptyState::Channel, palette).into_any_element()
+        } else {
+            let messages = Rc::new(room.messages);
+            let message_extras = self.message_extras.clone();
+            let row_sizes = Rc::new(
+                messages
+                    .iter()
+                    .map(|message| {
+                        let has_accessories = message_extras
+                            .get(&message.id)
+                            .is_some_and(MessageExtras::has_accessories);
+                        size(
+                            timeline_width,
+                            px(timeline_row_height(
+                                message,
+                                narrow,
+                                timeline_width,
+                                has_accessories,
+                            )),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            div()
+                .id("timeline")
+                .test_support()
+                .min_h(px(0.))
+                .flex_1()
+                .bg(rgb(palette.surface))
+                .child(
+                    gpui_kit::base::v_virtual_list(
+                        cx.entity(),
+                        "timeline-list",
+                        row_sizes,
+                        move |_, range, _, _| {
+                            range
+                                .map(|index| {
+                                    message_row(
+                                        index,
+                                        messages[index].clone(),
+                                        message_extras
+                                            .get(&messages[index].id)
+                                            .cloned()
+                                            .unwrap_or_default(),
+                                        narrow,
+                                        timeline_width,
+                                        palette,
+                                    )
+                                })
+                                .collect()
+                        },
+                    )
+                    .track_scroll(&self.timeline_scroll),
+                )
+                .into_any_element()
+        };
+
+        div()
+            .min_h(px(0.))
+            .flex_1()
+            .flex()
+            .flex_col()
+            .child(timeline)
+            .child(composer(self.composer.clone(), room.name, narrow, palette))
     }
 
     fn connect_homeserver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -390,7 +467,8 @@ impl Render for WorkspaceScreen {
                 }))
                 .into_any_element()
         });
-        let navigation_control = (is_narrow && !navigation_open).then(|| {
+        let has_channels = !self.workspace.rooms().is_empty();
+        let navigation_control = (is_narrow && !navigation_open && has_channels).then(|| {
             Button::new("open-channel-navigation")
                 .compact()
                 .icon(IconName::Menu)
@@ -413,6 +491,17 @@ impl Render for WorkspaceScreen {
         let selected_room_id = self.workspace.selected_room().map(|room| room.id.clone());
         let selected_room = self.workspace.selected_room().cloned();
         let workspace_name = self.workspace.name.clone();
+        let heading = match selected_room.as_ref() {
+            Some(room) => WorkspaceHeading::Channel {
+                name: room.name.clone(),
+                topic: room.topic.clone(),
+                member_count: self.room_member_counts.get(&room.id).copied(),
+            },
+            None => WorkspaceHeading::Workspace {
+                name: workspace_name.clone(),
+                subtitle: self.workspace_subtitle.clone(),
+            },
+        };
         let rooms = self.workspace.rooms().to_vec();
         let unread_count = self.workspace.total_unread_count();
         let password_sign_in_available = self.password_homeserver().is_some();
@@ -511,123 +600,61 @@ impl Render for WorkspaceScreen {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .children(selected_room.map(|room| {
-                        let room_name = room.name.clone();
-                        let member_count = self.room_member_counts.get(&room.id).copied();
-                        let messages = Rc::new(room.messages);
-                        let message_extras = self.message_extras.clone();
-                        let row_sizes = Rc::new(
-                            messages
-                                .iter()
-                                .map(|message| {
-                                    let has_accessories = message_extras
-                                        .get(&message.id)
-                                        .is_some_and(MessageExtras::has_accessories);
-                                    size(
-                                        timeline_width,
-                                        px(timeline_row_height(
-                                            message,
-                                            is_narrow,
-                                            timeline_width,
-                                            has_accessories,
-                                        )),
-                                    )
-                                })
-                                .collect::<Vec<_>>(),
-                        );
-
-                        div()
-                            .size_full()
-                            .flex()
-                            .flex_col()
-                            .child(conversation_header(
-                                room.name,
-                                room.topic,
-                                member_count,
+                    .child(workspace_header(
+                        heading,
+                        is_narrow,
+                        navigation_control,
+                        Some(self.appearance.clone().into_any_element()),
+                        palette,
+                    ))
+                    .children(self.status.map(|status| status_banner(status, palette)))
+                    .when(
+                        !session_restoring && !session_account_active && !local_data_action_active,
+                        |pane| {
+                            pane.child(homeserver_connection(
+                                self.homeserver_input.clone(),
+                                self.homeserver_state.clone(),
                                 is_narrow,
-                                navigation_control,
-                                Some(self.appearance.clone().into_any_element()),
+                                on_connect,
                                 palette,
                             ))
-                            .children(self.status.map(|status| status_banner(status, palette)))
-                            .when(
-                                !session_restoring
-                                    && !session_account_active
+                        },
+                    )
+                    .children(show_account_session.then(|| {
+                        account_session_panel(
+                            self.username_input.clone(),
+                            self.password_input.clone(),
+                            AccountSessionPanelConfig {
+                                state: self.account_session_state.clone(),
+                                local_data_state: self.local_matrix_data_state,
+                                password_sign_in_available: password_sign_in_available
                                     && !local_data_action_active,
-                                |pane| {
-                                    pane.child(homeserver_connection(
-                                        self.homeserver_input.clone(),
-                                        self.homeserver_state.clone(),
-                                        is_narrow,
-                                        on_connect,
-                                        palette,
-                                    ))
-                                },
-                            )
-                            .children(show_account_session.then(|| {
-                                account_session_panel(
-                                    self.username_input.clone(),
-                                    self.password_input.clone(),
-                                    AccountSessionPanelConfig {
-                                        state: self.account_session_state.clone(),
-                                        local_data_state: self.local_matrix_data_state,
-                                        password_sign_in_available: password_sign_in_available
-                                            && !local_data_action_active,
-                                        narrow: is_narrow,
-                                        palette,
-                                    },
-                                    AccountSessionActions {
-                                        submit_password: on_password_sign_in,
-                                        sign_out: on_sign_out,
-                                        request_local_data_removal: on_request_local_data_removal,
-                                        cancel_local_data_removal: on_cancel_local_data_removal,
-                                        confirm_local_data_removal: on_confirm_local_data_removal,
-                                    },
-                                )
-                            }))
-                            .child(if messages.is_empty() {
-                                empty_conversation(room_name.clone(), palette).into_any_element()
-                            } else {
-                                div()
-                                    .id("timeline")
-                                    .test_support()
-                                    .min_h(px(0.))
-                                    .flex_1()
-                                    .bg(rgb(palette.surface))
-                                    .child(
-                                        gpui_kit::base::v_virtual_list(
-                                            cx.entity(),
-                                            "timeline-list",
-                                            row_sizes,
-                                            move |_, range, _, _| {
-                                                range
-                                                    .map(|index| {
-                                                        message_row(
-                                                            index,
-                                                            messages[index].clone(),
-                                                            message_extras
-                                                                .get(&messages[index].id)
-                                                                .cloned()
-                                                                .unwrap_or_default(),
-                                                            is_narrow,
-                                                            timeline_width,
-                                                            palette,
-                                                        )
-                                                    })
-                                                    .collect()
-                                            },
-                                        )
-                                        .track_scroll(&self.timeline_scroll),
-                                    )
-                                    .into_any_element()
-                            })
-                            .child(composer(
-                                self.composer.clone(),
-                                room_name,
-                                is_narrow,
+                                narrow: is_narrow,
                                 palette,
-                            ))
+                            },
+                            AccountSessionActions {
+                                submit_password: on_password_sign_in,
+                                sign_out: on_sign_out,
+                                request_local_data_removal: on_request_local_data_removal,
+                                cancel_local_data_removal: on_cancel_local_data_removal,
+                                confirm_local_data_removal: on_confirm_local_data_removal,
+                            },
+                        )
                     }))
+                    .child(match selected_room {
+                        Some(room) => self
+                            .render_channel(room, is_narrow, timeline_width, palette, cx)
+                            .into_any_element(),
+                        None => workspace_empty_state(
+                            if has_channels {
+                                WorkspaceEmptyState::Unselected
+                            } else {
+                                WorkspaceEmptyState::Workspace
+                            },
+                            palette,
+                        )
+                        .into_any_element(),
+                    })
             }))
     }
 }
@@ -660,48 +687,6 @@ fn timeline_row_height(
         .max(1);
     let decoration = if has_accessories { 30. } else { 0. };
     (70. + (lines.saturating_sub(1) as f32 * 21.) + decoration).clamp(82., 166.)
-}
-
-fn empty_conversation(room_name: String, palette: color::Palette) -> impl IntoElement {
-    div()
-        .id("empty-conversation")
-        .min_h(px(0.))
-        .flex_1()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(rgb(palette.surface_subtle))
-        .child(
-            div()
-                .max_w(px(380.))
-                .p(px(space::XXL))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(space::SM))
-                .rounded(px(radius::LG))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.surface))
-                .text_align(gpui_kit::TextAlign::Center)
-                .child(
-                    div()
-                        .text_size(px(28.))
-                        .text_color(rgb(palette.accent))
-                        .child("#"),
-                )
-                .child(
-                    div()
-                        .text_size(px(typography::TITLE))
-                        .child(format!("Start #{room_name}")),
-                )
-                .child(
-                    div()
-                        .text_size(px(typography::BODY))
-                        .text_color(rgb(palette.text_muted))
-                        .child("This channel is ready for its first message."),
-                ),
-        )
 }
 
 #[cfg(test)]

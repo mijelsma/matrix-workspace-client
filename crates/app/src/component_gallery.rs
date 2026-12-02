@@ -17,8 +17,9 @@ use crate::{
     design::{
         components::{
             AccountSessionActions, AccountSessionPanelConfig, SelectRoom, SidebarLayout,
-            account_session_panel, composer, conversation_header, conversation_sidebar,
-            message_row, status_banner,
+            WorkspaceEmptyState, WorkspaceHeading, account_session_panel, composer,
+            conversation_sidebar, message_row, status_banner, workspace_empty_state,
+            workspace_header,
         },
         follow_system_theme,
         tokens::{breakpoint, color, radius, space, typography},
@@ -115,6 +116,32 @@ impl Render for ComponentGallery {
                     .child(swatch("Danger", palette.danger, palette)),
             ))
             .child(section(
+                "Empty states",
+                div()
+                    .flex()
+                    .when(is_narrow, |preview| preview.flex_col())
+                    .gap(px(space::SM))
+                    .children(
+                        [
+                            WorkspaceEmptyState::Workspace,
+                            WorkspaceEmptyState::Unselected,
+                            WorkspaceEmptyState::Channel,
+                        ]
+                        .into_iter()
+                        .map(|state| {
+                            div()
+                                .min_h(px(156.))
+                                .flex_1()
+                                .flex()
+                                .overflow_hidden()
+                                .rounded(px(radius::MD))
+                                .border_1()
+                                .border_color(rgb(palette.border))
+                                .child(workspace_empty_state(state, palette))
+                        }),
+                    ),
+            ))
+            .child(section(
                 "Authentication and local data",
                 div()
                     .overflow_hidden()
@@ -204,10 +231,12 @@ impl Render for ComponentGallery {
                     .border_1()
                     .border_color(rgb(palette.border))
                     .bg(rgb(palette.surface))
-                    .child(conversation_header(
-                        selected_room.name.clone(),
-                        selected_room.topic.clone(),
-                        presentation.room_member_count(&selected_room.id),
+                    .child(workspace_header(
+                        WorkspaceHeading::Channel {
+                            name: selected_room.name.clone(),
+                            topic: selected_room.topic.clone(),
+                            member_count: presentation.room_member_count(&selected_room.id),
+                        },
                         is_narrow,
                         None,
                         None,

@@ -154,9 +154,101 @@ fn switches_channels_with_tab_enter_and_space(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn connects_and_signs_in_with_no_channels(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for width in [1180., 620.] {
+        let presentation = WorkspacePresentation::new(
+            WorkspaceSnapshot::new("Empty workspace", vec![], None).unwrap(),
+        );
+        let window = open_test_workspace(
+            cx,
+            width,
+            presentation,
+            Rc::new(TestAppearanceStore::default()),
+        );
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find_all_by_label("No channels to show").len(), 1);
+            assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
+            assert!(window.find_all("message-composer").is_empty());
+            assert!(window.find_all("open-channel-navigation").is_empty());
+            window.click("homeserver-input", cx);
+            window.input("matrix.example.org", cx);
+            window.click("homeserver-check", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("matrix-username", cx);
+            window.input("test-user", cx);
+            window.click("matrix-password", cx);
+            window.input("synthetic-test-password", cx);
+            window.click("matrix-password-sign-in", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find("account-session-status")
+                    .label()
+                    .unwrap()
+                    .starts_with("Signed in as")
+            );
+            assert_eq!(window.find_all_by_label("No channels to show").len(), 1);
+            assert!(window.find_all("message-composer").is_empty());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn distinguishes_no_selected_channel_from_an_empty_channel(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for width in [1180., 620.] {
+        let presentation = WorkspacePresentation::new(
+            WorkspaceSnapshot::new(
+                "Example workspace",
+                vec![Room::new("empty", "empty", "", 0, vec![])],
+                None,
+            )
+            .unwrap(),
+        );
+        let window = open_test_workspace(
+            cx,
+            width,
+            presentation,
+            Rc::new(TestAppearanceStore::default()),
+        );
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find_all_by_label("No channel selected").len(), 1);
+            assert!(window.find_all("message-composer").is_empty());
+            if width == 620. {
+                window.click("open-channel-navigation", cx);
+            }
+            window.click(("room", 0usize), cx);
+            assert_eq!(window.find_all_by_label("No messages yet").len(), 1);
+            assert_eq!(window.find_all_by_label("Message #empty").len(), 1);
+            assert!(window.find_all("timeline").is_empty());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn narrow_channel_list_returns_focus_and_keeps_each_draft(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let window = open_preview_workspace(cx, 620., Rc::new(TestAppearanceStore::default()));
+    let window = open_test_workspace(
+        cx,
+        620.,
+        demo_presentation(),
+        Rc::new(TestAppearanceStore::default()),
+    );
 
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -220,7 +312,12 @@ fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_kit::init);
-    let window = open_preview_workspace(cx, 620., Rc::new(TestAppearanceStore::default()));
+    let window = open_test_workspace(
+        cx,
+        620.,
+        demo_presentation(),
+        Rc::new(TestAppearanceStore::default()),
+    );
     cx.simulate_window_resize(window, size(px(620.), px(270.)));
     cx.update_window(window, |_, window, _| window.activate_window())
         .unwrap();
@@ -347,7 +444,12 @@ fn keeps_composer_state_when_the_shared_theme_changes(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn isolates_multiline_drafts_and_undo_across_channels(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let window = open_preview_workspace(cx, 1180., Rc::new(TestAppearanceStore::default()));
+    let window = open_test_workspace(
+        cx,
+        1180.,
+        demo_presentation(),
+        Rc::new(TestAppearanceStore::default()),
+    );
     let general_draft = " café 📝\n第二行 ";
     let product_draft = "Product draft\nnext line";
 
@@ -400,7 +502,7 @@ fn isolates_multiline_drafts_and_undo_across_channels(cx: &mut TestAppContext) {
 fn keyboard_appearance_choice_is_restored_in_a_new_window(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Rc::new(TestAppearanceStore::default());
-    let window = open_preview_workspace(cx, 620., store.clone());
+    let window = open_test_workspace(cx, 620., demo_presentation(), store.clone());
 
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -424,7 +526,7 @@ fn keyboard_appearance_choice_is_restored_in_a_new_window(cx: &mut TestAppContex
     assert_eq!(store.preference.get(), AppearancePreference::Dark);
     cx.update_window(window, |_, window, _| window.remove_window())
         .expect("close the first workspace before testing restart");
-    let reopened = open_preview_workspace(cx, 1180., store);
+    let reopened = open_test_workspace(cx, 1180., demo_presentation(), store);
     cx.update_window(reopened, |_, window, cx| {
         window.render_frame(cx);
         assert!(cx.theme().is_dark());
@@ -441,7 +543,7 @@ fn keeps_the_selected_mode_when_saving_fails_and_allows_retry(cx: &mut TestAppCo
         fail_next_save: Cell::new(true),
         ..Default::default()
     });
-    let window = open_preview_workspace(cx, 620., store.clone());
+    let window = open_test_workspace(cx, 620., demo_presentation(), store.clone());
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
@@ -480,16 +582,17 @@ fn keeps_the_selected_mode_when_saving_fails_and_allows_retry(cx: &mut TestAppCo
     .unwrap();
 }
 
-fn open_preview_workspace(
+fn open_test_workspace(
     cx: &mut TestAppContext,
     width: f32,
+    presentation: WorkspacePresentation,
     store: Rc<TestAppearanceStore>,
 ) -> AnyWindowHandle {
     let (window, _) = cx.update(|cx| {
         gpui_kit::open_window(window_options(width, 780.), cx, |window, cx| {
             cx.new(|cx| {
                 WorkspaceScreen::new(
-                    demo_presentation(),
+                    presentation,
                     fixed_discovery(Ok(discovery_result())),
                     account_session_services(
                         fixed_authenticator(Ok(authenticated_account())),
@@ -503,7 +606,7 @@ fn open_preview_workspace(
                 )
             })
         })
-        .expect("preview workspace window should open")
+        .expect("test workspace window should open")
     });
     cx.run_until_parked();
     window
@@ -1412,6 +1515,9 @@ fn renders_the_component_gallery(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all("component-gallery").len(), 1);
+        assert_eq!(window.find_all_by_label("No channels to show").len(), 1);
+        assert_eq!(window.find_all_by_label("No channel selected").len(), 1);
+        assert_eq!(window.find_all_by_label("No messages yet").len(), 1);
         assert_eq!(window.find_all(("status-banner", 0usize)).len(), 1);
         assert_eq!(window.find_all(("status-banner", 1usize)).len(), 1);
         assert_eq!(window.find_all(("status-banner", 2usize)).len(), 1);
