@@ -1,90 +1,48 @@
 # Current handoff
 
-## Last reported execution
+## Active workflow change
 
-This records the previous agent's handoff. This documentation revision does not
-independently verify repository/remote state, checks, or runtime. Confirm the
-current branch, commit, PR state, and CI before resuming.
+- Issue: [#39 Run full CI when a pull request is ready for review](https://github.com/mijelsma/matrix-workspace-client/issues/39)
+- Branch: `chore/39-tiered-ci`
+- Pull request: [#40](https://github.com/mijelsma/matrix-workspace-client/pull/40), marked ready for review by the implementing agent.
+- Implementation commit: `a837d97`; later commits only reconcile this handoff.
 
-- Active issue: [#3 Establish the GitHub-native agent workflow](https://github.com/mijelsma/matrix-workspace-client/issues/3)
-- Branch: `chore/3-agent-workflow`
-- Pull request: [draft #35](https://github.com/mijelsma/matrix-workspace-client/pull/35)
-- Reported completed: concise `AGENTS.md` router; six project skills validated
-  during the workflow implementation; mandatory
-  codebase-health gate; `cargo xtask ci`; CI integration; GitHub-only templates,
-  contribution docs, milestones, labels, release epics, and unscheduled backlog.
-- Local verification: `cargo xtask ci` passed formatting, Clippy with warnings
-  denied, 10 tests, dependency-boundary rules, and stable WASM library compilation.
-- CI verification: [run 46898488639](https://github.com/mijelsma/matrix-workspace-client/actions/runs/46898488639)
-  passed the repository gate on macOS and workspace compilation on Windows and
-  Linux for commit `d0bf44e`.
-- Runtime limitations: no browser, Windows, or Linux runtime was exercised; no
-  Matrix homeserver behavior was changed or tested by this workflow-only issue.
-- Remote records: historical Windshift records and credentials were not changed
-  or deleted. Active repository instructions contain no Windshift dependency.
-- Review findings: none submitted as of the previous handoff. This does not
-  establish that independent review occurred.
-- Reported workflow blockers: none known at that time. Product/runtime gaps
-  remain explicit in `docs/architecture.md` and the foundation issues.
+The change adds `cargo xtask fast` for draft feedback, keeps `cargo xtask ci` as
+the required local pre-review gate, and runs the existing full macOS/Linux/Windows
+jobs only after a pull request is ready. Agent instructions now require the agent
+to move a locally verified draft to ready-for-review and follow full CI while
+leaving merge and auto-merge to a human.
 
-## Active stacked UI implementation
+## Verification
 
-- Active issue: [#36 Establish the workspace UI design foundation](https://github.com/mijelsma/matrix-workspace-client/issues/36), a focused child slice of #4.
-- Branch and implementation commit: `feat/36-workspace-design-foundation` at
-  `107aa49`, stacked on `chore/3-agent-workflow` without changing draft #35.
-- Pull request: [draft #37](https://github.com/mijelsma/matrix-workspace-client/pull/37),
-  base `chore/3-agent-workflow`. It remains open and unmerged.
-- Implemented: concrete UI direction and feedback questions; shared tokens and
-  GPUI components; explicit presentation/demo boundary; responsive desktop/narrow
-  workspace; real multiline composer; selectable message text; bounded estimated
-  variable-height rows; component gallery; synthetic screenshots; and the seventh
-  routed project skill, `matrix-ui`.
-- Local verification: `cargo xtask ci` passed formatting, Clippy with warnings
-  denied, 13 tests, project skill/router validation, dependency-boundary checks,
-  and stable WASM library compilation.
-- Runtime evidence: the actual macOS app was visually inspected in desktop
-  (1180 x 832), narrow (620 x 812), and gallery (1040 x 852) modes. Headless GPUI
-  tests exercised rendering, composer focus and Unicode input, room selection,
-  accessible labels, and gallery states.
-- CI verification: [run 46909289534](https://github.com/mijelsma/matrix-workspace-client/actions/runs/46909289534)
-  passed the macOS repository gate in 4m54s, Ubuntu compilation in 2m06s, and
-  Windows compilation in 2m46s for commit `107aa49`.
-- Remaining limitations: no browser startup, Windows/Linux runtime, manual IME,
-  complete keyboard traversal, copy/selection, hover behavior, or large-history
-  scroll restoration was exercised. Sending, Matrix integration, production
-  threads, and customization remain owned by #2/#7/#11/#23.
-- Review: the implementing context completed the mandatory self-review; no
-  independent human review or submitted finding exists yet.
+- `cargo xtask fast` passed formatting, native workspace compilation,
+  dependency-boundary checks, and project skill/router validation.
+- `cargo xtask ci` passed formatting, Clippy with warnings denied, 13 tests,
+  dependency-boundary and skill/router checks, and stable WASM library
+  compilation.
+- The workflow YAML parsed successfully with Ruby Psych.
+- Draft CI [run 46916068261](https://github.com/mijelsma/matrix-workspace-client/actions/runs/46916068261)
+  passed `Fast gate` in 46 seconds and skipped the full repository and platform
+  jobs as intended.
+- `Fast gate` is now a required `main` status check alongside `Repository gate`,
+  `Check ubuntu-latest`, and `Check windows-latest`.
+- The ready transition started full CI
+  [run 46916340990](https://github.com/mijelsma/matrix-workspace-client/actions/runs/46916340990)
+  on `a837d97`. Linux and Windows passed before the subsequent handoff push
+  cancelled the remaining jobs through the workflow concurrency rule, proving the
+  ready event activates the full platform matrix. Pushing this corrected handoff
+  on the already-ready PR must run all four named checks on the final head.
 
-## Instruction reconciliation
+No product, UI, Matrix, persistence, security, or runtime behavior changed. The
+implementation context completed self-review; no independent review has been
+claimed.
 
-- The updated `AGENTS.md`, architecture, roadmap, and previous handoff content
-  were reloaded before the final ownership cleanup and preserved in the branch.
-- The current router and `xtask` validate all seven skills. Implementation and PR
-  follow-through procedures explicitly compose architecture, verification, and
-  applicable UI review gates.
-- `docs/architecture.md` now records the implemented presentation evidence without
-  weakening the separate browser, platform, Matrix, or update acceptance rules.
-- The remote criteria for #2, #4, #10, and #36 were inspected. #36 contains the
-  completed slice evidence, and #4 links it once; #2 and #10 were not reduced or
-  marked complete.
+## Baseline and next action
 
-## Exact next action
+Earlier workflow PR #35 and UI foundation PR #37 are merged into `main`; the old
+handoff that described them as open drafts was removed as stale.
 
-1. The product owner reviews and decides whether to merge workflow draft #35.
-2. Review the rendered direction and six explicit product questions in
-   `docs/design/ui-direction.md`, then review stacked draft #37. Record feedback in
-   the direction and shared owners rather than patching one screen.
-3. Keep #37 stacked until its base is accepted, then rebase or retarget it as
-   needed and repeat affected CI/review gates. The product owner alone decides
-   merge; do not enable auto-merge.
-4. After the required workflow base is merged, select the next focused, unblocked
-   foundation slice under #2/#4 using `$matrix-plan-work` and `$matrix-full-stop`.
-   Preserve the runtime, Matrix, updater, and platform acceptance still pending.
-
-## Validation of this handoff
-
-Repository state, issues #2/#4/#10/#36, drafts #35/#37, local checks, application
-windows, screenshots, and CI run 46909289534 were inspected directly. Compilation
-and screenshots are not represented as browser, cross-platform, accessibility,
-Matrix, or full interaction verification.
+After this handoff commit is pushed, inspect all four checks and review comments
+on PR #40. Repair actionable failures within the PR and return it to ready state.
+When the current head is green and has no unresolved findings, stop for the human
+merge decision. Do not enable auto-merge or merge the PR.
