@@ -206,10 +206,62 @@ fn keeps_composer_state_when_the_shared_theme_changes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn isolates_multiline_drafts_and_undo_across_channels(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let window = open_preview_workspace(cx, 1180., Rc::new(TestAppearanceStore::default()));
+    let general_draft = " café 📝\n第二行 ";
+    let product_draft = "Product draft\nnext line";
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let focus_composer =
+            |label: &str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                let id = window.find_by_label(label).path().last().unwrap().clone();
+                window.within("message-composer").click(id, cx);
+                assert_eq!(window.find_by_label(label).focused(), Some(true));
+            };
+        focus_composer("Message #general", window, cx);
+        window.input(general_draft, cx);
+
+        window.click(("room", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #general").value(),
+            Some(general_draft)
+        );
+
+        window.click(("room", 1usize), cx);
+        window.render_frame(cx);
+        focus_composer("Message #product", window, cx);
+        assert_eq!(window.find_by_label("Message #product").value(), Some(""));
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+            cx,
+        );
+        assert_eq!(window.find_by_label("Message #product").value(), Some(""));
+        window.input(product_draft, cx);
+
+        for (index, label, expected) in [
+            (0usize, "Message #general", general_draft),
+            (1usize, "Message #product", product_draft),
+        ] {
+            window.click(("room", index), cx);
+            window.render_frame(cx);
+            assert_eq!(window.find_by_label(label).value(), Some(expected));
+        }
+    })
+    .expect("each channel should retain only its own draft");
+}
+
+#[gpui_kit::test]
 fn keyboard_appearance_choice_is_restored_in_a_new_window(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Rc::new(TestAppearanceStore::default());
-    let window = open_appearance_workspace(cx, 620., store.clone());
+    let window = open_preview_workspace(cx, 620., store.clone());
 
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -232,7 +284,7 @@ fn keyboard_appearance_choice_is_restored_in_a_new_window(cx: &mut TestAppContex
     assert_eq!(store.preference.get(), AppearancePreference::Dark);
     cx.update_window(window, |_, window, _| window.remove_window())
         .expect("close the first workspace before testing restart");
-    let reopened = open_appearance_workspace(cx, 1180., store);
+    let reopened = open_preview_workspace(cx, 1180., store);
     cx.update_window(reopened, |_, window, cx| {
         window.render_frame(cx);
         assert!(cx.theme().is_dark());
@@ -249,7 +301,7 @@ fn keeps_the_selected_mode_when_saving_fails_and_allows_retry(cx: &mut TestAppCo
         fail_next_save: Cell::new(true),
         ..Default::default()
     });
-    let window = open_appearance_workspace(cx, 620., store.clone());
+    let window = open_preview_workspace(cx, 620., store.clone());
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
@@ -287,7 +339,7 @@ fn keeps_the_selected_mode_when_saving_fails_and_allows_retry(cx: &mut TestAppCo
     .unwrap();
 }
 
-fn open_appearance_workspace(
+fn open_preview_workspace(
     cx: &mut TestAppContext,
     width: f32,
     store: Rc<TestAppearanceStore>,
@@ -310,7 +362,7 @@ fn open_appearance_workspace(
                 )
             })
         })
-        .expect("appearance test window should open")
+        .expect("preview workspace window should open")
     });
     cx.run_until_parked();
     window

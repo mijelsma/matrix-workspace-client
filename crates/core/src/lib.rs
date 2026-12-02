@@ -1,6 +1,7 @@
 mod appearance_preference;
 mod appearance_preference_store;
 mod authenticated_account;
+mod conversation_drafts;
 mod homeserver_discovery;
 mod homeserver_discovery_error;
 mod homeserver_discovery_result;
@@ -24,6 +25,7 @@ pub use appearance_preference_store::{
     AppearancePreferenceStore, AppearanceStorageFuture, AppearanceStorageUnavailable,
 };
 pub use authenticated_account::AuthenticatedAccount;
+pub use conversation_drafts::ConversationDrafts;
 pub use homeserver_discovery::{HomeserverDiscovery, HomeserverDiscoveryFuture};
 pub use homeserver_discovery_error::HomeserverDiscoveryError;
 pub use homeserver_discovery_result::HomeserverDiscoveryResult;

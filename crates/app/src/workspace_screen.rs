@@ -9,9 +9,9 @@ use gpui_kit::{
     rgb, size,
 };
 use matrix_workspace_core::{
-    AppearancePreferenceStore, HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, Message, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInRequest, SessionSignOut, WorkspaceSnapshot,
+    AppearancePreferenceStore, ConversationDrafts, HomeserverDiscovery, LocalMatrixData,
+    LocalMatrixDataError, LocalMatrixDataStatus, Message, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInRequest, SessionSignOut, WorkspaceSnapshot,
 };
 
 use crate::{
@@ -42,6 +42,7 @@ pub struct WorkspaceScreen {
     status: Option<WorkspaceStatus>,
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
     composer: Entity<TextareaState>,
+    drafts: ConversationDrafts,
     homeserver_discovery: Rc<dyn HomeserverDiscovery>,
     homeserver_input: Entity<InputState>,
     homeserver_state: HomeserverConnectionState,
@@ -131,6 +132,7 @@ impl WorkspaceScreen {
             status,
             timeline_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
             composer,
+            drafts: ConversationDrafts::default(),
             homeserver_discovery,
             homeserver_input,
             homeserver_state: HomeserverConnectionState::Idle,
@@ -152,13 +154,23 @@ impl WorkspaceScreen {
     }
 
     fn select_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.select_room(&room_id).is_err() {
+        let previous_room = self.workspace.selected_room().map(|room| room.id.clone());
+        if previous_room.as_deref() == Some(room_id.as_str())
+            || self.workspace.select_room(&room_id).is_err()
+        {
             return;
         }
 
+        let draft = self.drafts.switch(
+            previous_room,
+            self.composer.read(cx).value().to_string(),
+            &room_id,
+        );
         let placeholder = selected_room_placeholder(&self.workspace);
         self.composer.update(cx, |state, cx| {
-            state.set_placeholder(placeholder, window, cx)
+            // Loading a draft clears the previous conversation's undo and IME state.
+            state.set_value(draft, window, cx);
+            state.set_placeholder(placeholder, window, cx);
         });
         cx.notify();
     }
