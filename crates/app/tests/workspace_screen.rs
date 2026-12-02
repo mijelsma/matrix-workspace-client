@@ -2,8 +2,8 @@ use std::{cell::Cell, future::pending, rc::Rc};
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _};
 use gpui_kit::{
-    AppContext as _, Bounds, ClipboardItem, ElementInputHandler, Point, ScrollDelta,
-    TestAppContext, WindowBounds, WindowOptions,
+    AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, ElementInputHandler, Point,
+    ScrollDelta, TestAppContext, WindowBounds, WindowOptions,
     base::TextSelection,
     component::input::Copy,
     point, px, size,
@@ -14,12 +14,14 @@ use matrix_workspace_client::{
     demo_presentation,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
-    HomeserverDiscoveryResult, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, Message, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
-    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, WorkspaceSnapshot,
+    AppearancePreference, AppearancePreferenceStore, AppearanceStorageFuture,
+    AppearanceStorageUnavailable, AuthenticatedAccount, HomeserverDiscovery,
+    HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult,
+    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
+    Message, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, Room, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignInCapabilities, SignInProvider, SignOutError, SignOutFuture,
+    SignOutOutcome, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -38,6 +40,7 @@ fn renders_desktop_and_narrow_workspace_layouts(cx: &mut TestAppContext) {
                             no_session_sign_out(),
                             no_local_matrix_data(),
                         ),
+                        Rc::new(TestAppearanceStore::default()),
                         window,
                         cx,
                     )
@@ -114,6 +117,7 @@ fn switches_channels_with_tab_enter_and_space(cx: &mut TestAppContext) {
                         no_session_sign_out(),
                         no_local_matrix_data(),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -165,6 +169,7 @@ fn keeps_composer_state_when_the_shared_theme_changes(cx: &mut TestAppContext) {
                         no_session_sign_out(),
                         no_local_matrix_data(),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -201,6 +206,145 @@ fn keeps_composer_state_when_the_shared_theme_changes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn keyboard_appearance_choice_is_restored_in_a_new_window(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(TestAppearanceStore::default());
+    let window = open_appearance_workspace(cx, 620., store.clone());
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+        assert_eq!(
+            window.find_by_label("Appearance: System").focused(),
+            Some(true)
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Dark").len(), 1);
+        for _ in AppearancePreference::OPTIONS {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .expect("the appearance menu should be operable by keyboard");
+    cx.run_until_parked();
+
+    assert_eq!(store.preference.get(), AppearancePreference::Dark);
+    cx.update_window(window, |_, window, _| window.remove_window())
+        .expect("close the first workspace before testing restart");
+    let reopened = open_appearance_workspace(cx, 1180., store);
+    cx.update_window(reopened, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(cx.theme().is_dark());
+        assert_eq!(window.find_all_by_label("Appearance: Dark").len(), 1);
+    })
+    .expect("a new workspace should restore the saved mode");
+}
+
+#[gpui_kit::test]
+fn keeps_the_selected_mode_when_saving_fails_and_allows_retry(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(TestAppearanceStore {
+        fail_load: true,
+        fail_next_save: Cell::new(true),
+        ..Default::default()
+    });
+    let window = open_appearance_workspace(cx, 620., store.clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
+        window.press("tab", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        for _ in AppearancePreference::OPTIONS {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(store.preference.get(), AppearancePreference::System);
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(cx.theme().is_dark());
+        let trigger = "Appearance: Dark. Could not save preference";
+        assert_eq!(window.find_by_label(trigger).focused(), Some(true));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        for _ in AppearancePreference::OPTIONS {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(store.preference.get(), AppearancePreference::Dark);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Appearance: Dark").len(), 1);
+    })
+    .unwrap();
+}
+
+fn open_appearance_workspace(
+    cx: &mut TestAppContext,
+    width: f32,
+    store: Rc<TestAppearanceStore>,
+) -> AnyWindowHandle {
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(width, 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    fixed_discovery(Ok(discovery_result())),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
+                    store,
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("appearance test window should open")
+    });
+    cx.run_until_parked();
+    window
+}
+
+#[derive(Default)]
+struct TestAppearanceStore {
+    preference: Cell<AppearancePreference>,
+    fail_next_save: Cell<bool>,
+    fail_load: bool,
+}
+
+impl AppearancePreferenceStore for TestAppearanceStore {
+    fn load(&self) -> AppearanceStorageFuture<AppearancePreference> {
+        let result = if self.fail_load {
+            Err(AppearanceStorageUnavailable)
+        } else {
+            Ok(self.preference.get())
+        };
+        Box::pin(std::future::ready(result))
+    }
+
+    fn save(&self, preference: AppearancePreference) -> AppearanceStorageFuture<()> {
+        let result = if self.fail_next_save.replace(false) {
+            Err(AppearanceStorageUnavailable)
+        } else {
+            self.preference.set(preference);
+            Ok(())
+        };
+        Box::pin(std::future::ready(result))
+    }
+}
+
+#[gpui_kit::test]
 fn selects_message_text_and_composes_multiline_unicode(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (window, _) = cx.update(|cx| {
@@ -215,6 +359,7 @@ fn selects_message_text_and_composes_multiline_unicode(cx: &mut TestAppContext) 
                         no_session_sign_out(),
                         no_local_matrix_data(),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -320,6 +465,7 @@ fn keeps_large_variable_height_timelines_bounded_while_scrolling(cx: &mut TestAp
                         no_session_sign_out(),
                         no_local_matrix_data(),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -386,6 +532,7 @@ fn restores_a_saved_account_before_showing_sign_in(cx: &mut TestAppContext) {
                         ))),
                         available_local_matrix_data(Ok(())),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -452,6 +599,7 @@ fn confirms_local_data_removal_before_invoking_the_adapter(cx: &mut TestAppConte
                         no_session_sign_out(),
                         local_data,
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -529,6 +677,7 @@ fn reconfirms_a_failed_local_data_removal_before_retry(cx: &mut TestAppContext) 
                         no_session_sign_out(),
                         local_data,
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -576,6 +725,7 @@ fn preserves_the_sign_in_path_after_a_restore_failure(cx: &mut TestAppContext) {
                         no_session_sign_out(),
                         no_local_matrix_data(),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -614,6 +764,7 @@ fn checks_a_homeserver_without_blocking_the_workspace(cx: &mut TestAppContext) {
                         no_session_sign_out(),
                         no_local_matrix_data(),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -675,6 +826,7 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
                             no_session_sign_out(),
                             no_local_matrix_data(),
                         ),
+                        Rc::new(TestAppearanceStore::default()),
                         window,
                         cx,
                     )
@@ -743,6 +895,7 @@ fn rejects_empty_credentials_without_calling_the_adapter(cx: &mut TestAppContext
                         no_session_sign_out(),
                         no_local_matrix_data(),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -788,6 +941,7 @@ fn checking_another_server_cancels_password_sign_in(cx: &mut TestAppContext) {
                         no_session_sign_out(),
                         no_local_matrix_data(),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -861,6 +1015,7 @@ fn shows_safe_password_sign_in_failures(cx: &mut TestAppContext) {
                             no_session_sign_out(),
                             no_local_matrix_data(),
                         ),
+                        Rc::new(TestAppearanceStore::default()),
                         window,
                         cx,
                     )
@@ -912,6 +1067,7 @@ fn shows_safe_homeserver_errors(cx: &mut TestAppContext) {
                         no_session_sign_out(),
                         no_local_matrix_data(),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -957,6 +1113,7 @@ fn a_new_check_cancels_the_previous_request(cx: &mut TestAppContext) {
                         no_session_sign_out(),
                         no_local_matrix_data(),
                     ),
+                    Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
                 )
@@ -1024,6 +1181,7 @@ fn shows_unavailable_and_unsupported_sign_in_methods(cx: &mut TestAppContext) {
                             no_session_sign_out(),
                             no_local_matrix_data(),
                         ),
+                        Rc::new(TestAppearanceStore::default()),
                         window,
                         cx,
                     )

@@ -1,5 +1,11 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 
+#[cfg_attr(target_family = "wasm", path = "browser_appearance_store.rs")]
+#[cfg_attr(not(target_family = "wasm"), path = "native_appearance_store.rs")]
+mod appearance_store;
+#[cfg(any(test, target_family = "wasm"))]
+mod web_assets;
+
 #[cfg(target_family = "wasm")]
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -11,6 +17,8 @@ use gpui_kit::{Bounds, Point, WindowBounds, px, size};
 use matrix_workspace_client::ComponentGallery;
 use matrix_workspace_client::{AccountSessionServices, WorkspaceScreen, demo_presentation};
 use matrix_workspace_matrix::{MatrixAccountSession, MatrixHomeserverDiscovery};
+
+use crate::appearance_store::AppearanceStore;
 
 #[cfg(target_family = "wasm")]
 const NOTO_SANS_CJK_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansCJK-Regular.ttc");
@@ -57,6 +65,7 @@ fn run(mode: RunMode) {
                 }
                 _ => {
                     let account_session = Rc::new(MatrixAccountSession::default());
+                    let appearance_store = Rc::new(AppearanceStore::new(cx));
                     gpui_kit::open_window(mode.window_options(), cx, |window, cx| {
                         cx.new(|cx| {
                             WorkspaceScreen::new(
@@ -68,6 +77,7 @@ fn run(mode: RunMode) {
                                     account_session.clone(),
                                     account_session,
                                 ),
+                                appearance_store,
                                 window,
                                 cx,
                             )
@@ -102,8 +112,8 @@ fn assets() -> gpui_kit::assets::Assets {
 }
 
 #[cfg(target_family = "wasm")]
-fn assets() -> gpui_kit::assets::Assets {
-    gpui_kit::assets::Assets::default()
+fn assets() -> web_assets::WebAssets {
+    web_assets::WebAssets
 }
 
 #[derive(Clone, Copy)]

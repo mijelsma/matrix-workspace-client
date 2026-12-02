@@ -202,6 +202,7 @@ impl Render for ComponentGallery {
                         selected_room.topic.clone(),
                         presentation.room_member_count(&selected_room.id),
                         is_narrow,
+                        None,
                         palette,
                     ))
                     .child(

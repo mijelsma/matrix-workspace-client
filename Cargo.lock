@@ -5505,11 +5505,15 @@ dependencies = [
 name = "matrix-workspace-shell"
 version = "0.1.0"
 dependencies = [
+ "directories",
  "epaint_default_fonts",
  "gpui-kit",
  "matrix-workspace-client",
+ "matrix-workspace-core",
  "matrix-workspace-matrix",
+ "tempfile",
  "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

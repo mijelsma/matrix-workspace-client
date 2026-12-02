@@ -1,4 +1,4 @@
-use gpui_kit::{FontWeight, IntoElement, div, prelude::*, px, rgb};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, div, prelude::*, px, rgb};
 
 use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
@@ -7,6 +7,7 @@ pub fn conversation_header(
     topic: String,
     member_count: Option<u32>,
     narrow: bool,
+    appearance_control: Option<AnyElement>,
     palette: Palette,
 ) -> impl IntoElement {
     let member_action = (!narrow)
@@ -20,6 +21,7 @@ pub fn conversation_header(
         .flex()
         .items_center()
         .justify_between()
+        .gap(px(space::SM))
         .border_b_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.surface))
@@ -53,12 +55,14 @@ pub fn conversation_header(
                             div()
                                 .text_size(px(typography::TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
                                 .child(format!("# {name}")),
                         )
                         .child(
                             div()
                                 .text_size(px(typography::META))
                                 .text_color(rgb(palette.text_muted))
+                                .truncate()
                                 .child(topic),
                         ),
                 ),
@@ -66,11 +70,12 @@ pub fn conversation_header(
         .child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .gap(px(space::SM))
                 .children(member_action.map(|label| header_action(label, palette)))
                 .child(header_action("⌕".into(), palette))
-                .child(header_action("⋯".into(), palette)),
+                .children(appearance_control),
         )
 }
 

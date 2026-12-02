@@ -5,19 +5,20 @@ use gpui_kit::component::{
     input::{InputState, TextareaState},
 };
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, Subscription, Task, TestSupportExt as _, Window, div,
-    prelude::*, px, rgb, size,
+    Context, Entity, IntoElement, Render, Task, TestSupportExt as _, Window, div, prelude::*, px,
+    rgb, size,
 };
 use matrix_workspace_core::{
-    HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, Message,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInRequest, SessionSignOut,
-    WorkspaceSnapshot,
+    AppearancePreferenceStore, HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError,
+    LocalMatrixDataStatus, Message, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInRequest, SessionSignOut, WorkspaceSnapshot,
 };
 
 use crate::{
     AccountSessionServices, DirectMessageItem, MessageExtras, WorkspacePresentation,
     WorkspaceStatus,
     account_session_state::AccountSessionState,
+    appearance_settings::AppearanceSettings,
     design::{
         components::{
             AccountSessionActions, AccountSessionPanelConfig, LocalDataAction, SelectRoom,
@@ -25,7 +26,6 @@ use crate::{
             conversation_header, conversation_sidebar, homeserver_connection, message_row,
             status_banner, workspace_rail,
         },
-        follow_system_theme,
         tokens::{breakpoint, color, radius, space, typography},
     },
     homeserver_connection_state::HomeserverConnectionState,
@@ -33,7 +33,7 @@ use crate::{
 };
 
 pub struct WorkspaceScreen {
-    _system_theme: Subscription,
+    appearance: Entity<AppearanceSettings>,
     workspace: WorkspaceSnapshot,
     workspace_subtitle: Option<String>,
     direct_messages: Vec<DirectMessageItem>,
@@ -67,10 +67,11 @@ impl WorkspaceScreen {
         presentation: WorkspacePresentation,
         homeserver_discovery: Rc<dyn HomeserverDiscovery>,
         account_session_services: AccountSessionServices,
+        appearance_store: Rc<dyn AppearancePreferenceStore>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let system_theme = follow_system_theme(window, cx);
+        let appearance = cx.new(|cx| AppearanceSettings::new(appearance_store, window, cx));
         let AccountSessionServices {
             password_authenticator,
             session_restorer,
@@ -121,7 +122,7 @@ impl WorkspaceScreen {
         }));
 
         Self {
-            _system_theme: system_theme,
+            appearance,
             workspace,
             workspace_subtitle,
             direct_messages,
@@ -475,6 +476,7 @@ impl Render for WorkspaceScreen {
                                 room.topic,
                                 member_count,
                                 is_narrow,
+                                Some(self.appearance.clone().into_any_element()),
                                 palette,
                             ))
                             .children(self.status.map(|status| status_banner(status, palette)))

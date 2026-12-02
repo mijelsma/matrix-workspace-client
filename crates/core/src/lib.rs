@@ -1,3 +1,5 @@
+mod appearance_preference;
+mod appearance_preference_store;
 mod authenticated_account;
 mod homeserver_discovery;
 mod homeserver_discovery_error;
@@ -17,6 +19,10 @@ mod sign_in_capabilities;
 mod sign_in_provider;
 mod workspace;
 
+pub use appearance_preference::AppearancePreference;
+pub use appearance_preference_store::{
+    AppearancePreferenceStore, AppearanceStorageFuture, AppearanceStorageUnavailable,
+};
 pub use authenticated_account::AuthenticatedAccount;
 pub use homeserver_discovery::{HomeserverDiscovery, HomeserverDiscoveryFuture};
 pub use homeserver_discovery_error::HomeserverDiscoveryError;

@@ -1,5 +1,6 @@
 mod account_session_services;
 mod account_session_state;
+mod appearance_settings;
 mod component_gallery;
 mod demo;
 mod design;
