@@ -1,5 +1,5 @@
-name: Feature
-description: Propose one reviewable product or engineering outcome
+name: Feature or engineering outcome
+description: Propose one focused, reviewable product or engineering outcome
 title: ""
 labels: ["type: feature"]
 body:
@@ -7,7 +7,7 @@ body:
     id: context
     attributes:
       label: Context
-      description: What problem are we solving and for whom?
+      description: What problem are we solving, for whom, and what evidence supports it?
     validations:
       required: true
   - type: textarea
@@ -33,10 +33,16 @@ body:
     validations:
       required: true
   - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: Link prerequisites or blockers with issue numbers, or write None.
+    validations:
+      required: true
+  - type: textarea
     id: verification
     attributes:
       label: Verification
       description: Which automated and manual checks will prove the outcome?
     validations:
       required: true
-

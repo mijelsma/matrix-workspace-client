@@ -1,0 +1,4 @@
+interface:
+  display_name: "Execute a Matrix issue end to end"
+  short_description: "Own an issue through a review-ready draft PR"
+  default_prompt: "Use $matrix-full-stop to execute a GitHub issue end to end and stop before merge."

@@ -1,39 +1,87 @@
-# Engineering rules
+# Matrix Workspace Client: agent instructions
 
-These rules apply to humans and coding agents. Treat them as review requirements, not suggestions.
+Build the existing Slack/Mattermost-inspired Matrix client. Work autonomously
+inside approved scope, preserve unrelated local changes, and never weaken a
+requirement or claim verification that did not happen.
 
-## Work from a ticket
+## Hard rules
 
-- Every non-trivial change starts with a focused issue containing context, scope, acceptance criteria, and explicit non-goals.
-- Use a branch named `issue/<number>-<short-kebab-description>`.
-- Keep pull requests small enough to review. An issue may contain multiple coherent commits; it does not need to be forced into one commit.
-- Pull requests must link the issue, explain the design, list verification performed, and identify deferred work.
-- Do not auto-merge. A human chooses when design and product decisions are accepted.
+- Application logic and UI are Rust. Rendering is GPUI; Matrix integration is
+  `matrix-rust-sdk`. Desktop and web remain required. Do not substitute the
+  stack, add a JavaScript frontend, or introduce paid agent/model services
+  without product approval.
+- Keep domain and application code independent of GPUI and concrete
+  infrastructure. UI code must not call Matrix SDK or ORM APIs directly.
+- Search before adding code. Give behavior one clear owner; refactor an existing
+  implementation when it fits. Do not add near-copies, workaround flags,
+  speculative abstractions, forwarding layers, god objects, or dumping grounds.
+- Keep one source of truth per state category. Separate ephemeral UI,
+  application, persisted, and Matrix SDK-owned state. Own async cancellation,
+  subscriptions, stale results, and cleanup; never block rendering.
+- Let Matrix SDK own its stores. Put application-owned persistence behind
+  infrastructure boundaries, with an established Rust ORM and versioned
+  migrations only when relational storage is genuinely required.
+- Never expose credentials, tokens, recovery material, encryption keys, or real
+  decrypted messages. Never silently reset encryption identity or keys.
+- Leave touched code cleaner. Before review, inspect the complete diff and
+  affected callers; remove duplicate or superseded code, dead paths, unused
+  items/dependencies, abandoned scaffolding, commented-out code, and stale docs.
+  Do not hide unused code with `allow(dead_code)`.
+- Explain non-obvious invariants, state transitions, async coordination,
+  transactions, and protocol workarounds. Comments explain intent, not syntax.
 
-## Architecture
+Detailed architecture and health rules are in
+[matrix-architecture](.agents/skills/matrix-architecture/SKILL.md) and
+[docs/architecture.md](docs/architecture.md).
 
-- Keep Matrix SDK code out of the GPUI crate. The UI renders application-owned snapshots and emits commands.
-- Keep GPUI types out of the domain and Matrix crates.
-- The Matrix adapter owns login, SDK client lifecycle, sync, encryption state, and SDK persistence.
-- Prefer established GPUI Kit components and matrix-rust-sdk facilities over local frameworks or wrappers.
-- Add an abstraction only when it protects a real boundary or has more than one credible implementation. Do not create interfaces speculatively.
-- Prefer one primary type or component per file when practical. Name files after that responsibility.
-- Organize by cohesive capability. Avoid generic `utils`, `helpers`, or `manager` dumping grounds.
-- Keep functions and modules focused. Split files when separate responsibilities emerge; do not split code merely to satisfy a line count.
+## GitHub workflow and authority
 
-## Maintenance
+- GitHub Issues and Milestones are the sole planning system. Search issues and
+  PRs before creating work; every non-trivial change needs one focused issue with
+  outcome, scope, acceptance criteria, dependencies, exclusions, and verification.
+- Use `feat/<issue>-description`, `fix/<issue>-description`,
+  `refactor/<issue>-description`, or `chore/<issue>-description` from the correct
+  base. Use Conventional Commits with `(#<issue>)` and open a linked draft PR to
+  claim work when practical. One issue/topic per PR.
+- Agents may create/update issues, labels, milestones, branches, commits, pushes,
+  and draft PRs. A human decides merges, releases, deployments, paid services,
+  and auto-merge. Never cross that boundary.
+- Record reproducible bugs, missing acceptance coverage, separate architecture
+  problems, material technical debt, and platform blockers as actionable issues.
+  Include evidence and verification; do not file speculative spam.
+- After every push, inspect actual CI and review results, fix actionable findings,
+  and update the PR. Use bounded retries; never rerun an unchanged failure.
 
-- Do not leave dead code, commented-out implementations, unused dependencies, duplicate helpers, or placeholder paths.
-- Apply the boy-scout rule within the touched area: leave it a little clearer without hiding unrelated rewrites in the change.
-- Do not weaken types to make integration easier. Translate Matrix SDK types at the adapter boundary.
-- Never log access tokens, recovery keys, secrets, or decrypted message content.
-- Never claim encryption, authentication, synchronization, persistence, or calling works without an automated test or a documented manual verification against a real homeserver.
+## Required checks
 
-## Verification
+Before requesting review, run:
 
-- Domain behavior requires deterministic unit tests.
-- UI behavior should use GPUI Kit's headless test support where it adds meaningful confidence.
-- Matrix behavior should use the smallest suitable layer: unit tests for mapping, integration tests for persistence, and an opt-in real-homeserver suite for protocol behavior.
-- Before requesting review, run formatting, Clippy with warnings denied, and all workspace tests.
-- A dependency upgrade must explain why it is needed and verify the GPUI Kit/GPUI pairing still builds.
+```sh
+cargo xtask ci
+```
 
+This runs formatting, Clippy with warnings denied, workspace tests, skill/router
+validation, stable-Rust WASM compilation, and Cargo dependency-boundary checks.
+Platform compilation and runtime evidence remain distinct; follow
+[matrix-verify](.agents/skills/matrix-verify/SKILL.md).
+A green build does not prove maintainability: the explicit codebase-health review
+above is also mandatory.
+
+## Skill router
+
+Read and follow the matching `SKILL.md`; compose them when the task spans phases.
+These are project instructions, not application commands or guaranteed automatic
+triggers. Discovery details are in [.agents/skills/README.md](.agents/skills/README.md).
+
+| Work | Skill |
+| --- | --- |
+| Discover, refine, prioritize, or create issues | `matrix-plan-work` |
+| Claim an issue and produce a verified draft PR | `matrix-issue-to-pr` |
+| Design, refactor, dependency boundaries, health review | `matrix-architecture` |
+| Automated tests, runtime checks, platform/Matrix evidence | `matrix-verify` |
+| Follow a pushed PR through CI and review | `matrix-follow-pr` |
+| Own one task end to end through review-ready PR | `matrix-full-stop` |
+
+Maintain `README.md`, `CONTRIBUTING.md`, `docs/architecture.md`, the GitHub-backed
+roadmap index, consequential decisions, and `docs/handoff.md`. Keep implemented,
+compiled, runtime-verified, merged, and released status distinct.

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/app", "crates/core"]
+members = ["crates/app", "crates/core", "xtask"]
 resolver = "2"
 
 [workspace.package]
@@ -9,7 +9,7 @@ repository = "https://github.com/mijelsma/matrix-workspace-client"
 rust-version = "1.96"
 
 [workspace.dependencies]
-gpui-kit = "=0.12.0"
+gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 matrix-workspace-core = { path = "crates/core" }
 
 [workspace.lints.rust]

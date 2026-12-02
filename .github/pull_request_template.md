@@ -1,6 +1,6 @@
 ## Outcome
 
-Describe the user or engineering outcome. Link the issue with `Closes #...` when complete.
+Link the issue with `Closes #...` only when this PR fully resolves it; otherwise use `Part of #...`. Describe the user or engineering outcome.
 
 ## Design
 
@@ -8,10 +8,19 @@ Explain important choices and how the change respects the architecture boundarie
 
 ## Verification
 
-- [ ] `cargo fmt --all -- --check`
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] `cargo test --workspace --all-targets`
+- [ ] `cargo xtask ci`
 - [ ] Relevant manual behavior verified and documented
+
+List exact commands, targets, and runtime scenarios. Mark unverified platform behavior explicitly.
+
+## Codebase health
+
+- Reused components/helpers:
+- New abstractions/dependencies and why:
+- Obsolete or superseded code removed:
+- Remaining architectural debt (link an issue, or write None):
+
+Confirm the complete diff and affected callers were reviewed for ownership, duplication, dead code, unused dependencies, abandoned scaffolding, and stale documentation. A green build alone is insufficient.
 
 ## Security and privacy
 
@@ -20,4 +29,3 @@ Describe effects on authentication, encryption, secrets, local data, logs, or ne
 ## Deferred work
 
 List explicit non-goals and follow-up issues.
-

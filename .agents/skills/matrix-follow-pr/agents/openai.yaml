@@ -1,0 +1,4 @@
+interface:
+  display_name: "Follow Matrix PR checks and review"
+  short_description: "Repair CI and review findings after a PR push"
+  default_prompt: "Use $matrix-follow-pr to inspect CI and review findings, repair the branch, and update the PR."

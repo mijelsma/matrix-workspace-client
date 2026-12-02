@@ -11,7 +11,7 @@ This repository is at its first bootstrap milestone. It currently provides:
 - a virtualized demonstration timeline;
 - a UI-independent Rust domain model with tests.
 
-It does **not** yet connect to Matrix. Login, synchronization, local persistence, encryption, message sending, and calls are not implemented or verified. Follow the [roadmap](docs/roadmap.md) for the planned delivery order.
+It does **not** yet connect to Matrix. Login, synchronization, local persistence, encryption, message sending, and calls are not implemented or verified. GitHub [Milestones](https://github.com/mijelsma/matrix-workspace-client/milestones) and linked Issues are the planning source of truth; [docs/roadmap.md](docs/roadmap.md) is a navigation index.
 
 ## Technology
 
@@ -27,17 +27,14 @@ Install Rust with `rustup`, then run:
 cargo run -p matrix-workspace-client
 ```
 
-Quality checks:
+Required local gate:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --all-targets
+cargo xtask ci
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) before making a change and [docs/architecture.md](docs/architecture.md) for the dependency boundaries.
+This verifies formatting, Clippy, workspace tests, the skill/router structure, stable-Rust WASM compilation, and Cargo dependency boundaries. It does not replace target-specific runtime checks. See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [docs/architecture.md](docs/architecture.md) before making a change.
 
 ## License
 
 Matrix Workspace Client is free software licensed under the GNU Affero General Public License v3.0 only (`AGPL-3.0-only`).
-

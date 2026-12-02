@@ -1,0 +1,4 @@
+interface:
+  display_name: "Plan and triage Matrix work"
+  short_description: "Refine and prioritize GitHub work without duplicates"
+  default_prompt: "Use $matrix-plan-work to find, refine, and prioritize the next GitHub issue without duplicates."
