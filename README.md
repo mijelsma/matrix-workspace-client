@@ -43,6 +43,17 @@ Probe Matrix homeserver discovery without credentials:
 cargo run -p matrix-workspace-matrix --example probe_homeserver -- matrix.org
 ```
 
+Run the same workspace shell in a browser with
+[Trunk](https://trunkrs.dev/):
+
+```sh
+cargo install trunk --locked
+trunk serve --open
+```
+
+The browser entry uses the shared Rust/GPUI screen and synthetic preview data; it
+does not add a separate JavaScript frontend.
+
 The current UI direction and feedback questions are in
 [docs/design/ui-direction.md](docs/design/ui-direction.md).
 

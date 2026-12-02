@@ -144,6 +144,18 @@ fn wasm() -> Result<(), Box<dyn Error>> {
     run_cargo(
         "stable WASM workspace library compilation",
         &["check", "--workspace", "--lib", "--target", WASM_TARGET],
+    )?;
+    run_cargo(
+        "stable WASM browser entry compilation",
+        &[
+            "check",
+            "--package",
+            "matrix-workspace-client",
+            "--bin",
+            "matrix-workspace-client",
+            "--target",
+            WASM_TARGET,
+        ],
     )
 }
 
