@@ -1,9 +1,12 @@
 ---
 name: matrix-follow-pr
-description: Follow a pushed Matrix Workspace Client pull request through actual CI and review. Use after any PR push to inspect checks and comments, fix actionable findings, rerun affected verification, push repairs, and leave the pull request ready for human review.
+description: Follow an explicitly requested Matrix Workspace Client pull request through actual CI and review. Use after a PR push to inspect checks and comments, fix actionable findings, rerun affected verification, push repairs, and leave the pull request ready for human review.
 ---
 
 # Pull-request follow-through
+
+Until 0.1.0, authorized agent work normally uses the direct-`main` path in
+`$matrix-full-stop`. Apply this skill when an explicit PR exists.
 
 Do not stop merely because a branch was pushed or a draft PR exists. Follow actual
 checks and review findings to a stable, review-ready state; never merge.

@@ -4,14 +4,23 @@ Thank you for helping build Matrix Workspace Client.
 
 ## Development flow
 
-1. Select or create a focused GitHub issue. Search existing issues and PRs first; keep one independently reviewable outcome per issue.
-2. Create `feat/<issue>-<short-kebab-description>`, `fix/<issue>-<short-kebab-description>`, `refactor/<issue>-<short-kebab-description>`, or `chore/<issue>-<short-kebab-description>` from the correct base branch.
-3. Open a linked draft pull request as soon as the branch has a coherent commit. Use `Closes #...` only when the PR fully resolves the issue.
-4. Implement the smallest complete change. Use `cargo xtask fast` during draft iteration and multiple commits when they make the reasoning easier to review.
-5. Run `cargo xtask ci` and relevant runtime verification, then mark the pull request ready for review.
-6. Inspect the full ready-state CI and review results, repair actionable findings, and let a human merge.
+Until the product owner declares version 0.1.0 reached, authorized project agents
+integrate verified work directly on `main`:
 
-GitHub Issues and Milestones are the sole planning system. Milestones 0.1.0 through 0.5.0 hold agreed release scope; unscheduled features remain backlog issues without an invented milestone. Agents may create and update issues, labels, milestones, branches, commits, pushes, and draft or ready pull requests. A human decides merges, releases, deployments, paid services, and auto-merge.
+1. Select or create a focused GitHub issue. Search existing issues and PRs first; keep one coherent outcome per issue.
+2. Synchronize local `main` with `origin/main` and keep unrelated work out of the change.
+3. Implement the smallest complete change. Use `cargo xtask fast` for compact feedback.
+4. Inspect the complete diff, run `cargo xtask ci`, and perform relevant runtime verification.
+5. Commit on `main` with a Conventional Commit and issue number, push it, and inspect the resulting macOS, Linux, and Windows CI.
+6. Repair any actionable post-push failure immediately and keep the issue state accurate.
+
+Use a branch and pull request when the owner explicitly requests review, a product
+decision remains unresolved, or the change should not enter `main` atomically.
+External contributors continue to use an issue-numbered branch and linked draft
+pull request. Before development beyond 0.1.0, restore the recorded PR protection
+and return authorized agent work to reviewed pull requests.
+
+GitHub Issues and Milestones are the sole planning system. Milestones 0.1.0 through 0.5.0 hold agreed release scope; unscheduled features remain backlog issues without an invented milestone. Agents may create and update issues, labels, milestones, branches, commits, pushes, and draft or ready pull requests. The temporary direct-`main` authority is limited to reaching 0.1.0. A human decides releases, deployments, paid services, and when 0.1.0 has been reached.
 
 ## Commit messages
 

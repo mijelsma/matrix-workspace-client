@@ -1,11 +1,14 @@
 ---
 name: matrix-issue-to-pr
-description: Claim and implement one Matrix Workspace Client GitHub issue as a focused, verified, review-ready pull request. Use when authorized work has clear acceptance criteria and must proceed from issue through branch, implementation, checks, push, and linked PR.
+description: Claim and implement one Matrix Workspace Client GitHub issue as a focused, verified, review-ready pull request. Until 0.1.0 this is the explicit review path, not the default authorized-agent integration path.
 ---
 
 # Issue to review-ready pull request
 
-Own one issue and one coherent topic. Stop before merge, release, or deployment.
+Own one issue and one coherent topic. Use this path when the owner requests a PR,
+a product decision is unresolved, the change should not enter `main` atomically,
+or the contributor lacks direct authority. Stop before merge, release, or
+deployment.
 
 ## 1. Confirm and claim
 

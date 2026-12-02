@@ -25,7 +25,7 @@ homeserver, encryption store, identity provider, browser, or operating system.
 
 ## Standard gate
 
-Use the fast gate for feedback while a pull request remains a draft:
+Use the fast gate for compact implementation feedback:
 
 ```sh
 cargo xtask fast
@@ -33,7 +33,8 @@ cargo xtask fast
 
 It checks formatting, native workspace compilation, project skill/router
 consistency, and Cargo dependency boundaries. Run the complete pinned-toolchain
-gate before marking the pull request ready for review:
+gate before an authorized direct push to `main` or before marking a pull request
+ready for review:
 
 ```sh
 cargo xtask ci
@@ -41,15 +42,17 @@ cargo xtask ci
 
 The command runs formatting, Clippy with warnings denied, all workspace tests,
 project skill/router validation, stable `wasm32-unknown-unknown` compilation for
-the web-capable library, and Cargo dependency-boundary checks. Install the target with
-`rustup target add wasm32-unknown-unknown` when the command reports it missing.
+the web-capable library, and Cargo dependency-boundary checks. Install the target
+with `rustup target add wasm32-unknown-unknown` when the command reports it
+missing. It is mandatory before an authorized direct push to `main` and before a
+pull request is marked ready.
 
-GitHub runs the fast gate for draft pull requests. Marking a pull request ready
-triggers the complete macOS gate plus Linux and Windows compilation; later pushes
-while ready rerun both tiers. Run narrower affected checks during development,
-then the full local gate before review. Never change assertions to match a bug,
-disable a meaningful check, suppress a failure, or fabricate a result. Rerun
-affected checks after each repair.
+GitHub runs the fast gate for draft pull requests. A push to `main` or marking a
+pull request ready triggers the complete macOS gate plus Linux and Windows
+compilation; later ready-state pushes rerun both tiers. Run narrower affected
+checks during development, then the full local gate before integration or review.
+Never change assertions to match a bug, disable a meaningful check, suppress a
+failure, or fabricate a result. Rerun affected checks after each repair.
 
 ## Platform coverage
 

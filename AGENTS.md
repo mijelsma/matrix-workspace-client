@@ -49,36 +49,38 @@ Detailed architecture and health rules are in
   implementing one, split it into focused child issues where needed, preserve
   parent acceptance coverage, and identify the next unblocked vertical slice.
   Do not silently drop release requirements while splitting work.
-- Use `feat/<issue>-description`, `fix/<issue>-description`,
-  `refactor/<issue>-description`, or `chore/<issue>-description` from the correct
-  base. Use Conventional Commits with `(#<issue>)` and open a linked draft PR to
-  claim work when practical. After the complete local gate passes, agents mark
-  the PR ready for review and follow the resulting full CI. One issue/topic per
-  PR.
+- Until the product owner declares 0.1.0 reached, authorized agent work integrates
+  directly on `main`. Sync `main`, keep one focused issue/topic per coherent
+  change, use Conventional Commits with `(#<issue>)`, run the complete local gate
+  and relevant runtime verification, then commit and push to `main`. Use a branch
+  and linked draft PR only when the owner requests review, a product decision is
+  unresolved, or the change should not enter `main` atomically.
 - Agents may create/update issues, labels, milestones, branches, commits, pushes,
-  and draft/ready PRs. A human decides merges, releases, deployments, paid
-  services, and auto-merge. Never cross that boundary.
+  and draft/ready PRs. The temporary direct-`main` authority ends before work
+  beyond 0.1.0: restore the recorded PR protection and return to reviewed PRs.
+  Releases, deployments, paid services, and declaring 0.1.0 reached remain human
+  decisions. Never force-push or delete `main`.
 - Record reproducible bugs, missing acceptance coverage, separate architecture
   problems, material technical debt, and platform blockers as actionable issues.
   Include evidence and verification; do not file speculative spam.
-- After every push, inspect actual CI and review results, fix actionable findings,
-  and update the PR. Use bounded retries; fix deterministic failures before
-  retrying. An infrastructure/flaky-test retry needs a stated reason and limit.
-- A review-ready PR completes one issue; it does not normally make the agent idle.
-  Keep at most two unmerged work PRs open. When capacity remains, immediately
-  select the next unblocked, non-overlapping issue: branch independent work from
-  `main`, and stack only work that genuinely depends on an unmerged PR. Continue
-  following every open PR's CI and review. Pause only for a real product decision,
-  external blocker, destructive action, permission boundary, or the two-PR limit;
-  merge and release decisions remain human-only.
+- After every push, inspect actual CI and any review results and fix actionable
+  findings. A direct `main` failure is urgent: repair it on `main`, rerun the
+  affected local checks, and push the verified fix. Use bounded retries; an
+  infrastructure/flaky-test retry needs a stated reason and limit.
+- A verified `main` commit completes one issue; it does not normally make the
+  agent idle. Immediately select the next unblocked issue, but do not interleave
+  unrelated unfinished changes in one worktree or commit. Pause only for a real
+  product decision, external blocker, destructive action, or permission boundary.
+  When an explicit PR is used, continue following its CI and review until stable.
 
 ## Mandatory execution and review gates
 
 - Every implementation task must read and apply `matrix-architecture` and
   `matrix-verify`, including ordinary features and bug fixes. Every UI task must
   also read and apply `matrix-ui`.
-- `matrix-issue-to-pr` and `matrix-full-stop` must explicitly compose those gates.
-  `matrix-follow-pr` must reapply affected gates after fixes. A routing-table
+- `matrix-full-stop` must explicitly compose those gates for the temporary
+  direct-`main` flow. `matrix-issue-to-pr` remains the explicit PR path, and
+  `matrix-follow-pr` must reapply affected gates after PR fixes. A routing-table
   entry alone is not evidence that the procedures are implemented or followed.
 - Before adding code, search for existing behavior and its owner. Before review,
   inspect the entire diff and affected callers; account for reuse, new
@@ -100,7 +102,8 @@ During draft implementation, run the fast local gate for compact feedback:
 cargo xtask fast
 ```
 
-Before marking a PR ready for review, run:
+Before pushing an authorized direct change to `main`, or marking a PR ready for
+review, run:
 
 ```sh
 cargo xtask ci
@@ -108,14 +111,14 @@ cargo xtask ci
 
 The fast gate covers formatting, native workspace compilation, skill/router
 validation, and Cargo dependency-boundary checks. Draft PRs run that gate only.
-Ready PRs and subsequent ready-state pushes additionally run the complete macOS
-gate plus Linux and Windows compilation. The complete gate covers formatting,
-Clippy with warnings denied, workspace tests, skill/router validation,
-stable-Rust WASM compilation, and dependency-boundary checks. Inspect the actual
-implementation before claiming coverage; skill/router validation alone does not
-establish skill behavior. Cargo dependency checks cannot prove semantic ownership
-or lack of duplication. Platform compilation and runtime evidence remain
-distinct; follow [matrix-verify](.agents/skills/matrix-verify/SKILL.md).
+Pushes to `main`, ready PRs, and subsequent ready-state pushes run the complete
+macOS gate plus Linux and Windows compilation. The complete gate covers
+formatting, Clippy with warnings denied, workspace tests, skill/router
+validation, stable-Rust WASM compilation, and dependency-boundary checks. Inspect
+the actual implementation before claiming coverage; skill/router validation alone
+does not establish skill behavior. Cargo dependency checks cannot prove semantic
+ownership or lack of duplication. Platform compilation and runtime evidence
+remain distinct; follow [matrix-verify](.agents/skills/matrix-verify/SKILL.md).
 A green build does not prove maintainability: the explicit codebase-health review
 above is also mandatory.
 
@@ -133,12 +136,12 @@ triggers. Discovery details are in [.agents/skills/README.md](.agents/skills/REA
 | Work | Skill |
 | --- | --- |
 | Discover, refine, prioritize, or create issues | `matrix-plan-work` |
-| Claim an issue and produce a verified review-ready PR | `matrix-issue-to-pr` |
+| Use the explicit branch/PR path for an issue | `matrix-issue-to-pr` |
 | Design, refactor, dependency boundaries, health review | `matrix-architecture` |
 | Design or review workspace UI, components, states, and responsiveness | `matrix-ui` |
 | Automated tests, runtime checks, platform/Matrix evidence | `matrix-verify` |
 | Follow a pushed PR through CI and review | `matrix-follow-pr` |
-| Own one task end to end through review-ready PR | `matrix-full-stop` |
+| Own one task end to end through verified integration | `matrix-full-stop` |
 
 Maintain `README.md`, `CONTRIBUTING.md`, `docs/architecture.md`, the GitHub-backed
 roadmap index, consequential decisions, and `docs/handoff.md`. Keep implemented,
