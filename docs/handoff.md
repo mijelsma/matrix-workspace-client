@@ -1,48 +1,44 @@
 # Current handoff
 
-## Active workflow change
+## Active implementation
 
-- Issue: [#39 Run full CI when a pull request is ready for review](https://github.com/mijelsma/matrix-workspace-client/issues/39)
-- Branch: `chore/39-tiered-ci`
-- Pull request: [#40](https://github.com/mijelsma/matrix-workspace-client/pull/40), marked ready for review by the implementing agent.
-- Implementation commit: `a837d97`; later commits only reconcile this handoff.
+- Parent: [#2 Validate the GPUI desktop/web and Matrix foundation](https://github.com/mijelsma/matrix-workspace-client/issues/2)
+- Issue: [#43 Probe a Matrix homeserver through the SDK](https://github.com/mijelsma/matrix-workspace-client/issues/43)
+- Branch: `feat/43-matrix-homeserver-probe`
+- Pull request: [#44](https://github.com/mijelsma/matrix-workspace-client/pull/44), draft while the complete gate is pending.
 
-The change adds `cargo xtask fast` for draft feedback, keeps `cargo xtask ci` as
-the required local pre-review gate, and runs the existing full macOS/Linux/Windows
-jobs only after a pull request is ready. Agent instructions now require the agent
-to move a locally verified draft to ready-for-review and follow full CI while
-leaving merge and auto-merge to a human.
+The change adds a dedicated Matrix SDK infrastructure crate. Its credential-free
+probe accepts a server name or secure homeserver URL, follows Matrix client
+discovery, validates supported protocol versions, and returns SDK-independent
+values. Login, persistence, encryption, sync, room data, and UI integration are
+explicitly outside this slice.
 
-## Verification
+## Evidence on the implementation diff
 
+- Four deterministic adapter tests passed for a direct homeserver, delegated
+  discovery, invalid or secret-bearing input, and unreachable-server errors.
 - `cargo xtask fast` passed formatting, native workspace compilation,
-  dependency-boundary checks, and project skill/router validation.
-- `cargo xtask ci` passed formatting, Clippy with warnings denied, 13 tests,
-  dependency-boundary and skill/router checks, and stable WASM library
-  compilation.
-- The workflow YAML parsed successfully with Ruby Psych.
-- Draft CI [run 46916068261](https://github.com/mijelsma/matrix-workspace-client/actions/runs/46916068261)
-  passed `Fast gate` in 46 seconds and skipped the full repository and platform
-  jobs as intended.
-- `Fast gate` is now a required `main` status check alongside `Repository gate`,
-  `Check ubuntu-latest`, and `Check windows-latest`.
-- The ready transition started full CI
-  [run 46916340990](https://github.com/mijelsma/matrix-workspace-client/actions/runs/46916340990)
-  on `a837d97`. Linux and Windows passed before the subsequent handoff push
-  cancelled the remaining jobs through the workflow concurrency rule, proving the
-  ready event activates the full platform matrix. Pushing this corrected handoff
-  on the already-ready PR must run all four named checks on the final head.
+  architecture checks, and skill/router checks on macOS.
+- `cargo xtask wasm` compiled every workspace library for
+  `wasm32-unknown-unknown`. Browser startup and interaction remain unverified.
+- The runnable credential-free probe resolved `matrix.org` to
+  `https://matrix-client.matrix.org/` and reported Matrix versions v1.0 through
+  v1.17 on macOS.
+- `cargo xtask ci` and ready-state CI remain pending on the final documented
+  diff. Review so far is self-review; no independent review is claimed.
 
-No product, UI, Matrix, persistence, security, or runtime behavior changed. The
-implementation context completed self-review; no independent review has been
-claimed.
+No credentials, sessions, or real messages are accepted, persisted, logged, or
+included in fixtures. The original SDK/URL-bearing error is not retained across
+the infrastructure boundary.
 
-## Baseline and next action
+## Workflow state and next action
 
-Earlier workflow PR #35 and UI foundation PR #37 are merged into `main`; the old
-handoff that described them as open drafts was removed as stale.
+Workflow PR [#42](https://github.com/mijelsma/matrix-workspace-client/pull/42)
+is merged. Its ready-state macOS, Ubuntu, and Windows checks passed, and `main`
+now requires agents to continue independent work up to a two-PR limit without
+crossing the human-only merge boundary.
 
-After this handoff commit is pushed, inspect all four checks and review comments
-on PR #40. Repair actionable failures within the PR and return it to ready state.
-When the current head is green and has no unresolved findings, stop for the human
-merge decision. Do not enable auto-merge or merge the PR.
+Run the complete local gate on PR #44's documented diff, mark it ready when
+green, and follow all ready-state checks and review findings. A human decides the
+merge. After handoff, select the next independent unblocked issue only while the
+two-PR limit has capacity.
