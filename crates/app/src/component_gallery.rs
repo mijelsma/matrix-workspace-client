@@ -5,8 +5,8 @@ use gpui_kit::component::{
     input::{InputState, TextareaState},
 };
 use gpui_kit::{
-    Context, Entity, FontWeight, IntoElement, Render, Subscription, TestSupportExt as _, Window,
-    div, prelude::*, px, rgb,
+    Context, Entity, FontWeight, IntoElement, Render, ScrollHandle, Subscription,
+    TestSupportExt as _, Window, div, prelude::*, px, rgb,
 };
 use matrix_workspace_core::{AuthenticatedAccount, RemoteSignOutStatus, SignOutOutcome};
 
@@ -16,8 +16,9 @@ use crate::{
     demo_presentation,
     design::{
         components::{
-            AccountSessionActions, AccountSessionPanelConfig, SelectRoom, account_session_panel,
-            composer, conversation_header, conversation_sidebar, message_row, status_banner,
+            AccountSessionActions, AccountSessionPanelConfig, SelectRoom, SidebarLayout,
+            account_session_panel, composer, conversation_header, conversation_sidebar,
+            message_row, status_banner,
         },
         follow_system_theme,
         tokens::{breakpoint, color, radius, space, typography},
@@ -27,6 +28,7 @@ use crate::{
 
 pub struct ComponentGallery {
     _system_theme: Subscription,
+    sidebar_scroll: ScrollHandle,
     composer: Entity<TextareaState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
@@ -36,6 +38,7 @@ impl ComponentGallery {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             _system_theme: follow_system_theme(window, cx),
+            sidebar_scroll: ScrollHandle::new(),
             composer: cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .placeholder("Message #design-system")
@@ -186,7 +189,11 @@ impl Render for ComponentGallery {
                         workspace.selected_room().map(|room| room.id.clone()),
                         presentation.direct_messages().to_vec(),
                         no_op,
-                        palette,
+                        SidebarLayout {
+                            back: None,
+                            palette,
+                            scroll: self.sidebar_scroll.clone(),
+                        },
                     )),
             ))
             .child(section(
@@ -202,6 +209,7 @@ impl Render for ComponentGallery {
                         selected_room.topic.clone(),
                         presentation.room_member_count(&selected_room.id),
                         is_narrow,
+                        None,
                         None,
                         palette,
                     ))

@@ -2,11 +2,12 @@ use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::component::{
     ActiveTheme as _,
+    button::Button,
     input::{InputState, TextareaState},
 };
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, Task, TestSupportExt as _, Window, div, prelude::*, px,
-    rgb, size,
+    ClickEvent, Context, Entity, IntoElement, KeyDownEvent, Render, ScrollHandle, Subscription,
+    Task, TestSupportExt as _, Window, assets::IconName, div, prelude::*, px, rgb, size,
 };
 use matrix_workspace_core::{
     AppearancePreferenceStore, ConversationDrafts, HomeserverDiscovery, LocalMatrixData,
@@ -22,7 +23,7 @@ use crate::{
     design::{
         components::{
             AccountSessionActions, AccountSessionPanelConfig, LocalDataAction, SelectRoom,
-            SubmitPasswordSignIn, SubmitSignOut, account_session_panel, composer,
+            SidebarLayout, SubmitPasswordSignIn, SubmitSignOut, account_session_panel, composer,
             conversation_header, conversation_sidebar, homeserver_connection, message_row,
             status_banner, workspace_rail,
         },
@@ -30,16 +31,20 @@ use crate::{
     },
     homeserver_connection_state::HomeserverConnectionState,
     local_matrix_data_state::LocalMatrixDataState,
+    narrow_navigation::NarrowNavigation,
 };
 
 pub struct WorkspaceScreen {
     appearance: Entity<AppearanceSettings>,
+    narrow_navigation: NarrowNavigation,
+    _navigation_resize: Subscription,
     workspace: WorkspaceSnapshot,
     workspace_subtitle: Option<String>,
     direct_messages: Vec<DirectMessageItem>,
     message_extras: Rc<HashMap<String, MessageExtras>>,
     room_member_counts: HashMap<String, u32>,
     status: Option<WorkspaceStatus>,
+    sidebar_scroll: ScrollHandle,
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
     composer: Entity<TextareaState>,
     drafts: ConversationDrafts,
@@ -73,6 +78,11 @@ impl WorkspaceScreen {
         cx: &mut Context<Self>,
     ) -> Self {
         let appearance = cx.new(|cx| AppearanceSettings::new(appearance_store, window, cx));
+        let navigation_resize = cx.observe_window_bounds(window, |screen, window, cx| {
+            if window.viewport_size().width >= px(breakpoint::NARROW) {
+                screen.set_narrow_navigation(false, window, cx);
+            }
+        });
         let AccountSessionServices {
             password_authenticator,
             session_restorer,
@@ -124,6 +134,8 @@ impl WorkspaceScreen {
 
         Self {
             appearance,
+            narrow_navigation: NarrowNavigation::new(cx),
+            _navigation_resize: navigation_resize,
             workspace,
             workspace_subtitle,
             direct_messages,
@@ -131,6 +143,7 @@ impl WorkspaceScreen {
             room_member_counts,
             status,
             timeline_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
             composer,
             drafts: ConversationDrafts::default(),
             homeserver_discovery,
@@ -155,9 +168,11 @@ impl WorkspaceScreen {
 
     fn select_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         let previous_room = self.workspace.selected_room().map(|room| room.id.clone());
-        if previous_room.as_deref() == Some(room_id.as_str())
-            || self.workspace.select_room(&room_id).is_err()
-        {
+        if previous_room.as_deref() == Some(room_id.as_str()) {
+            self.set_narrow_navigation(false, window, cx);
+            return;
+        }
+        if self.workspace.select_room(&room_id).is_err() {
             return;
         }
 
@@ -172,7 +187,14 @@ impl WorkspaceScreen {
             state.set_value(draft, window, cx);
             state.set_placeholder(placeholder, window, cx);
         });
+        self.narrow_navigation.set_open(false, window, cx);
         cx.notify();
+    }
+
+    fn set_narrow_navigation(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.narrow_navigation.set_open(open, window, cx) {
+            cx.notify();
+        }
     }
 
     fn connect_homeserver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -355,6 +377,30 @@ impl Render for WorkspaceScreen {
         let palette = color::for_dark_mode(cx.theme().is_dark());
         let is_narrow = width < px(breakpoint::NARROW);
         let is_wide = width >= px(breakpoint::WIDE);
+        let navigation_open = is_narrow && self.narrow_navigation.is_open;
+        let back = navigation_open.then(|| {
+            Button::new("back-to-conversation")
+                .compact()
+                .icon(IconName::ArrowLeft)
+                .label("Back")
+                .accessibility_label("Back to conversation")
+                .track_focus(&self.narrow_navigation.back_focus)
+                .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
+                    screen.set_narrow_navigation(false, window, cx);
+                }))
+                .into_any_element()
+        });
+        let navigation_control = (is_narrow && !navigation_open).then(|| {
+            Button::new("open-channel-navigation")
+                .compact()
+                .icon(IconName::Menu)
+                .accessibility_label("Browse channels")
+                .track_focus(&self.narrow_navigation.trigger_focus)
+                .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
+                    screen.set_narrow_navigation(true, window, cx);
+                }))
+                .into_any_element()
+        });
         let timeline_width = if is_wide {
             width
                 - px(crate::design::tokens::dimension::WORKSPACE_RAIL)
@@ -422,6 +468,13 @@ impl Render for WorkspaceScreen {
 
         div()
             .id("workspace-shell")
+            .on_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
+                if screen.narrow_navigation.is_open && event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    screen.set_narrow_navigation(false, window, cx);
+                }
+            }))
             .size_full()
             .min_w(px(0.))
             .flex()
@@ -435,7 +488,7 @@ impl Render for WorkspaceScreen {
                     palette,
                 ))
             })
-            .when(!is_narrow, |shell| {
+            .when(!is_narrow || navigation_open, |shell| {
                 shell.child(conversation_sidebar(
                     workspace_name,
                     self.workspace_subtitle.clone(),
@@ -443,10 +496,14 @@ impl Render for WorkspaceScreen {
                     selected_room_id,
                     self.direct_messages.clone(),
                     on_select,
-                    palette,
+                    SidebarLayout {
+                        back,
+                        palette,
+                        scroll: self.sidebar_scroll.clone(),
+                    },
                 ))
             })
-            .child(
+            .children((!navigation_open).then(|| {
                 div()
                     .id("conversation-pane")
                     .min_w(px(0.))
@@ -488,6 +545,7 @@ impl Render for WorkspaceScreen {
                                 room.topic,
                                 member_count,
                                 is_narrow,
+                                navigation_control,
                                 Some(self.appearance.clone().into_any_element()),
                                 palette,
                             ))
@@ -569,8 +627,8 @@ impl Render for WorkspaceScreen {
                                 is_narrow,
                                 palette,
                             ))
-                    })),
-            )
+                    }))
+            }))
     }
 }
 

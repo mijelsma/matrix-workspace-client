@@ -14,6 +14,7 @@ pub fn conversation_header(
     topic: String,
     member_count: Option<u32>,
     narrow: bool,
+    navigation_control: Option<AnyElement>,
     appearance_control: Option<AnyElement>,
     palette: Palette,
 ) -> impl IntoElement {
@@ -38,9 +39,7 @@ pub fn conversation_header(
                 .flex()
                 .items_center()
                 .gap(px(space::MD))
-                .when(narrow, |header| {
-                    header.child(header_action(IconName::Menu, None, palette))
-                })
+                .children(navigation_control)
                 .child(
                     div()
                         .min_w(px(0.))

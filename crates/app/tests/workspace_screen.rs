@@ -154,6 +154,145 @@ fn switches_channels_with_tab_enter_and_space(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn narrow_channel_list_returns_focus_and_keeps_each_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let window = open_preview_workspace(cx, 620., Rc::new(TestAppearanceStore::default()));
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+        assert_eq!(
+            window.find_by_label("Browse channels").focused(),
+            Some(true)
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all("conversation-sidebar").len(), 1);
+        assert!(window.find_all("message-composer").is_empty());
+        assert_eq!(
+            window.find_by_label("Back to conversation").focused(),
+            Some(true)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Browse channels").focused(),
+            Some(true)
+        );
+
+        let input = window
+            .find_by_label("Message #general")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(input, cx);
+        window.input("My general draft", cx);
+        window.click("open-channel-navigation", cx);
+        window.press("tab", cx);
+        window.press("tab", cx);
+        assert_eq!(window.find_by_label("Open #product").focused(), Some(true));
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert!(window.find_all("conversation-sidebar").is_empty());
+        assert_eq!(
+            window.find_by_label("Browse channels").focused(),
+            Some(true)
+        );
+        assert_eq!(window.find_by_label("Message #product").value(), Some(""));
+
+        window.press("enter", cx);
+        window.render_frame(cx);
+        window.click("back-to-conversation", cx);
+        assert_eq!(window.find_all_by_label("Message #product").len(), 1);
+        window.click("open-channel-navigation", cx);
+        window.click(("room", 0usize), cx);
+        assert_eq!(
+            window.find_by_label("Message #general").value(),
+            Some("My general draft")
+        );
+    })
+    .expect("operate narrow navigation through the actual workspace");
+}
+
+#[gpui_kit::test]
+fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let window = open_preview_workspace(cx, 620., Rc::new(TestAppearanceStore::default()));
+    cx.simulate_window_resize(window, size(px(620.), px(270.)));
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-channel-navigation", cx);
+        let back = window.find("back-to-conversation").bounds();
+        let first = window.find(("room", 0usize)).bounds();
+        let list = window.find("conversation-sidebar-list").bounds();
+        assert!(back.bottom() < list.top());
+
+        window.scroll(
+            "conversation-sidebar-list",
+            ScrollDelta::Pixels(point(px(0.), px(-500.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(window.find("back-to-conversation").bounds(), back);
+        assert!(window.find(("room", 0usize)).bounds().top() < first.top());
+
+        window.scroll(
+            "conversation-sidebar-list",
+            ScrollDelta::Pixels(point(px(0.), px(500.))),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    for _ in 0..5 {
+        cx.update_window(window, |_, window, cx| window.press("tab", cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let last = window.find(("room", 4usize));
+        assert_eq!(last.focused(), Some(true));
+        assert!(
+            last.bounds().bottom() <= window.find("conversation-sidebar-list").bounds().bottom()
+        );
+        for _ in 0..5 {
+            window.press("shift-tab", cx);
+        }
+    })
+    .unwrap();
+
+    cx.simulate_window_resize(window, size(px(1180.), px(780.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("conversation-sidebar").len(), 1);
+        assert_eq!(window.find_all("message-composer").len(), 1);
+        assert!(window.find_all("back-to-conversation").is_empty());
+        window.press("tab", cx);
+        assert_eq!(window.find(("room", 0usize)).focused(), Some(true));
+    })
+    .unwrap();
+
+    cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_all("conversation-sidebar").is_empty());
+        assert_eq!(window.find_all("open-channel-navigation").len(), 1);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn keeps_composer_state_when_the_shared_theme_changes(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.update(|cx| Theme::change(ThemeMode::Light, None, cx));
@@ -266,6 +405,7 @@ fn keyboard_appearance_choice_is_restored_in_a_new_window(cx: &mut TestAppContex
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.press("tab", cx);
+        window.press("tab", cx);
         assert_eq!(
             window.find_by_label("Appearance: System").focused(),
             Some(true)
@@ -305,6 +445,7 @@ fn keeps_the_selected_mode_when_saving_fails_and_allows_retry(cx: &mut TestAppCo
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
+        window.press("tab", cx);
         window.press("tab", cx);
         window.press("enter", cx);
         window.render_frame(cx);
