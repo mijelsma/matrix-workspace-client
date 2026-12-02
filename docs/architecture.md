@@ -7,10 +7,11 @@ Linux, and web. It should render cached work promptly, synchronize incrementally
 and remain responsive with large histories. GPUI renders application-owned state;
 it does not own Matrix protocol state.
 
-In the last recorded implementation, `crates/core` contains deterministic
-workspace domain snapshots and `crates/app` renders a native demonstration shell.
-Matrix connectivity, login, SDK persistence, encryption, sending, browser startup,
-and release packaging are not implemented or runtime-verified.
+In the current implementation, `crates/core` contains deterministic workspace
+domain snapshots, `crates/app` renders a native demonstration shell, and
+`crates/matrix` owns a credential-free Matrix SDK homeserver probe. Login, SDK
+persistence, encryption, sync, sending, browser startup, and release packaging
+are not implemented or runtime-verified.
 
 Reconfirm this snapshot against the current commit when starting work. These
 documents are not independent verification of code, skill implementations, or CI.
@@ -56,12 +57,21 @@ shared desktop/narrow layouts. Headless tests and macOS visual inspection cover 
 representative slice; large-history position preservation, manual selection/copy,
 keyboard traversal, IME/accessibility behavior, and browser runtime remain unproven.
 
+### `crates/matrix`
+
+Matrix SDK infrastructure. Its current probe resolves a server name or secure
+homeserver URL, follows Matrix client discovery, validates supported protocol
+versions, and returns SDK-independent values. It rejects URL credentials and does
+not authenticate, persist a session, sync, or expose SDK event/room types. Native
+tests use local synthetic servers; a public homeserver probe is manual evidence,
+not an availability guarantee.
+
 ### `xtask`
 
 Repository automation. `cargo xtask fast` runs formatting, native workspace
 compilation, skill/router validation, and dependency-boundary checks for draft
 feedback. Before review, `cargo xtask ci` additionally runs Clippy, tests, and
-stable WASM compilation for the web-capable app library. Both commands must run
+stable WASM compilation for all workspace libraries. Both commands must run
 real checks and fail loudly; neither substitutes for runtime evidence or focused
 architecture review.
 
@@ -74,9 +84,10 @@ after repairs.
 ## Planned application and Matrix boundaries
 
 Application use cases will own commands and lifecycle orchestration through ports.
-A Matrix infrastructure crate will own the `matrix-sdk` client, homeserver
-discovery and authentication, sync, encryption state, SDK stores, and translation
-to application/domain updates. It must not expose SDK room/event types to GPUI.
+The Matrix infrastructure crate owns `matrix-sdk` and the initial homeserver probe;
+it will also own authentication, sync, encryption state, SDK stores, and
+translation to application/domain updates as those focused slices are implemented.
+It must not expose SDK room/event types to GPUI.
 
 The intended startup sequence is:
 

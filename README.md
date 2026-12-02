@@ -37,6 +37,12 @@ cargo run -p matrix-workspace-client -- --narrow
 cargo run -p matrix-workspace-client -- --gallery
 ```
 
+Probe Matrix homeserver discovery without credentials:
+
+```sh
+cargo run -p matrix-workspace-matrix --example probe_homeserver -- matrix.org
+```
+
 The current UI direction and feedback questions are in
 [docs/design/ui-direction.md](docs/design/ui-direction.md).
 

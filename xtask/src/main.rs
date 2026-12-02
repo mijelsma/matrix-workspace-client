@@ -142,15 +142,8 @@ fn wasm() -> Result<(), Box<dyn Error>> {
     }
 
     run_cargo(
-        "stable WASM library compilation",
-        &[
-            "check",
-            "--package",
-            "matrix-workspace-client",
-            "--lib",
-            "--target",
-            WASM_TARGET,
-        ],
+        "stable WASM workspace library compilation",
+        &["check", "--workspace", "--lib", "--target", WASM_TARGET],
     )
 }
 
@@ -197,6 +190,7 @@ fn check_dependency_rules(dependencies: &BTreeMap<String, Vec<String>>) -> Resul
             "gpui",
             "gpui-kit",
             "matrix-sdk",
+            "matrix-workspace-matrix",
             "diesel",
             "sea-orm",
             "sqlx",
@@ -209,7 +203,13 @@ fn check_dependency_rules(dependencies: &BTreeMap<String, Vec<String>>) -> Resul
     reject(
         "matrix-workspace-client",
         app,
-        &["matrix-sdk", "diesel", "sea-orm", "sqlx"],
+        &[
+            "matrix-sdk",
+            "matrix-workspace-matrix",
+            "diesel",
+            "sea-orm",
+            "sqlx",
+        ],
     )?;
 
     if !app
@@ -219,6 +219,20 @@ fn check_dependency_rules(dependencies: &BTreeMap<String, Vec<String>>) -> Resul
         return Err(
             "matrix-workspace-client must consume application-owned core models instead of owning protocol state"
                 .to_owned(),
+        );
+    }
+
+    let matrix = dependencies
+        .get("matrix-workspace-matrix")
+        .ok_or("missing matrix-workspace-matrix package")?;
+    reject(
+        "matrix-workspace-matrix",
+        matrix,
+        &["gpui", "gpui-kit", "diesel", "sea-orm", "sqlx"],
+    )?;
+    if !matrix.iter().any(|dependency| dependency == "matrix-sdk") {
+        return Err(
+            "matrix-workspace-matrix must own the concrete matrix-sdk integration".to_owned(),
         );
     }
 
@@ -293,6 +307,10 @@ mod tests {
                 "matrix-workspace-client".to_owned(),
                 vec!["gpui-kit".to_owned(), "matrix-workspace-core".to_owned()],
             ),
+            (
+                "matrix-workspace-matrix".to_owned(),
+                vec!["matrix-sdk".to_owned()],
+            ),
         ])
     }
 
@@ -328,6 +346,21 @@ mod tests {
             check_dependency_rules(&dependencies)
                 .expect_err("Matrix SDK must be rejected")
                 .contains("matrix-workspace-client")
+        );
+    }
+
+    #[test]
+    fn rejects_gpui_in_the_matrix_infrastructure_crate() {
+        let mut dependencies = valid_dependencies();
+        dependencies
+            .get_mut("matrix-workspace-matrix")
+            .expect("fixture has the Matrix package")
+            .push("gpui".to_owned());
+
+        assert!(
+            check_dependency_rules(&dependencies)
+                .expect_err("GPUI must be rejected")
+                .contains("matrix-workspace-matrix")
         );
     }
 }
