@@ -2,6 +2,9 @@ mod authenticated_account;
 mod homeserver_discovery;
 mod homeserver_discovery_error;
 mod homeserver_discovery_result;
+mod local_matrix_data;
+mod local_matrix_data_error;
+mod local_matrix_data_status;
 mod message;
 mod password_authenticator;
 mod password_sign_in_error;
@@ -18,6 +21,11 @@ pub use authenticated_account::AuthenticatedAccount;
 pub use homeserver_discovery::{HomeserverDiscovery, HomeserverDiscoveryFuture};
 pub use homeserver_discovery_error::HomeserverDiscoveryError;
 pub use homeserver_discovery_result::HomeserverDiscoveryResult;
+pub use local_matrix_data::{
+    LocalMatrixData, LocalMatrixDataStatusFuture, RemoveLocalMatrixDataFuture,
+};
+pub use local_matrix_data_error::LocalMatrixDataError;
+pub use local_matrix_data_status::LocalMatrixDataStatus;
 pub use message::Message;
 pub use password_authenticator::{PasswordAuthenticator, PasswordSignInFuture};
 pub use password_sign_in_error::PasswordSignInError;

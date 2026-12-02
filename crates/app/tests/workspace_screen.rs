@@ -4,13 +4,16 @@ use gpui_kit::{
     AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
     test::{TestQueryExt as _, TestWindowExt as _},
 };
-use matrix_workspace_client::{ComponentGallery, WorkspaceScreen, demo_presentation};
+use matrix_workspace_client::{
+    AccountSessionServices, ComponentGallery, WorkspaceScreen, demo_presentation,
+};
 use matrix_workspace_core::{
     AuthenticatedAccount, HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
-    HomeserverDiscoveryResult, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    RemoteSignOutStatus, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignInCapabilities, SignInProvider, SignOutError, SignOutFuture,
-    SignOutOutcome,
+    HomeserverDiscoveryResult, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    LocalMatrixDataStatusFuture, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
+    SignOutFuture, SignOutOutcome,
 };
 
 #[gpui_kit::test]
@@ -23,9 +26,12 @@ fn renders_desktop_and_narrow_workspace_layouts(cx: &mut TestAppContext) {
                     WorkspaceScreen::new(
                         demo_presentation(),
                         fixed_discovery(Ok(discovery_result())),
-                        fixed_authenticator(Ok(authenticated_account())),
-                        no_session_restorer(),
-                        no_session_sign_out(),
+                        account_session_services(
+                            fixed_authenticator(Ok(authenticated_account())),
+                            no_session_restorer(),
+                            no_session_sign_out(),
+                            no_local_matrix_data(),
+                        ),
                         window,
                         cx,
                     )
@@ -78,9 +84,14 @@ fn restores_a_saved_account_before_showing_sign_in(cx: &mut TestAppContext) {
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Ok(discovery_result())),
-                    fixed_authenticator(Ok(authenticated_account())),
-                    fixed_session_restorer(Ok(Some(authenticated_account()))),
-                    fixed_session_sign_out(Ok(SignOutOutcome::new(RemoteSignOutStatus::Confirmed))),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        fixed_session_restorer(Ok(Some(authenticated_account()))),
+                        fixed_session_sign_out(Ok(SignOutOutcome::new(
+                            RemoteSignOutStatus::Confirmed,
+                        ))),
+                        available_local_matrix_data(Ok(())),
+                    ),
                     window,
                     cx,
                 )
@@ -131,6 +142,132 @@ fn restores_a_saved_account_before_showing_sign_in(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn confirms_local_data_removal_before_invoking_the_adapter(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (local_data, remove_calls) =
+        recording_local_matrix_data(LocalMatrixDataStatus::Available, Ok(()));
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(620., 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    fixed_discovery(Ok(discovery_result())),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        local_data,
+                    ),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("workspace test window should open")
+    });
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_all("matrix-request-local-data-removal").len(),
+            1
+        );
+        window.click("matrix-request-local-data-removal", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all("matrix-local-data-confirmation").len(), 1);
+        assert_eq!(
+            remove_calls.get(),
+            0,
+            "opening confirmation is non-destructive"
+        );
+        window.click("matrix-cancel-local-data-removal", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all("matrix-local-data-confirmation").len(), 0);
+        assert_eq!(remove_calls.get(), 0, "cancelling is non-destructive");
+        window.click("matrix-request-local-data-removal", cx);
+        window.render_frame(cx);
+        window.click("matrix-confirm-local-data-removal", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            remove_calls.get(),
+            0,
+            "adapter runs on the owned async task"
+        );
+        assert_eq!(
+            window
+                .find_by_label("Removing encrypted local Matrix data…")
+                .label(),
+            Some("Removing encrypted local Matrix data…")
+        );
+    })
+    .expect("confirmation flow should render");
+    cx.run_until_parked();
+    assert_eq!(remove_calls.get(), 1);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find_by_label("Local Matrix data was removed from this device")
+                .label(),
+            Some("Local Matrix data was removed from this device")
+        );
+    })
+    .expect("successful removal should render");
+}
+
+#[gpui_kit::test]
+fn reconfirms_a_failed_local_data_removal_before_retry(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (local_data, remove_calls) = recording_local_matrix_data(
+        LocalMatrixDataStatus::Available,
+        Err(LocalMatrixDataError::StorageUnavailable),
+    );
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(620., 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    fixed_discovery(Ok(discovery_result())),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        local_data,
+                    ),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("workspace test window should open")
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("matrix-request-local-data-removal", cx);
+        window.render_frame(cx);
+        window.click("matrix-confirm-local-data-removal", cx);
+    })
+    .expect("first confirmed removal should start");
+    cx.run_until_parked();
+    assert_eq!(remove_calls.get(), 1);
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("matrix-retry-local-data-removal").len(), 1);
+        window.click("matrix-retry-local-data-removal", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all("matrix-local-data-confirmation").len(), 1);
+        assert_eq!(remove_calls.get(), 1, "retry still requires confirmation");
+        window.click("matrix-confirm-local-data-removal", cx);
+    })
+    .expect("retry confirmation should render");
+    cx.run_until_parked();
+    assert_eq!(remove_calls.get(), 2);
+}
+
+#[gpui_kit::test]
 fn preserves_the_sign_in_path_after_a_restore_failure(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (window, _) = cx.update(|cx| {
@@ -139,9 +276,12 @@ fn preserves_the_sign_in_path_after_a_restore_failure(cx: &mut TestAppContext) {
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Ok(discovery_result())),
-                    fixed_authenticator(Ok(authenticated_account())),
-                    fixed_session_restorer(Err(SessionRestoreError::CorruptSession)),
-                    no_session_sign_out(),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        fixed_session_restorer(Err(SessionRestoreError::CorruptSession)),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
                     window,
                     cx,
                 )
@@ -174,9 +314,12 @@ fn checks_a_homeserver_without_blocking_the_workspace(cx: &mut TestAppContext) {
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Ok(discovery_result())),
-                    fixed_authenticator(Ok(authenticated_account())),
-                    no_session_restorer(),
-                    no_session_sign_out(),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
                     window,
                     cx,
                 )
@@ -232,9 +375,12 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
                     WorkspaceScreen::new(
                         demo_presentation(),
                         fixed_discovery(Ok(discovery_result())),
-                        authenticator,
-                        no_session_restorer(),
-                        no_session_sign_out(),
+                        account_session_services(
+                            authenticator,
+                            no_session_restorer(),
+                            no_session_sign_out(),
+                            no_local_matrix_data(),
+                        ),
                         window,
                         cx,
                     )
@@ -297,9 +443,12 @@ fn rejects_empty_credentials_without_calling_the_adapter(cx: &mut TestAppContext
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Ok(discovery_result())),
-                    authenticator,
-                    no_session_restorer(),
-                    no_session_sign_out(),
+                    account_session_services(
+                        authenticator,
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
                     window,
                     cx,
                 )
@@ -339,9 +488,12 @@ fn checking_another_server_cancels_password_sign_in(cx: &mut TestAppContext) {
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Ok(discovery_result())),
-                    authenticator,
-                    no_session_restorer(),
-                    no_session_sign_out(),
+                    account_session_services(
+                        authenticator,
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
                     window,
                     cx,
                 )
@@ -409,9 +561,12 @@ fn shows_safe_password_sign_in_failures(cx: &mut TestAppContext) {
                     WorkspaceScreen::new(
                         demo_presentation(),
                         fixed_discovery(Ok(discovery_result())),
-                        fixed_authenticator(Err(error)),
-                        no_session_restorer(),
-                        no_session_sign_out(),
+                        account_session_services(
+                            fixed_authenticator(Err(error)),
+                            no_session_restorer(),
+                            no_session_sign_out(),
+                            no_local_matrix_data(),
+                        ),
                         window,
                         cx,
                     )
@@ -457,9 +612,12 @@ fn shows_safe_homeserver_errors(cx: &mut TestAppContext) {
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Err(HomeserverDiscoveryError::InvalidInput)),
-                    fixed_authenticator(Ok(authenticated_account())),
-                    no_session_restorer(),
-                    no_session_sign_out(),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
                     window,
                     cx,
                 )
@@ -499,9 +657,12 @@ fn a_new_check_cancels_the_previous_request(cx: &mut TestAppContext) {
                 WorkspaceScreen::new(
                     demo_presentation(),
                     discovery,
-                    fixed_authenticator(Ok(authenticated_account())),
-                    no_session_restorer(),
-                    no_session_sign_out(),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
                     window,
                     cx,
                 )
@@ -563,9 +724,12 @@ fn shows_unavailable_and_unsupported_sign_in_methods(cx: &mut TestAppContext) {
                     WorkspaceScreen::new(
                         demo_presentation(),
                         fixed_discovery(Ok(result)),
-                        fixed_authenticator(Ok(authenticated_account())),
-                        no_session_restorer(),
-                        no_session_sign_out(),
+                        account_session_services(
+                            fixed_authenticator(Ok(authenticated_account())),
+                            no_session_restorer(),
+                            no_session_sign_out(),
+                            no_local_matrix_data(),
+                        ),
                         window,
                         cx,
                     )
@@ -639,6 +803,12 @@ struct FixedSessionRestorer(Result<Option<AuthenticatedAccount>, SessionRestoreE
 
 struct FixedSessionSignOut(Result<matrix_workspace_core::SignOutOutcome, SignOutError>);
 
+struct FixedLocalMatrixData {
+    status: LocalMatrixDataStatus,
+    removal: Result<(), LocalMatrixDataError>,
+    remove_calls: Rc<Cell<usize>>,
+}
+
 impl SessionRestorer for FixedSessionRestorer {
     fn restore(&self) -> SessionRestoreFuture {
         let result = self.0.clone();
@@ -649,6 +819,19 @@ impl SessionRestorer for FixedSessionRestorer {
 impl SessionSignOut for FixedSessionSignOut {
     fn sign_out(&self) -> SignOutFuture {
         let result = self.0;
+        Box::pin(async move { result })
+    }
+}
+
+impl LocalMatrixData for FixedLocalMatrixData {
+    fn status(&self) -> LocalMatrixDataStatusFuture {
+        let status = self.status;
+        Box::pin(async move { Ok(status) })
+    }
+
+    fn remove(&self) -> RemoveLocalMatrixDataFuture {
+        self.remove_calls.set(self.remove_calls.get() + 1);
+        let result = self.removal;
         Box::pin(async move { result })
     }
 }
@@ -726,6 +909,45 @@ fn no_session_restorer() -> Rc<dyn SessionRestorer> {
 
 fn no_session_sign_out() -> Rc<dyn SessionSignOut> {
     fixed_session_sign_out(Err(SignOutError::NoActiveSession))
+}
+
+fn account_session_services(
+    password_authenticator: Rc<dyn PasswordAuthenticator>,
+    session_restorer: Rc<dyn SessionRestorer>,
+    session_sign_out: Rc<dyn SessionSignOut>,
+    local_matrix_data: Rc<dyn LocalMatrixData>,
+) -> AccountSessionServices {
+    AccountSessionServices::new(
+        password_authenticator,
+        session_restorer,
+        session_sign_out,
+        local_matrix_data,
+    )
+}
+
+fn no_local_matrix_data() -> Rc<dyn LocalMatrixData> {
+    recording_local_matrix_data(LocalMatrixDataStatus::Absent, Ok(())).0
+}
+
+fn available_local_matrix_data(
+    removal: Result<(), LocalMatrixDataError>,
+) -> Rc<dyn LocalMatrixData> {
+    recording_local_matrix_data(LocalMatrixDataStatus::Available, removal).0
+}
+
+fn recording_local_matrix_data(
+    status: LocalMatrixDataStatus,
+    removal: Result<(), LocalMatrixDataError>,
+) -> (Rc<dyn LocalMatrixData>, Rc<Cell<usize>>) {
+    let remove_calls = Rc::new(Cell::new(0));
+    (
+        Rc::new(FixedLocalMatrixData {
+            status,
+            removal,
+            remove_calls: remove_calls.clone(),
+        }),
+        remove_calls,
+    )
 }
 
 fn fixed_session_sign_out(result: Result<SignOutOutcome, SignOutError>) -> Rc<dyn SessionSignOut> {

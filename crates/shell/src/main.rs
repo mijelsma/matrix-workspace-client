@@ -9,7 +9,7 @@ use gpui_kit::{AppContext as _, WindowOptions};
 use gpui_kit::{Bounds, Point, WindowBounds, px, size};
 #[cfg(not(target_family = "wasm"))]
 use matrix_workspace_client::ComponentGallery;
-use matrix_workspace_client::{WorkspaceScreen, demo_presentation};
+use matrix_workspace_client::{AccountSessionServices, WorkspaceScreen, demo_presentation};
 use matrix_workspace_matrix::{MatrixAccountSession, MatrixHomeserverDiscovery};
 
 #[cfg(not(target_family = "wasm"))]
@@ -38,7 +38,7 @@ fn run(mode: RunMode) {
             });
             match mode {
                 #[cfg(not(target_family = "wasm"))]
-                RunMode::Gallery => {
+                RunMode::Gallery | RunMode::GalleryNarrow => {
                     gpui_kit::open_window(mode.window_options(), cx, |window, cx| {
                         cx.new(|cx| ComponentGallery::new(window, cx))
                     })
@@ -51,9 +51,12 @@ fn run(mode: RunMode) {
                             WorkspaceScreen::new(
                                 demo_presentation(),
                                 Rc::new(MatrixHomeserverDiscovery),
-                                account_session.clone(),
-                                account_session.clone(),
-                                account_session,
+                                AccountSessionServices::new(
+                                    account_session.clone(),
+                                    account_session.clone(),
+                                    account_session.clone(),
+                                    account_session,
+                                ),
                                 window,
                                 cx,
                             )
@@ -93,14 +96,21 @@ enum RunMode {
     Narrow,
     #[cfg(not(target_family = "wasm"))]
     Gallery,
+    #[cfg(not(target_family = "wasm"))]
+    GalleryNarrow,
 }
 
 impl RunMode {
     #[cfg(not(target_family = "wasm"))]
     fn from_args() -> Self {
-        if std::env::args().any(|argument| argument == "--gallery") {
+        let arguments = std::env::args().collect::<Vec<_>>();
+        let gallery = arguments.iter().any(|argument| argument == "--gallery");
+        let narrow = arguments.iter().any(|argument| argument == "--narrow");
+        if gallery && narrow {
+            Self::GalleryNarrow
+        } else if gallery {
             Self::Gallery
-        } else if std::env::args().any(|argument| argument == "--narrow") {
+        } else if narrow {
             Self::Narrow
         } else {
             Self::Workspace
@@ -125,7 +135,8 @@ impl RunMode {
         let viewport = match self {
             Self::Workspace => size(px(1180.), px(800.)),
             Self::Narrow => size(px(620.), px(780.)),
-            Self::Gallery => size(px(1040.), px(820.)),
+            Self::Gallery => size(px(1040.), px(940.)),
+            Self::GalleryNarrow => size(px(620.), px(1000.)),
         };
 
         WindowOptions {

@@ -157,14 +157,19 @@ same-origin script can read both the record and passphrase. Secrets must never b
 rendered into the DOM/accessibility tree or emitted to logs and errors. Clearing
 the origin's site data removes the session record and SDK store. Missing or corrupt
 records produce a signed-out/error state and are not silently deleted or replaced;
-destructive data-removal policy belongs to #57 and #58.
+destructive browser data removal remains owned by #58.
 
-Ordinary sign-out first attempts Matrix remote logout, then removes the local
-session credential record and drops the active client while retaining the
-account-specific encrypted SDK store. A failed/revoked/offline remote request is
-reported as unconfirmed even when local sign-out succeeds. Destructive native or
-browser store removal is a separate, explicitly confirmed operation tracked by
-#57 and #58.
+Ordinary desktop sign-out first persists a non-secret locator containing the
+validated hashed account/store identity, then attempts Matrix remote logout,
+removes the local session credential record, and drops the active client while
+retaining the account-specific encrypted SDK store. A failed/revoked/offline
+remote request is reported as unconfirmed even when local sign-out succeeds.
+Desktop removal is a separate explicitly confirmed application operation: it is
+available only while signed out, reconstructs the path beneath the fixed SDK-store
+root from that locator, rejects corrupt identities and symlinks, runs deletion off
+the render path, and retains the locator after failure so a retry stays scoped to
+the same store. Missing store data is an idempotent success. Browser removal is a
+separate implementation owned by #58.
 
 ## Codebase health
 

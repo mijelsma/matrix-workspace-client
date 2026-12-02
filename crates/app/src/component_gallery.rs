@@ -5,7 +5,7 @@ use gpui_kit::{
     Context, Entity, FontWeight, IntoElement, Render, TestSupportExt as _, Window, div, prelude::*,
     px, rgb,
 };
-use matrix_workspace_core::AuthenticatedAccount;
+use matrix_workspace_core::{AuthenticatedAccount, RemoteSignOutStatus, SignOutOutcome};
 
 use crate::{
     WorkspaceStatus,
@@ -13,11 +13,12 @@ use crate::{
     demo_presentation,
     design::{
         components::{
-            SelectRoom, account_session_panel, composer, conversation_header, conversation_sidebar,
-            message_row, status_banner,
+            AccountSessionActions, SelectRoom, account_session_panel, composer,
+            conversation_header, conversation_sidebar, message_row, status_banner,
         },
         tokens::{breakpoint, color, radius, space, typography},
     },
+    local_matrix_data_state::LocalMatrixDataState,
 };
 
 pub struct ComponentGallery {
@@ -103,6 +104,47 @@ impl Render for ComponentGallery {
                     .child(swatch("Danger", color::DANGER)),
             ))
             .child(section(
+                "Authentication and local data",
+                div()
+                    .overflow_hidden()
+                    .rounded(px(radius::MD))
+                    .border_1()
+                    .border_color(rgb(color::BORDER))
+                    .child(account_session_panel(
+                        self.username.clone(),
+                        self.password.clone(),
+                        AccountSessionState::Authenticated(AuthenticatedAccount::new(
+                            "@alex:example.org".into(),
+                        )),
+                        LocalMatrixDataState::Absent,
+                        true,
+                        is_narrow,
+                        no_op_account_session_actions(),
+                    ))
+                    .child(account_session_panel(
+                        self.username.clone(),
+                        self.password.clone(),
+                        AccountSessionState::SignedOut(SignOutOutcome::new(
+                            RemoteSignOutStatus::Confirmed,
+                        )),
+                        LocalMatrixDataState::Available,
+                        true,
+                        is_narrow,
+                        no_op_account_session_actions(),
+                    ))
+                    .child(account_session_panel(
+                        self.username.clone(),
+                        self.password.clone(),
+                        AccountSessionState::SignedOut(SignOutOutcome::new(
+                            RemoteSignOutStatus::Confirmed,
+                        )),
+                        LocalMatrixDataState::ConfirmingRemoval,
+                        false,
+                        is_narrow,
+                        no_op_account_session_actions(),
+                    )),
+            ))
+            .child(section(
                 "Status states",
                 div()
                     .overflow_hidden()
@@ -127,25 +169,6 @@ impl Render for ComponentGallery {
                         workspace.selected_room().map(|room| room.id.clone()),
                         presentation.direct_messages().to_vec(),
                         no_op,
-                    )),
-            ))
-            .child(section(
-                "Authentication",
-                div()
-                    .overflow_hidden()
-                    .rounded(px(radius::MD))
-                    .border_1()
-                    .border_color(rgb(color::BORDER))
-                    .child(account_session_panel(
-                        self.username.clone(),
-                        self.password.clone(),
-                        AccountSessionState::Authenticated(AuthenticatedAccount::new(
-                            "@alex:example.org".into(),
-                        )),
-                        true,
-                        is_narrow,
-                        Rc::new(|_, _| {}),
-                        Rc::new(|_, _| {}),
                     )),
             ))
             .child(section(
@@ -212,4 +235,14 @@ fn swatch(label: &'static str, value: u32) -> impl IntoElement {
                 .text_size(px(typography::META))
                 .child(label),
         )
+}
+
+fn no_op_account_session_actions() -> AccountSessionActions {
+    AccountSessionActions {
+        submit_password: Rc::new(|_, _| {}),
+        sign_out: Rc::new(|_, _| {}),
+        request_local_data_removal: Rc::new(|_, _| {}),
+        cancel_local_data_removal: Rc::new(|_, _| {}),
+        confirm_local_data_removal: Rc::new(|_, _| {}),
+    }
 }

@@ -1,11 +1,14 @@
+mod account_session_services;
 mod account_session_state;
 mod component_gallery;
 mod demo;
 mod design;
 mod homeserver_connection_state;
+mod local_matrix_data_state;
 mod presentation;
 mod workspace_screen;
 
+pub use account_session_services::AccountSessionServices;
 pub use component_gallery::ComponentGallery;
 pub use demo::demo_presentation;
 pub use presentation::{DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus};

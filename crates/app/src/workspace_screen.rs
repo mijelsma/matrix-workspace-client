@@ -5,22 +5,26 @@ use gpui_kit::{
     Context, Entity, IntoElement, Render, Task, Window, div, prelude::*, px, rgb, size,
 };
 use matrix_workspace_core::{
-    HomeserverDiscovery, Message, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInRequest, SessionRestorer, SessionSignOut, WorkspaceSnapshot,
+    HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, Message,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInRequest, SessionSignOut,
+    WorkspaceSnapshot,
 };
 
 use crate::{
-    DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus,
+    AccountSessionServices, DirectMessageItem, MessageExtras, WorkspacePresentation,
+    WorkspaceStatus,
     account_session_state::AccountSessionState,
     design::{
         components::{
-            SelectRoom, SubmitPasswordSignIn, SubmitSignOut, account_session_panel, composer,
-            conversation_header, conversation_sidebar, homeserver_connection, message_row,
-            status_banner, workspace_rail,
+            AccountSessionActions, LocalDataAction, SelectRoom, SubmitPasswordSignIn,
+            SubmitSignOut, account_session_panel, composer, conversation_header,
+            conversation_sidebar, homeserver_connection, message_row, status_banner,
+            workspace_rail,
         },
         tokens::{breakpoint, color, radius, space, typography},
     },
     homeserver_connection_state::HomeserverConnectionState,
+    local_matrix_data_state::LocalMatrixDataState,
 };
 
 pub struct WorkspaceScreen {
@@ -45,6 +49,9 @@ pub struct WorkspaceScreen {
     _session_restore_request: Option<Task<()>>,
     session_sign_out: Rc<dyn SessionSignOut>,
     sign_out_request: Option<Task<()>>,
+    local_matrix_data: Rc<dyn LocalMatrixData>,
+    local_matrix_data_state: LocalMatrixDataState,
+    local_data_removal_request: Option<Task<()>>,
     password_request: Option<Task<()>>,
     password_request_id: u64,
 }
@@ -53,12 +60,16 @@ impl WorkspaceScreen {
     pub fn new(
         presentation: WorkspacePresentation,
         homeserver_discovery: Rc<dyn HomeserverDiscovery>,
-        password_authenticator: Rc<dyn PasswordAuthenticator>,
-        session_restorer: Rc<dyn SessionRestorer>,
-        session_sign_out: Rc<dyn SessionSignOut>,
+        account_session_services: AccountSessionServices,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let AccountSessionServices {
+            password_authenticator,
+            session_restorer,
+            session_sign_out,
+            local_matrix_data,
+        } = account_session_services;
         let WorkspacePresentation {
             workspace,
             workspace_subtitle,
@@ -83,13 +94,20 @@ impl WorkspaceScreen {
                 .placeholder("Password")
                 .masked(true)
         });
+        let local_data_status = local_matrix_data.clone();
         let session_restore_request = Some(cx.spawn(async move |screen, cx| {
             let result = session_restorer.restore().await;
+            let local_data_result = local_data_status.status().await;
             let _ = screen.update(cx, |screen, cx| {
                 screen.account_session_state = match result {
                     Ok(Some(account)) => AccountSessionState::Authenticated(account),
                     Ok(None) => AccountSessionState::Idle,
                     Err(error) => AccountSessionState::RestoreFailed(error),
+                };
+                screen.local_matrix_data_state = match local_data_result {
+                    Ok(LocalMatrixDataStatus::Absent) => LocalMatrixDataState::Absent,
+                    Ok(LocalMatrixDataStatus::Available) => LocalMatrixDataState::Available,
+                    Err(error) => LocalMatrixDataState::RemovalFailed(error),
                 };
                 cx.notify();
             });
@@ -116,6 +134,9 @@ impl WorkspaceScreen {
             _session_restore_request: session_restore_request,
             session_sign_out,
             sign_out_request: None,
+            local_matrix_data,
+            local_matrix_data_state: LocalMatrixDataState::Checking,
+            local_data_removal_request: None,
             password_request: None,
             password_request_id: 0,
         }
@@ -226,13 +247,67 @@ impl WorkspaceScreen {
         self.account_session_state = AccountSessionState::SigningOut;
         cx.notify();
         let session_sign_out = self.session_sign_out.clone();
+        let local_matrix_data = self.local_matrix_data.clone();
         self.sign_out_request = Some(cx.spawn(async move |screen, cx| {
             let result = session_sign_out.sign_out().await;
+            let local_data_result = if result.is_ok() {
+                Some(local_matrix_data.status().await)
+            } else {
+                None
+            };
             let _ = screen.update(cx, |screen, cx| {
                 screen.sign_out_request = None;
                 screen.account_session_state = match result {
-                    Ok(outcome) => AccountSessionState::SignedOut(outcome),
+                    Ok(outcome) => {
+                        screen.local_matrix_data_state = match local_data_result
+                            .unwrap_or(Err(LocalMatrixDataError::StorageUnavailable))
+                        {
+                            Ok(LocalMatrixDataStatus::Absent) => LocalMatrixDataState::Absent,
+                            Ok(LocalMatrixDataStatus::Available) => LocalMatrixDataState::Available,
+                            Err(error) => LocalMatrixDataState::RemovalFailed(error),
+                        };
+                        AccountSessionState::SignedOut(outcome)
+                    }
                     Err(error) => AccountSessionState::SignOutFailed(account, error),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    fn request_local_data_removal(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.local_matrix_data_state,
+            LocalMatrixDataState::Available | LocalMatrixDataState::RemovalFailed(_)
+        ) {
+            self.local_matrix_data_state = LocalMatrixDataState::ConfirmingRemoval;
+            cx.notify();
+        }
+    }
+
+    fn cancel_local_data_removal(&mut self, cx: &mut Context<Self>) {
+        if self.local_matrix_data_state == LocalMatrixDataState::ConfirmingRemoval {
+            self.local_matrix_data_state = LocalMatrixDataState::Available;
+            cx.notify();
+        }
+    }
+
+    fn remove_local_data(&mut self, cx: &mut Context<Self>) {
+        if self.local_data_removal_request.is_some()
+            || self.local_matrix_data_state != LocalMatrixDataState::ConfirmingRemoval
+        {
+            return;
+        }
+        self.local_matrix_data_state = LocalMatrixDataState::Removing;
+        cx.notify();
+        let local_matrix_data = self.local_matrix_data.clone();
+        self.local_data_removal_request = Some(cx.spawn(async move |screen, cx| {
+            let result = local_matrix_data.remove().await;
+            let _ = screen.update(cx, |screen, cx| {
+                screen.local_data_removal_request = None;
+                screen.local_matrix_data_state = match result {
+                    Ok(()) => LocalMatrixDataState::Removed,
+                    Err(error) => LocalMatrixDataState::RemovalFailed(error),
                 };
                 cx.notify();
             });
@@ -280,8 +355,16 @@ impl Render for WorkspaceScreen {
                 | AccountSessionState::SigningOut
                 | AccountSessionState::SignOutFailed(_, _)
         );
+        let local_data_action_active = matches!(
+            self.local_matrix_data_state,
+            LocalMatrixDataState::ConfirmingRemoval | LocalMatrixDataState::Removing
+        );
         let show_account_session = password_sign_in_available
-            || !matches!(self.account_session_state, AccountSessionState::Idle);
+            || !matches!(self.account_session_state, AccountSessionState::Idle)
+            || !matches!(
+                self.local_matrix_data_state,
+                LocalMatrixDataState::Checking | LocalMatrixDataState::Absent
+            );
         let entity = cx.entity();
         let on_select: SelectRoom = Rc::new(move |room_id, window, cx| {
             entity.update(cx, |screen, cx| screen.select_room(room_id, window, cx));
@@ -299,6 +382,21 @@ impl Render for WorkspaceScreen {
         let on_sign_out: SubmitSignOut = Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
             entity.update(cx, |screen, cx| screen.sign_out(cx));
         });
+        let entity = cx.entity();
+        let on_request_local_data_removal: LocalDataAction =
+            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                entity.update(cx, |screen, cx| screen.request_local_data_removal(cx));
+            });
+        let entity = cx.entity();
+        let on_cancel_local_data_removal: LocalDataAction =
+            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                entity.update(cx, |screen, cx| screen.cancel_local_data_removal(cx));
+            });
+        let entity = cx.entity();
+        let on_confirm_local_data_removal: LocalDataAction =
+            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                entity.update(cx, |screen, cx| screen.remove_local_data(cx));
+            });
 
         div()
             .id("workspace-shell")
@@ -365,23 +463,34 @@ impl Render for WorkspaceScreen {
                                 is_narrow,
                             ))
                             .children(self.status.map(status_banner))
-                            .when(!session_restoring && !session_account_active, |pane| {
-                                pane.child(homeserver_connection(
-                                    self.homeserver_input.clone(),
-                                    self.homeserver_state.clone(),
-                                    is_narrow,
-                                    on_connect,
-                                ))
-                            })
+                            .when(
+                                !session_restoring
+                                    && !session_account_active
+                                    && !local_data_action_active,
+                                |pane| {
+                                    pane.child(homeserver_connection(
+                                        self.homeserver_input.clone(),
+                                        self.homeserver_state.clone(),
+                                        is_narrow,
+                                        on_connect,
+                                    ))
+                                },
+                            )
                             .children(show_account_session.then(|| {
                                 account_session_panel(
                                     self.username_input.clone(),
                                     self.password_input.clone(),
                                     self.account_session_state.clone(),
-                                    password_sign_in_available,
+                                    self.local_matrix_data_state,
+                                    password_sign_in_available && !local_data_action_active,
                                     is_narrow,
-                                    on_password_sign_in,
-                                    on_sign_out,
+                                    AccountSessionActions {
+                                        submit_password: on_password_sign_in,
+                                        sign_out: on_sign_out,
+                                        request_local_data_removal: on_request_local_data_removal,
+                                        cancel_local_data_removal: on_cancel_local_data_removal,
+                                        confirm_local_data_removal: on_confirm_local_data_removal,
+                                    },
                                 )
                             }))
                             .child(if messages.is_empty() {

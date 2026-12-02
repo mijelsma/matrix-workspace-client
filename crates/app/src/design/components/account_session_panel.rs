@@ -10,26 +10,44 @@ use gpui_kit::{
     rgb,
 };
 use matrix_workspace_core::{
-    PasswordSignInError, RemoteSignOutStatus, SessionRestoreError, SignOutError,
+    LocalMatrixDataError, PasswordSignInError, RemoteSignOutStatus, SessionRestoreError,
+    SignOutError,
 };
 
 use crate::{
     account_session_state::AccountSessionState,
-    design::tokens::{color, space, typography},
+    design::tokens::{color, radius, space, typography},
+    local_matrix_data_state::LocalMatrixDataState,
 };
 
 pub type SubmitPasswordSignIn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type SubmitSignOut = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type LocalDataAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub(crate) struct AccountSessionActions {
+    pub(crate) submit_password: SubmitPasswordSignIn,
+    pub(crate) sign_out: SubmitSignOut,
+    pub(crate) request_local_data_removal: LocalDataAction,
+    pub(crate) cancel_local_data_removal: LocalDataAction,
+    pub(crate) confirm_local_data_removal: LocalDataAction,
+}
 
 pub fn account_session_panel(
     username: Entity<InputState>,
     password: Entity<InputState>,
     state: AccountSessionState,
+    local_data_state: LocalMatrixDataState,
     password_sign_in_available: bool,
     narrow: bool,
-    on_submit: SubmitPasswordSignIn,
-    on_sign_out: SubmitSignOut,
+    actions: AccountSessionActions,
 ) -> impl IntoElement {
+    let AccountSessionActions {
+        submit_password: on_submit,
+        sign_out: on_sign_out,
+        request_local_data_removal: on_request_local_data_removal,
+        cancel_local_data_removal: on_cancel_local_data_removal,
+        confirm_local_data_removal: on_confirm_local_data_removal,
+    } = actions;
     let signing_in = state == AccountSessionState::SigningIn;
     let restoring = state == AccountSessionState::Restoring;
     let authenticated = matches!(
@@ -127,6 +145,133 @@ pub fn account_session_panel(
                 ),
             )
         })
+        .when(!authenticated && !signing_out, |panel| {
+            panel.children(local_data_controls(
+                local_data_state,
+                on_request_local_data_removal,
+                on_cancel_local_data_removal,
+                on_confirm_local_data_removal,
+            ))
+        })
+}
+
+fn local_data_controls(
+    state: LocalMatrixDataState,
+    on_request: LocalDataAction,
+    on_cancel: LocalDataAction,
+    on_confirm: LocalDataAction,
+) -> Option<gpui_kit::AnyElement> {
+    match state {
+        LocalMatrixDataState::Checking | LocalMatrixDataState::Absent => None,
+        LocalMatrixDataState::Available => Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(space::XS))
+                .child(
+                    div()
+                        .text_size(px(typography::SECTION))
+                        .text_color(rgb(color::TEXT_MUTED))
+                        .child("Encrypted Matrix data is still stored for the last signed-out account."),
+                )
+                .child(
+                    Button::new("matrix-request-local-data-removal")
+                        .danger()
+                        .label("Remove local data…")
+                        .on_click(move |_, window, cx| on_request(window, cx)),
+                )
+                .into_any_element(),
+        ),
+        LocalMatrixDataState::ConfirmingRemoval => Some(
+            div()
+                .id("matrix-local-data-confirmation")
+                .test_support()
+                .p(px(space::SM))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(space::SM))
+                .rounded(px(radius::SM))
+                .bg(rgb(color::DANGER_SOFT))
+                .text_size(px(typography::SECTION))
+                .text_color(rgb(color::DANGER))
+                .child("Permanently remove the encrypted local Matrix data for the last signed-out account? This cannot be undone.")
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(space::SM))
+                        .child(
+                            Button::new("matrix-cancel-local-data-removal")
+                                .label("Cancel")
+                                .on_click(move |_, window, cx| on_cancel(window, cx)),
+                        )
+                        .child(
+                            Button::new("matrix-confirm-local-data-removal")
+                                .danger()
+                                .label("Remove data")
+                                .on_click(move |_, window, cx| on_confirm(window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        ),
+        LocalMatrixDataState::Removing => Some(
+            div()
+                .id("matrix-local-data-removing-status")
+                .test_support()
+                .role(Role::Status)
+                .aria_label("Removing encrypted local Matrix data…")
+                .text_size(px(typography::SECTION))
+                .text_color(rgb(color::ACCENT))
+                .child("Removing encrypted local Matrix data…")
+                .into_any_element(),
+        ),
+        LocalMatrixDataState::Removed => Some(
+            div()
+                .id("matrix-local-data-removed-status")
+                .test_support()
+                .role(Role::Status)
+                .aria_label("Local Matrix data was removed from this device")
+                .text_size(px(typography::SECTION))
+                .text_color(rgb(color::SUCCESS))
+                .child("Local Matrix data was removed from this device.")
+                .into_any_element(),
+        ),
+        LocalMatrixDataState::RemovalFailed(error) => Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(space::XS))
+                .text_size(px(typography::SECTION))
+                .text_color(rgb(color::DANGER))
+                .child(local_data_error_message(error))
+                .child(
+                    Button::new("matrix-retry-local-data-removal")
+                        .danger()
+                        .label("Try again")
+                        .on_click(move |_, window, cx| on_request(window, cx)),
+                )
+                .into_any_element(),
+        ),
+    }
+}
+
+fn local_data_error_message(error: LocalMatrixDataError) -> &'static str {
+    match error {
+        LocalMatrixDataError::ActiveSession => {
+            "Sign out before removing encrypted local Matrix data"
+        }
+        LocalMatrixDataError::CorruptRecord => {
+            "The saved local-data record is invalid. No Matrix data was removed"
+        }
+        LocalMatrixDataError::StorageUnavailable => {
+            "Local Matrix data could not be removed. It was kept so you can try again"
+        }
+        LocalMatrixDataError::UnsupportedPlatform => {
+            "Local Matrix data removal is not available on this platform yet"
+        }
+    }
 }
 
 fn status_content(state: &AccountSessionState) -> (&'static str, String, u32) {
@@ -168,6 +313,9 @@ fn status_content(state: &AccountSessionState) -> (&'static str, String, u32) {
             "!",
             match error {
                 SignOutError::NoActiveSession => "There is no active Matrix session to sign out",
+                SignOutError::LocalDataRetentionFailed => {
+                    "Local Matrix data could not be preserved safely. Nothing was removed; try signing out again"
+                }
                 SignOutError::LocalCredentialRemovalFailed => {
                     "Local session credentials could not be removed. Try signing out again"
                 }

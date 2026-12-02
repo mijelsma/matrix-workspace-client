@@ -4,33 +4,35 @@
 
 - Parent: [#5 Sign in and manage the user profile](https://github.com/mijelsma/matrix-workspace-client/issues/5)
 - Epic: [#55 Sign out without silently deleting local Matrix data](https://github.com/mijelsma/matrix-workspace-client/issues/55)
-- Issue: [#56 Sign out while keeping local Matrix data](https://github.com/mijelsma/matrix-workspace-client/issues/56)
-- Next: [#57 Remove local Matrix data on desktop](https://github.com/mijelsma/matrix-workspace-client/issues/57)
+- Issue: [#57 Remove local Matrix data on desktop](https://github.com/mijelsma/matrix-workspace-client/issues/57)
+- Next: [#58 Remove local Matrix data in the browser](https://github.com/mijelsma/matrix-workspace-client/issues/58)
 - Integration: temporary pre-0.1.0 direct-to-`main` workflow; no pull request.
 
-The focused slice adds ordinary sign-out to the existing account-session owner.
-It attempts remote Matrix logout, removes the native/browser session credential
-record, drops the active client, and deliberately leaves the encrypted SDK/crypto
-store intact. Revoked or offline remote sessions become an explicit
-`NotConfirmed` local-sign-out outcome instead of a false success. Destructive
-desktop and browser data removal remain separate #57/#58 actions with confirmation.
+The focused slice adds confirmed desktop data removal to the existing
+account-session owner. Before ordinary desktop sign-out removes credentials, a
+non-secret validated account/store locator is retained. A signed-out user can then
+open a separate warning, cancel without side effects, or confirm deletion of only
+that exact encrypted SDK store on a blocking worker. Corrupt identities, symlinks,
+and active sessions are rejected; missing data succeeds idempotently; partial
+failure keeps the locator for retry. Browser IndexedDB removal remains #58.
 
 ## Verification state
 
-- 47 focused core, Matrix, and GPUI tests pass. They cover remote-confirmed
-  and revoked-session local logout, credential removal with retained SDK data,
-  repeated sign-out rejection, deterministic browser record save/reuse/replacement,
-  missing/corrupt/unavailable and cross-account rejection, native SDK-store
-  reopen/restore, startup UI states,
-  desktop/narrow behavior, masked-input privacy, and request cancellation.
+- 55 focused core, Matrix, and GPUI tests pass; two explicit macOS process-restart
+  helpers remain ignored by the normal run. New coverage proves confirmation and
+  cancellation, active-session rejection, exact store isolation, corrupt locator
+  rejection, missing-data idempotence, partial failure with retained locator, and
+  retry, and rejection of a valid locator for a different active account. Existing
+  sign-in, restoration, sign-out, browser-record, responsive UI, masked-input, and
+  cancellation coverage remains green.
 - An explicit ignored macOS integration test signed in against a synthetic
   homeserver, persisted the session through a unique real Keychain entry and
   encrypted SDK store, then restored that same user/store in a fresh test process.
   The isolated Keychain record and temporary data directory were removed.
 - Formatting, affected-crate Clippy with warnings denied, stable
-  `wasm32-unknown-unknown` shell compilation with warnings denied, and the Cargo
-  dependency-direction test passed. Automatic CI and the complete release gate
-  remain paused.
+  `wasm32-unknown-unknown` shell compilation with warnings denied, and all four
+  Cargo dependency-direction tests passed. Automatic CI and the complete release
+  gate remain paused.
 - Local Windows/Linux cross-target compilation was attempted but could not start
   the target C build because `x86_64-w64-mingw32-gcc` and
   `x86_64-linux-gnu-gcc` are not installed on this macOS host. No CI workflow was
@@ -43,10 +45,12 @@ desktop and browser data removal remain separate #57/#58 actions with confirmati
   inspected before and after a hard reload. With no saved account, both starts
   completed restoration into the existing homeserver-connect state without a
   stale loader or layout regression. The temporary server/profile were removed.
-- The updated component gallery was run on macOS and the authenticated account
-  state plus ordinary `Sign out` control were visually inspected. The action is
-  clearly separate from destructive data removal and fits the shared account panel.
+- The updated component gallery was run on macOS at 1040 px and 620 px widths.
+  The signed-in, retained-data, and confirmation states were visually inspected:
+  the narrow form stacks without horizontal clipping, destructive controls remain
+  separate from sign-in/sign-out, and the warning exposes distinct Cancel and
+  Remove data actions. Headless GPUI interaction also exercised the confirmation.
 
 Review is self-review unless a separate reviewer is explicitly recorded. Continue
-with #55 through the same account-session owner; do not make corrupt-record
-recovery silently delete SDK/crypto data.
+with #58 through the same account-session owner and validated-identity invariant;
+do not make corrupt-record recovery silently delete SDK/crypto data.
