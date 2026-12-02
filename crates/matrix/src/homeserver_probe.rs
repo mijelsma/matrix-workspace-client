@@ -1,6 +1,7 @@
-use matrix_sdk::{Client, ClientBuildError, ruma::ServerName};
+use matrix_sdk::{Client, ClientBuildError};
 use thiserror::Error;
-use url::{Host, Url};
+
+use crate::homeserver_input::validate_homeserver_input;
 
 /// Credential-free information proven while resolving a Matrix homeserver.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -37,7 +38,8 @@ pub enum HomeserverProbeError {
 
 /// Resolves and validates a Matrix homeserver without authenticating a user.
 pub async fn probe_homeserver(input: &str) -> Result<HomeserverProbeResult, HomeserverProbeError> {
-    let server = validate_input(input)?;
+    let server =
+        validate_homeserver_input(input).map_err(|_| HomeserverProbeError::InvalidInput)?;
     let client = Client::builder()
         .server_name_or_homeserver_url(server)
         .build()
@@ -56,47 +58,6 @@ pub async fn probe_homeserver(input: &str) -> Result<HomeserverProbeResult, Home
             .map(|version| version.as_str().unwrap_or("v1.0").to_owned())
             .collect(),
     })
-}
-
-fn validate_input(input: &str) -> Result<&str, HomeserverProbeError> {
-    let input = input.trim();
-    if input.is_empty() || input.chars().any(char::is_control) {
-        return Err(HomeserverProbeError::InvalidInput);
-    }
-
-    if let Ok(url) = Url::parse(input) {
-        validate_url(&url)?;
-    } else {
-        ServerName::parse(input).map_err(|_| HomeserverProbeError::InvalidInput)?;
-    }
-
-    Ok(input)
-}
-
-fn validate_url(url: &Url) -> Result<(), HomeserverProbeError> {
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !matches!(url.path(), "" | "/")
-    {
-        return Err(HomeserverProbeError::InvalidInput);
-    }
-
-    match url.scheme() {
-        "https" => Ok(()),
-        "http" if is_loopback(url.host()) => Ok(()),
-        _ => Err(HomeserverProbeError::InvalidInput),
-    }
-}
-
-fn is_loopback(host: Option<Host<&str>>) -> bool {
-    match host {
-        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    }
 }
 
 fn classify_build_error(error: ClientBuildError) -> HomeserverProbeError {
