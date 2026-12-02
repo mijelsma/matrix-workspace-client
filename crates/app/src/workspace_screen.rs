@@ -2,7 +2,8 @@ use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, Task, Window, div, prelude::*, px, rgb, size,
+    Context, Entity, IntoElement, Render, Task, TestSupportExt as _, Window, div, prelude::*, px,
+    rgb, size,
 };
 use matrix_workspace_core::{
     HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, Message,
@@ -498,6 +499,7 @@ impl Render for WorkspaceScreen {
                             } else {
                                 div()
                                     .id("timeline")
+                                    .test_support()
                                     .min_h(px(0.))
                                     .flex_1()
                                     .bg(rgb(color::SURFACE))

@@ -2,23 +2,24 @@ use std::{cell::Cell, future::pending, rc::Rc};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AppContext as _, Bounds, ClipboardItem, ElementInputHandler, Point, TestAppContext,
-    WindowBounds, WindowOptions,
+    AppContext as _, Bounds, ClipboardItem, ElementInputHandler, Point, ScrollDelta,
+    TestAppContext, WindowBounds, WindowOptions,
     base::TextSelection,
     component::input::Copy,
     point, px, size,
     test::{TestInput, TestQueryExt as _, TestWindowExt as _},
 };
 use matrix_workspace_client::{
-    AccountSessionServices, ComponentGallery, WorkspaceScreen, demo_presentation,
+    AccountSessionServices, ComponentGallery, WorkspacePresentation, WorkspaceScreen,
+    demo_presentation,
 };
 use matrix_workspace_core::{
     AuthenticatedAccount, HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
     HomeserverDiscoveryResult, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
-    SignOutFuture, SignOutOutcome,
+    LocalMatrixDataStatusFuture, Message, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
+    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -199,6 +200,72 @@ fn selects_message_text_and_composes_multiline_unicode(cx: &mut TestAppContext) 
         );
     })
     .expect("composer input should remain interactive");
+}
+
+#[gpui_kit::test]
+fn keeps_large_variable_height_timelines_bounded_while_scrolling(cx: &mut TestAppContext) {
+    const MESSAGE_COUNT: usize = 1_000;
+
+    cx.update(gpui_kit::init);
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    large_timeline_presentation(MESSAGE_COUNT),
+                    fixed_discovery(Ok(discovery_result())),
+                    account_session_services(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        no_session_restorer(),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                    ),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("large-timeline test window should open")
+    });
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let initially_mounted = mounted_message_indices(window, MESSAGE_COUNT);
+        assert!(initially_mounted.contains(&0));
+        assert!(
+            initially_mounted.len() < 20,
+            "the initial frame should mount a bounded visible range, got {} rows",
+            initially_mounted.len(),
+        );
+        assert!(window.try_find(("message-content", 500usize)).is_none());
+
+        window.scroll(
+            "timeline",
+            ScrollDelta::Pixels(point(px(0.), px(-25_000.))),
+            cx,
+        );
+        window.render_frame(cx);
+
+        let deeply_mounted = mounted_message_indices(window, MESSAGE_COUNT);
+        assert!(
+            deeply_mounted.len() < 20,
+            "a deep frame should keep a bounded visible range, got {} rows",
+            deeply_mounted.len(),
+        );
+        assert!(
+            deeply_mounted.iter().any(|index| *index > 100),
+            "a deep scroll should render messages well beyond the initial range",
+        );
+        assert!(window.try_find(("message-content", 0usize)).is_none());
+
+        window.render_frame(cx);
+        assert_eq!(
+            mounted_message_indices(window, MESSAGE_COUNT),
+            deeply_mounted,
+            "an ordinary rerender should preserve the visible timeline range",
+        );
+    })
+    .expect("large timeline should remain scrollable");
 }
 
 #[gpui_kit::test]
@@ -899,6 +966,50 @@ fn renders_the_component_gallery(cx: &mut TestAppContext) {
         assert_eq!(window.find_all("account-session").len(), 1);
     })
     .expect("gallery frame should render");
+}
+
+fn large_timeline_presentation(message_count: usize) -> WorkspacePresentation {
+    let messages = (0..message_count)
+        .map(|index| {
+            let body = match index % 3 {
+                0 => format!("Short synthetic message {index}."),
+                1 => format!(
+                    "Medium synthetic message {index}. {}",
+                    "This line exercises variable row measurement. ".repeat(4),
+                ),
+                _ => format!(
+                    "Long synthetic message {index}. {}",
+                    "This longer content wraps across several lines in the timeline. ".repeat(12),
+                ),
+            };
+            Message::new(
+                format!("$large-{index}"),
+                format!("Member {}", index % 12),
+                "10:24",
+                body,
+            )
+        })
+        .collect();
+    let workspace = WorkspaceSnapshot::new(
+        "Scale test",
+        vec![Room::new(
+            "large-room",
+            "large-room",
+            "Synthetic variable-height timeline",
+            0,
+            messages,
+        )],
+        Some("large-room".into()),
+    )
+    .expect("large timeline fixture should select its room");
+
+    WorkspacePresentation::new(workspace)
+}
+
+fn mounted_message_indices(window: &mut gpui_kit::Window, message_count: usize) -> Vec<usize> {
+    (0..message_count)
+        .filter(|index| window.try_find(("message-content", *index)).is_some())
+        .collect()
 }
 
 fn window_options(width: f32, height: f32) -> WindowOptions {
