@@ -1,0 +1,146 @@
+use gpui_kit::component::text::TextView;
+use gpui_kit::{FontWeight, IntoElement, Pixels, div, prelude::*, px, rgb};
+use matrix_workspace_core::Message;
+
+use crate::{
+    MessageExtras,
+    design::tokens::{color, dimension, radius, space, typography},
+};
+
+pub fn message_row(
+    index: usize,
+    message: Message,
+    extras: MessageExtras,
+    narrow: bool,
+    row_width: Pixels,
+) -> impl IntoElement {
+    let (avatar_background, avatar_text) = avatar_colors(index);
+    let sender_initials = initials(&message.sender);
+    let horizontal_padding = if narrow { space::LG } else { space::XXL } * 2.;
+    let available_body_width = row_width - px(horizontal_padding + dimension::AVATAR + space::MD);
+    let body_width = available_body_width.min(px(760.));
+    let mut content = div()
+        .w(available_body_width)
+        .max_w(available_body_width)
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .gap(px(space::XS))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::SM))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(typography::BODY))
+                        .child(message.sender),
+                )
+                .child(
+                    div()
+                        .text_size(px(typography::META))
+                        .text_color(rgb(color::TEXT_MUTED))
+                        .child(message.timestamp),
+                ),
+        )
+        .child(
+            TextView::markdown(("message-body", index), message.body)
+                .selectable(true)
+                .scrollable(false)
+                .w(body_width)
+                .max_w(body_width)
+                .min_w(px(0.))
+                .whitespace_normal()
+                .text_size(px(typography::BODY))
+                .line_height(px(21.)),
+        );
+
+    if !extras.reactions.is_empty() {
+        content = content.child(
+            div()
+                .mt(px(space::XS))
+                .flex()
+                .gap(px(space::SM))
+                .children(extras.reactions.into_iter().map(reaction)),
+        );
+    }
+
+    if let Some(summary) = extras.thread_summary {
+        content = content.child(
+            div()
+                .mt(px(space::XS))
+                .text_color(rgb(color::ACCENT))
+                .text_size(px(typography::META))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(summary),
+        );
+    }
+
+    div()
+        .id(("message", index))
+        .h_full()
+        .min_w(px(0.))
+        .px(px(if narrow { space::LG } else { space::XXL }))
+        .py(px(space::MD))
+        .flex()
+        .gap(px(space::MD))
+        .hover(|style| style.bg(rgb(color::SURFACE_HOVER)))
+        .child(
+            div()
+                .size(px(dimension::AVATAR))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(radius::MD))
+                .bg(rgb(avatar_background))
+                .text_color(rgb(avatar_text))
+                .text_size(px(typography::BODY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(sender_initials),
+        )
+        .child(content)
+}
+
+pub fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|part| part.chars().next())
+        .take(2)
+        .collect()
+}
+
+fn avatar_colors(index: usize) -> (u32, u32) {
+    const COLORS: [(u32, u32); 4] = [
+        (color::AVATAR_BLUE, color::AVATAR_BLUE_TEXT),
+        (color::AVATAR_GOLD, color::AVATAR_GOLD_TEXT),
+        (color::AVATAR_GREEN, color::AVATAR_GREEN_TEXT),
+        (color::AVATAR_LILAC, color::AVATAR_LILAC_TEXT),
+    ];
+    COLORS[index % COLORS.len()]
+}
+
+fn reaction(label: String) -> impl IntoElement {
+    div()
+        .h(px(24.))
+        .px(px(space::SM))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(color::BORDER))
+        .bg(rgb(color::SURFACE_SUBTLE))
+        .text_size(px(typography::META))
+        .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_initials_from_the_first_two_words() {
+        assert_eq!(initials("Maya Chen"), "MC");
+        assert_eq!(initials("Riley"), "R");
+    }
+}

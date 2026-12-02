@@ -12,9 +12,15 @@ requirement or claim verification that did not happen.
   without product approval.
 - Keep domain and application code independent of GPUI and concrete
   infrastructure. UI code must not call Matrix SDK or ORM APIs directly.
+- Treat the Slack-inspired workspace character as a 0.1.0 product requirement.
+  Read `docs/design/ui-direction.md` for UI work; reuse its tokens and components,
+  exercise desktop and narrow layouts, and never call compilation visual review.
 - Search before adding code. Give behavior one clear owner; refactor an existing
   implementation when it fits. Do not add near-copies, workaround flags,
   speculative abstractions, forwarding layers, god objects, or dumping grounds.
+- Keep modules and components cohesive. Give each significant public struct,
+  trait, model, or enum its own clearly named file; small private supporting
+  types, associated implementations, and related tests may remain together.
 - Keep one source of truth per state category. Separate ephemeral UI,
   application, persisted, and Matrix SDK-owned state. Own async cancellation,
   subscriptions, stale results, and cleanup; never block rendering.
@@ -39,6 +45,10 @@ Detailed architecture and health rules are in
 - GitHub Issues and Milestones are the sole planning system. Search issues and
   PRs before creating work; every non-trivial change needs one focused issue with
   outcome, scope, acceptance criteria, dependencies, exclusions, and verification.
+- Broad roadmap issues are parents, not automatically executable tasks. Before
+  implementing one, split it into focused child issues where needed, preserve
+  parent acceptance coverage, and identify the next unblocked vertical slice.
+  Do not silently drop release requirements while splitting work.
 - Use `feat/<issue>-description`, `fix/<issue>-description`,
   `refactor/<issue>-description`, or `chore/<issue>-description` from the correct
   base. Use Conventional Commits with `(#<issue>)` and open a linked draft PR to
@@ -50,7 +60,28 @@ Detailed architecture and health rules are in
   problems, material technical debt, and platform blockers as actionable issues.
   Include evidence and verification; do not file speculative spam.
 - After every push, inspect actual CI and review results, fix actionable findings,
-  and update the PR. Use bounded retries; never rerun an unchanged failure.
+  and update the PR. Use bounded retries; fix deterministic failures before
+  retrying. An infrastructure/flaky-test retry needs a stated reason and limit.
+
+## Mandatory execution and review gates
+
+- Every implementation task must read and apply `matrix-architecture` and
+  `matrix-verify`, including ordinary features and bug fixes. Every UI task must
+  also read and apply `matrix-ui`.
+- `matrix-issue-to-pr` and `matrix-full-stop` must explicitly compose those gates.
+  `matrix-follow-pr` must reapply affected gates after fixes. A routing-table
+  entry alone is not evidence that the procedures are implemented or followed.
+- Before adding code, search for existing behavior and its owner. Before review,
+  inspect the entire diff and affected callers; account for reuse, new
+  abstractions/dependencies, removed obsolete code, and remaining debt.
+- In each PR, briefly record those codebase-health findings and link significant
+  unrelated debt to an issue. Do not mark the change ready with known duplication,
+  dead code, or unfinished refactoring introduced by the change.
+- Use separate reviewer context when available. Record whether review was
+  independent or self-review; absence of posted review findings is not proof
+  that a review happened.
+- Verify referenced skill files and check implementations, not merely their
+  existence or Markdown structure. Report missing behavior as a workflow gap.
 
 ## Required checks
 
@@ -60,12 +91,20 @@ Before requesting review, run:
 cargo xtask ci
 ```
 
-This runs formatting, Clippy with warnings denied, workspace tests, skill/router
-validation, stable-Rust WASM compilation, and Cargo dependency-boundary checks.
+The required gate covers formatting, Clippy with warnings denied, workspace
+tests, skill/router validation, stable-Rust WASM compilation, and Cargo
+dependency-boundary checks. Inspect the actual implementation before claiming
+coverage; skill/router validation alone does not establish skill behavior.
+Cargo dependency checks cannot prove semantic ownership or lack of duplication.
 Platform compilation and runtime evidence remain distinct; follow
 [matrix-verify](.agents/skills/matrix-verify/SKILL.md).
 A green build does not prove maintainability: the explicit codebase-health review
 above is also mandatory.
+
+A compiled WASM library is not a runnable web client. Foundation acceptance must
+include browser startup and representative input/rendering behavior; Matrix,
+encryption, and persistence require their own real integration evidence. Keep
+unverified criteria visible and linked to the responsible issue.
 
 ## Skill router
 
@@ -78,6 +117,7 @@ triggers. Discovery details are in [.agents/skills/README.md](.agents/skills/REA
 | Discover, refine, prioritize, or create issues | `matrix-plan-work` |
 | Claim an issue and produce a verified draft PR | `matrix-issue-to-pr` |
 | Design, refactor, dependency boundaries, health review | `matrix-architecture` |
+| Design or review workspace UI, components, states, and responsiveness | `matrix-ui` |
 | Automated tests, runtime checks, platform/Matrix evidence | `matrix-verify` |
 | Follow a pushed PR through CI and review | `matrix-follow-pr` |
 | Own one task end to end through review-ready PR | `matrix-full-stop` |

@@ -47,6 +47,8 @@ Create or update an issue when there is concrete evidence of:
 - an architectural problem that cannot be fixed proportionally in the active PR;
 - significant technical debt with a defined removal outcome;
 - a platform blocker or unresolved technical decision.
+- a concrete design inconsistency or missing interaction/state that cannot be
+  corrected proportionally in the active UI change.
 
 Include reproduction or source evidence, expected behavior, scope, and how the
 result will be verified. Do not file vague ideas, duplicated reports, or a ticket

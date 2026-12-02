@@ -20,6 +20,10 @@ Own one issue and one coherent topic. Stop before merge, release, or deployment.
    ownership is visible; otherwise create it immediately after the first coherent
    verified commit.
 
+For UI work, read and apply `$matrix-ui` and `docs/design/ui-direction.md` before
+coding. Put visual and interaction acceptance criteria in the issue or PR rather
+than treating a compiling screen as complete.
+
 ## 2. Run the codebase-health gate before coding
 
 - Search with `rg` for existing behavior, helpers, components, ports, services,
@@ -73,6 +77,9 @@ draft PR with:
 - obsolete code removed;
 - remaining architectural debt linked to a concrete issue;
 - security/privacy impact and explicit non-goals.
+
+For visible UI changes, include representative synthetic-data screenshots when
+possible and distinguish headless rendering from actual visual/interaction review.
 
 Then invoke `$matrix-follow-pr`. Do not call self-review independent review, and
 never merge, enable auto-merge, publish, release, or deploy.

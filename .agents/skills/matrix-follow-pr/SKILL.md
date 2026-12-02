@@ -16,6 +16,9 @@ checks and review findings to a stable, review-ready state; never merge.
    such as `gh pr checks <number> --watch --interval 60` when jobs are pending.
 4. Read review decisions, inline comments, and relevant issue/PR conversation.
    Do not claim independent review when no separate reviewer context exists.
+5. For visible UI changes, apply `$matrix-ui`: inspect supplied screenshots and
+   runtime evidence against `docs/design/ui-direction.md`, and flag unexplained
+   token/component divergence, missing narrow behavior, or unverified interaction.
 
 Do not post repetitive status comments. Do not rerun an unchanged failing job.
 

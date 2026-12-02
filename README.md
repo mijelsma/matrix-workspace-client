@@ -8,7 +8,9 @@ This repository is at its first bootstrap milestone. It currently provides:
 
 - a runnable native GPUI application;
 - a Slack-style workspace and conversation shell;
-- a virtualized demonstration timeline;
+- shared UI tokens/components, responsive desktop/narrow layouts, and a real
+  multiline GPUI Kit composer;
+- a virtualized synthetic-data timeline and lightweight component gallery;
 - a UI-independent Rust domain model with tests.
 
 It does **not** yet connect to Matrix. Login, synchronization, local persistence, encryption, message sending, and calls are not implemented or verified. GitHub [Milestones](https://github.com/mijelsma/matrix-workspace-client/milestones) and linked Issues are the planning source of truth; [docs/roadmap.md](docs/roadmap.md) is a navigation index.
@@ -26,6 +28,17 @@ Install Rust with `rustup`, then run:
 ```sh
 cargo run -p matrix-workspace-client
 ```
+
+The bundled content is synthetic and isolated from production integrations. Use
+the focused development views with:
+
+```sh
+cargo run -p matrix-workspace-client -- --narrow
+cargo run -p matrix-workspace-client -- --gallery
+```
+
+The current UI direction and feedback questions are in
+[docs/design/ui-direction.md](docs/design/ui-direction.md).
 
 Required local gate:
 

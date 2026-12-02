@@ -1,0 +1,142 @@
+//! Synthetic content used only by the runnable design preview and tests.
+//!
+//! Production composition must provide real application snapshots instead of
+//! treating this module as a fallback when an integration is unavailable.
+
+use matrix_workspace_core::{Message, Room, WorkspaceSnapshot};
+
+use crate::{DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus};
+
+pub fn demo_presentation() -> WorkspacePresentation {
+    let messages = vec![
+        Message::new(
+            "$welcome",
+            "Maya Chen",
+            "09:12",
+            "Good morning! The research notes from yesterday are in the project folder. I pulled the three strongest themes into a short summary for today's review.",
+        ),
+        Message::new(
+            "$standup",
+            "Alex Morgan",
+            "09:18",
+            "Nice. I'll walk through the responsive workspace shell first, then we can decide whether the narrow layout should use drill-in navigation or a drawer.",
+        ),
+        Message::new(
+            "$design-system",
+            "Sam Rivera",
+            "09:24",
+            "I moved the shared color, type, spacing, border, and state decisions into tokens so the next screen inherits the same visual language.",
+        ),
+        Message::new(
+            "$copy",
+            "Priya Shah",
+            "09:31",
+            "The empty and reconnecting copy is ready too. It stays direct about what happened and gives one safe next action instead of dropping people into a blank pane.",
+        ),
+        Message::new(
+            "$feedback",
+            "Maya Chen",
+            "09:37",
+            "One question for review: does the aubergine navigation feel distinctive enough, or should the baseline be more neutral before workspace customization arrives?",
+        ),
+        Message::new(
+            "$breakpoint",
+            "Jordan Lee",
+            "09:43",
+            "At 760 px the conversation becomes the only primary surface. The channel header keeps orientation and exposes navigation without squeezing the timeline.",
+        ),
+        Message::new(
+            "$composer",
+            "Alex Morgan",
+            "09:49",
+            "The composer now uses GPUI Kit's real multiline text control. Sending is intentionally not wired in this design slice, but focus, selection, Unicode, emoji, and IME all have the correct component owner. ✨",
+        ),
+        Message::new(
+            "$review",
+            "Sam Rivera",
+            "09:55",
+            "Ready for a visual pass. I would check hierarchy, message density, the sidebar selection, and whether the preview banner is informative without becoming noisy.",
+        ),
+    ];
+    let rooms = vec![
+        Room::new(
+            "!general:example.org",
+            "general",
+            "Company-wide updates and the conversations everyone should see",
+            0,
+            messages,
+        ),
+        Room::new(
+            "!product:example.org",
+            "product",
+            "Product decisions and customer context",
+            4,
+            vec![Message::new(
+                "$product-empty",
+                "Priya Shah",
+                "Yesterday",
+                "The 0.1.0 feedback checklist is pinned in the channel topic.",
+            )],
+        ),
+        Room::new(
+            "!design:example.org",
+            "design-system",
+            "Shared interface patterns and product design decisions",
+            2,
+            Vec::new(),
+        ),
+        Room::new(
+            "!engineering:example.org",
+            "engineering",
+            "Implementation notes, reviews, and release confidence",
+            0,
+            Vec::new(),
+        ),
+        Room::new(
+            "!random:example.org",
+            "coffee-break",
+            "A lighter corner of the workspace",
+            0,
+            Vec::new(),
+        ),
+    ];
+
+    let workspace =
+        WorkspaceSnapshot::new("Acme Studio", rooms, Some("!general:example.org".into()))
+            .expect("the bundled synthetic workspace must be valid");
+
+    WorkspacePresentation::new(workspace)
+        .with_workspace_subtitle("Synthetic design preview")
+        .with_direct_messages(vec![
+            DirectMessageItem::new("M", "Maya Chen", true),
+            DirectMessageItem::new("A", "Alex Morgan", false),
+        ])
+        .with_message_extras(
+            "$design-system",
+            MessageExtras::new(vec!["✓  4".into(), "💜  2".into()], None),
+        )
+        .with_message_extras(
+            "$feedback",
+            MessageExtras::new(Vec::new(), Some("3 replies  ·  Last reply 2m ago".into())),
+        )
+        .with_room_member_count("!general:example.org", 8)
+        .with_status(WorkspaceStatus::Preview)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_data_is_realistic_and_has_a_selected_conversation() {
+        let presentation = demo_presentation();
+        let workspace = presentation.workspace();
+
+        assert_eq!(workspace.rooms().len(), 5);
+        assert!(
+            workspace
+                .selected_room()
+                .is_some_and(|room| room.messages.len() >= 8)
+        );
+    }
+}

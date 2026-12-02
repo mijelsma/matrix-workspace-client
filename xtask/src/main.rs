@@ -8,10 +8,11 @@ use std::{
 };
 
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
-const PROJECT_SKILLS: [&str; 6] = [
+const PROJECT_SKILLS: [&str; 7] = [
     "matrix-plan-work",
     "matrix-issue-to-pr",
     "matrix-architecture",
+    "matrix-ui",
     "matrix-verify",
     "matrix-follow-pr",
     "matrix-full-stop",
