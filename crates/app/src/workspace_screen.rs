@@ -1,210 +1,276 @@
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
-use gpui_kit::{Context, IntoElement, Render, Window, div, prelude::*, px, rgb, size};
+use gpui_kit::component::input::TextareaState;
+use gpui_kit::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px, rgb, size};
 use matrix_workspace_core::{Message, WorkspaceSnapshot};
 
-const SIDEBAR_BACKGROUND: u32 = 0x3f0e40;
-const SIDEBAR_ACTIVE: u32 = 0x1264a3;
-const SIDEBAR_TEXT: u32 = 0xf8f8f8;
-const SIDEBAR_MUTED: u32 = 0xcbb7cb;
-const SURFACE: u32 = 0xffffff;
-const BORDER: u32 = 0xe2e2e2;
-const PRIMARY_TEXT: u32 = 0x1d1c1d;
-const SECONDARY_TEXT: u32 = 0x616061;
+use crate::{
+    DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus,
+    design::{
+        components::{
+            SelectRoom, composer, conversation_header, conversation_sidebar, message_row,
+            status_banner, workspace_rail,
+        },
+        tokens::{breakpoint, color, radius, space, typography},
+    },
+};
 
 pub struct WorkspaceScreen {
     workspace: WorkspaceSnapshot,
+    workspace_subtitle: Option<String>,
+    direct_messages: Vec<DirectMessageItem>,
+    message_extras: Rc<HashMap<String, MessageExtras>>,
+    room_member_counts: HashMap<String, u32>,
+    status: Option<WorkspaceStatus>,
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
+    composer: Entity<TextareaState>,
 }
 
 impl WorkspaceScreen {
-    pub fn new(workspace: WorkspaceSnapshot) -> Self {
+    pub fn new(
+        presentation: WorkspacePresentation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let WorkspacePresentation {
+            workspace,
+            workspace_subtitle,
+            direct_messages,
+            message_extras,
+            room_member_counts,
+            status,
+        } = presentation;
+        let placeholder = selected_room_placeholder(&workspace);
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(placeholder)
+                .rows(2)
+        });
+
         Self {
             workspace,
+            workspace_subtitle,
+            direct_messages,
+            message_extras: Rc::new(message_extras),
+            room_member_counts,
+            status,
             timeline_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
+            composer,
         }
+    }
+
+    fn select_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.select_room(&room_id).is_err() {
+            return;
+        }
+
+        let placeholder = selected_room_placeholder(&self.workspace);
+        self.composer.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        cx.notify();
     }
 }
 
 impl Render for WorkspaceScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = window.viewport_size().width;
+        let is_narrow = width < px(breakpoint::NARROW);
+        let is_wide = width >= px(breakpoint::WIDE);
+        let timeline_width = if is_wide {
+            width
+                - px(crate::design::tokens::dimension::WORKSPACE_RAIL)
+                - px(crate::design::tokens::dimension::SIDEBAR)
+        } else if is_narrow {
+            width
+        } else {
+            width - px(crate::design::tokens::dimension::SIDEBAR)
+        };
         let selected_room_id = self.workspace.selected_room().map(|room| room.id.clone());
         let selected_room = self.workspace.selected_room().cloned();
+        let workspace_name = self.workspace.name.clone();
+        let rooms = self.workspace.rooms().to_vec();
+        let unread_count = self.workspace.total_unread_count();
+        let entity = cx.entity();
+        let on_select: SelectRoom = Rc::new(move |room_id, window, cx| {
+            entity.update(cx, |screen, cx| screen.select_room(room_id, window, cx));
+        });
 
         div()
             .id("workspace-shell")
             .size_full()
+            .min_w(px(0.))
             .flex()
-            .bg(rgb(SURFACE))
-            .text_color(rgb(PRIMARY_TEXT))
+            .overflow_hidden()
+            .bg(rgb(color::SURFACE))
+            .text_color(rgb(color::TEXT))
+            .when(is_wide, |shell| {
+                shell.child(workspace_rail(workspace_name.clone(), unread_count))
+            })
+            .when(!is_narrow, |shell| {
+                shell.child(conversation_sidebar(
+                    workspace_name,
+                    self.workspace_subtitle.clone(),
+                    rooms,
+                    selected_room_id,
+                    self.direct_messages.clone(),
+                    on_select,
+                ))
+            })
             .child(
                 div()
-                    .w(px(272.))
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .bg(rgb(SIDEBAR_BACKGROUND))
-                    .text_color(rgb(SIDEBAR_TEXT))
-                    .child(
-                        div()
-                            .h(px(64.))
-                            .px_4()
-                            .flex()
-                            .items_center()
-                            .border_b_1()
-                            .border_color(rgb(0x5d2c5e))
-                            .text_size(px(17.))
-                            .child(self.workspace.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .px_4()
-                            .pt_5()
-                            .pb_2()
-                            .text_size(px(12.))
-                            .text_color(rgb(SIDEBAR_MUTED))
-                            .child("CHANNELS"),
-                    )
-                    .children(
-                        self.workspace
-                            .rooms()
-                            .iter()
-                            .enumerate()
-                            .map(|(index, room)| {
-                                let is_selected =
-                                    selected_room_id.as_deref() == Some(room.id.as_str());
-                                div()
-                                    .id(("room", index))
-                                    .h(px(36.))
-                                    .px_4()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .when(is_selected, |element| element.bg(rgb(SIDEBAR_ACTIVE)))
-                                    .child(format!("#  {}", room.name))
-                                    .when(room.unread_count > 0, |element| {
-                                        element.child(
-                                            div()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded_full()
-                                                .bg(rgb(SIDEBAR_TEXT))
-                                                .text_color(rgb(SIDEBAR_BACKGROUND))
-                                                .text_size(px(11.))
-                                                .child(room.unread_count.to_string()),
-                                        )
-                                    })
-                            }),
-                    ),
-            )
-            .child(
-                div()
+                    .id("conversation-pane")
                     .min_w(px(0.))
                     .h_full()
                     .flex_1()
                     .flex()
                     .flex_col()
                     .children(selected_room.map(|room| {
+                        let room_name = room.name.clone();
+                        let member_count = self.room_member_counts.get(&room.id).copied();
                         let messages = Rc::new(room.messages);
-                        let row_sizes = Rc::new(vec![size(px(960.), px(76.)); messages.len()]);
+                        let message_extras = self.message_extras.clone();
+                        let row_sizes = Rc::new(
+                            messages
+                                .iter()
+                                .map(|message| {
+                                    let has_accessories = message_extras
+                                        .get(&message.id)
+                                        .is_some_and(MessageExtras::has_accessories);
+                                    size(
+                                        timeline_width,
+                                        px(timeline_row_height(
+                                            message,
+                                            is_narrow,
+                                            timeline_width,
+                                            has_accessories,
+                                        )),
+                                    )
+                                })
+                                .collect::<Vec<_>>(),
+                        );
 
-                        div().size_full().flex().flex_col().children([
-                            div()
-                                .h(px(64.))
-                                .px_5()
-                                .flex()
-                                .flex_col()
-                                .justify_center()
-                                .border_b_1()
-                                .border_color(rgb(BORDER))
-                                .child(div().text_size(px(16.)).child(format!("# {}", room.name)))
-                                .child(
-                                    div()
-                                        .mt_1()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(SECONDARY_TEXT))
-                                        .child(room.topic),
-                                ),
-                            div().min_h(px(0.)).flex_1().child(
-                                gpui_kit::base::v_virtual_list(
-                                    cx.entity(),
-                                    "timeline",
-                                    row_sizes,
-                                    move |_, range, _, _| {
-                                        range
-                                            .map(|index| {
-                                                message_row(index, messages[index].clone())
-                                            })
-                                            .collect()
-                                    },
-                                )
-                                .track_scroll(&self.timeline_scroll),
-                            ),
-                            div()
-                                .mx_5()
-                                .mb_5()
-                                .h(px(72.))
-                                .px_4()
-                                .flex()
-                                .items_center()
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(rgb(0x8d8d8d))
-                                .text_color(rgb(SECONDARY_TEXT))
-                                .child(format!("Message #{}", room.name)),
-                        ])
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .child(conversation_header(
+                                room.name,
+                                room.topic,
+                                member_count,
+                                is_narrow,
+                            ))
+                            .children(self.status.map(status_banner))
+                            .child(if messages.is_empty() {
+                                empty_conversation(room_name.clone()).into_any_element()
+                            } else {
+                                div()
+                                    .id("timeline")
+                                    .min_h(px(0.))
+                                    .flex_1()
+                                    .bg(rgb(color::SURFACE))
+                                    .child(
+                                        gpui_kit::base::v_virtual_list(
+                                            cx.entity(),
+                                            "timeline-list",
+                                            row_sizes,
+                                            move |_, range, _, _| {
+                                                range
+                                                    .map(|index| {
+                                                        message_row(
+                                                            index,
+                                                            messages[index].clone(),
+                                                            message_extras
+                                                                .get(&messages[index].id)
+                                                                .cloned()
+                                                                .unwrap_or_default(),
+                                                            is_narrow,
+                                                            timeline_width,
+                                                        )
+                                                    })
+                                                    .collect()
+                                            },
+                                        )
+                                        .track_scroll(&self.timeline_scroll),
+                                    )
+                                    .into_any_element()
+                            })
+                            .child(composer(self.composer.clone(), room_name, is_narrow))
                     })),
             )
     }
 }
 
-fn message_row(index: usize, message: Message) -> impl IntoElement {
-    div()
-        .id(("message", index))
-        .h(px(76.))
-        .px_5()
-        .py_3()
-        .flex()
-        .gap_3()
-        .child(
-            div()
-                .size(px(36.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .bg(rgb(0xe8f5fa))
-                .text_color(rgb(0x1264a3))
-                .child(initials(&message.sender)),
-        )
-        .child(
-            div()
-                .min_w(px(0.))
-                .flex_1()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(message.sender.clone())
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(SECONDARY_TEXT))
-                                .child(message.timestamp.clone()),
-                        ),
-                )
-                .child(div().mt_1().text_size(px(14.)).child(message.body.clone())),
-        )
+fn selected_room_placeholder(workspace: &WorkspaceSnapshot) -> String {
+    workspace
+        .selected_room()
+        .map(|room| format!("Message #{}", room.name))
+        .unwrap_or_else(|| "Write a message".into())
 }
 
-fn initials(name: &str) -> String {
-    name.split_whitespace()
-        .filter_map(|part| part.chars().next())
-        .take(2)
-        .collect()
+fn timeline_row_height(
+    message: &Message,
+    narrow: bool,
+    timeline_width: gpui_kit::Pixels,
+    has_accessories: bool,
+) -> f32 {
+    let characters_per_line = if narrow {
+        46
+    } else if timeline_width < px(700.) {
+        56
+    } else {
+        82
+    };
+    let lines = message
+        .body
+        .chars()
+        .count()
+        .div_ceil(characters_per_line)
+        .max(1);
+    let decoration = if has_accessories { 30. } else { 0. };
+    (70. + (lines.saturating_sub(1) as f32 * 21.) + decoration).clamp(82., 166.)
+}
+
+fn empty_conversation(room_name: String) -> impl IntoElement {
+    div()
+        .id("empty-conversation")
+        .min_h(px(0.))
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(color::SURFACE_SUBTLE))
+        .child(
+            div()
+                .max_w(px(380.))
+                .p(px(space::XXL))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(space::SM))
+                .rounded(px(radius::LG))
+                .border_1()
+                .border_color(rgb(color::BORDER))
+                .bg(rgb(color::SURFACE))
+                .text_align(gpui_kit::TextAlign::Center)
+                .child(
+                    div()
+                        .text_size(px(28.))
+                        .text_color(rgb(color::ACCENT))
+                        .child("#"),
+                )
+                .child(
+                    div()
+                        .text_size(px(typography::TITLE))
+                        .child(format!("Start #{room_name}")),
+                )
+                .child(
+                    div()
+                        .text_size(px(typography::BODY))
+                        .text_color(rgb(color::TEXT_MUTED))
+                        .child("This channel is ready for its first message."),
+                ),
+        )
 }
 
 #[cfg(test)]
@@ -212,8 +278,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn creates_initials_from_the_first_two_words() {
-        assert_eq!(initials("Maya Chen"), "MC");
-        assert_eq!(initials("Riley"), "R");
+    fn message_rows_grow_for_longer_content_and_narrow_widths() {
+        let message = Message::new("id", "Maya Chen", "09:12", "a".repeat(150));
+
+        assert!(
+            timeline_row_height(&message, true, px(620.), false)
+                > timeline_row_height(&message, false, px(868.), false)
+        );
     }
 }

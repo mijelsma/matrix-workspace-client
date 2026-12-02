@@ -1,0 +1,4 @@
+interface:
+  display_name: "Matrix UI"
+  short_description: "Build and review coherent GPUI workspace UI"
+  default_prompt: "Use $matrix-ui to implement and visually verify a coherent workspace interface."

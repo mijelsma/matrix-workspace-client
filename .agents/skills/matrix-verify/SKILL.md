@@ -66,6 +66,12 @@ verification/recovery, restart persistence, reconnection, duplicate-send
 prevention, native/web differences, and unavailable-key recovery. Never expose
 secrets or real decrypted content in evidence.
 
+For visible changes, apply `$matrix-ui`: run both a representative desktop width
+and a narrow width, inspect the actual rendered app, compare it with the design
+direction, and capture safe synthetic-data screenshots when possible. Report which
+states and interactions were not exercised. Never label compilation or a headless
+frame render as visual verification.
+
 ## Report evidence
 
 State each command/check and exact result, manual scenario and observed result,

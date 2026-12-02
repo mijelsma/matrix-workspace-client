@@ -18,6 +18,9 @@ reasons for change before choosing modules or abstractions.
   another framework without product approval.
 - Pin one maintained, compatible GPUI/component family. Evaluate source,
   licensing, platform support, and complexity before adding dependencies.
+- Keep interface decisions in the shared design tokens and components described by
+  `docs/design/ui-direction.md`; screens must not grow private parallel palettes or
+  near-identical interaction helpers. Apply `$matrix-ui` to visible UI changes.
 
 ## Dependency direction
 

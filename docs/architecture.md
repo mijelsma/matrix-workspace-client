@@ -7,10 +7,13 @@ Linux, and web. It should render cached work promptly, synchronize incrementally
 and remain responsive with large histories. GPUI renders application-owned state;
 it does not own Matrix protocol state.
 
-Currently `crates/core` contains deterministic workspace domain snapshots and
-`crates/app` renders a native demonstration shell. Matrix connectivity, login,
-SDK persistence, encryption, sending, browser startup, and release packaging are
-not implemented or runtime-verified.
+In the last recorded implementation, `crates/core` contains deterministic
+workspace domain snapshots and `crates/app` renders a native demonstration shell.
+Matrix connectivity, login, SDK persistence, encryption, sending, browser startup,
+and release packaging are not implemented or runtime-verified.
+
+Reconfirm this snapshot against the current commit when starting work. These
+documents are not independent verification of code, skill implementations, or CI.
 
 ## Dependency direction
 
@@ -32,6 +35,10 @@ SDK types at meaningful boundaries and keep concrete wiring in explicit entry
 points. The executable dependency rule is checked by `cargo xtask architecture`;
 cohesion, semantic duplication, and correct ownership still require review.
 
+Inspect the check's actual implementation before relying on its coverage. A
+Cargo dependency check must not be presented as proof of all module-level,
+transitive, runtime, or semantic boundaries unless it actually checks them.
+
 ## Current crates
 
 ### `crates/core`
@@ -43,9 +50,11 @@ tested.
 ### `crates/app`
 
 GPUI presentation and executable. GPUI Kit supplies the compatible GPUI family.
-The current fixed-height virtual list bounds rendering, but does not yet prove the
-required variable-height timeline, text selection, composer input, accessibility,
-responsive behavior, or browser runtime.
+The current demonstration shell uses a bounded virtual list with estimated
+variable row heights, selectable GPUI Kit text, a real multiline textarea, and
+shared desktop/narrow layouts. Headless tests and macOS visual inspection cover a
+representative slice; large-history position preservation, manual selection/copy,
+keyboard traversal, IME/accessibility behavior, and browser runtime remain unproven.
 
 ### `xtask`
 
@@ -53,6 +62,12 @@ Repository automation. `cargo xtask ci` runs formatting, Clippy, tests,
 skill/router validation, stable WASM compilation for the web-capable app library,
 and dependency-boundary checks. It must run real commands and fail loudly; it is
 not a substitute for runtime evidence or focused architecture review.
+
+Skill validation must distinguish parseable files and valid router links from
+actual workflow behavior. Issue-to-PR and end-to-end procedures must apply
+architecture/health and verification gates on every implementation, plus the UI
+gate whenever presentation changes. PR follow-through must reapply affected gates
+after repairs.
 
 ## Planned application and Matrix boundaries
 
@@ -100,11 +115,25 @@ state, never permission to reset identity or claim recovered history.
 
 ## Codebase health
 
+This gate applies to every feature and bug fix, not only tasks explicitly called
+architecture or refactoring work. Read and apply `matrix-architecture` and
+`matrix-verify` for every implementation, and `matrix-ui` for UI changes.
+
 Before adding code, search for the current behavior and owner. Extend or refactor
 that owner rather than creating a near-copy. Complete refactors by updating
 callers, tests, and docs and removing superseded paths, unused dependencies,
 abandoned scaffolding, dead code, and stale comments. Temporary compatibility
 paths need a genuine requirement and a linked removal condition.
+
+Use cohesive modules and one significant public type per clearly named file;
+associated implementations, small private supporting types, and related tests may
+stay together. Prefer maintained packages and reuse appropriate GPUI components
+and SDK facilities before introducing custom infrastructure.
+
+The PR must briefly explain reuse, justified new abstractions/dependencies,
+obsolete code removed, and remaining debt with issue links. Known duplication,
+dead code, or incomplete refactoring introduced by the change blocks review
+readiness. Review must explicitly identify self-review versus independent review.
 
 The mandatory detailed gate, including ownership, reuse, comments, boy scouting,
 and pre-review cleanup, lives in
@@ -112,8 +141,37 @@ and pre-review cleanup, lives in
 
 ## Cross-platform evidence
 
-CI compiles native code on macOS, Windows, and Linux and compiles the library for
-`wasm32-unknown-unknown`. Compilation is not runtime verification. Browser input,
-storage, workers, notifications, and accessibility; desktop keychains, portals,
+The handoff reports native CI compilation on macOS, Windows, and Linux, plus a
+library build for `wasm32-unknown-unknown`. Reconfirm the workflow and commit before
+repeating these as current results. Compilation is not runtime verification.
+Browser input, storage, workers, notifications, and accessibility; desktop
+keychains, portals,
 notifications, media, signing, packaging, and updates all require explicit
 target-specific evidence recorded in issues and PRs.
+
+### Foundation acceptance
+
+Keep these evidence categories separate in foundation issues and PRs:
+
+- Native compilation per target, and execution on each tested platform.
+- A browser entry point that is built, served, and actually starts the app.
+- Shared Rust/GPUI rendering at desktop and narrow viewport sizes.
+- Variable-height timeline scrolling and position preservation.
+- Message selection/copy, multiline Unicode input, keyboard/focus behavior, and
+  IME verification on supported target environments.
+- A real Matrix discovery/authentication path, with the test environment stated.
+- Target-specific evidence for required SDK encryption and persistence behavior.
+
+An app-library build proves none of the browser startup or user-journey criteria
+by itself. Missing runtime/integration evidence remains pending or blocked; do not
+close the parent foundation issue solely because CI is green.
+
+### Updates in 0.1.0
+
+The release requires a working update experience, not only packaging scaffolding:
+check and announce availability, select stable or preview as configured, let the
+user initiate installation and restart, verify artifacts where applicable, and
+preserve session/application data. Demonstrate an update between distinct builds
+for each supported delivery mechanism. Document Linux/package-specific behavior
+and the web new-version/reload flow. Missing signing credentials or target runtime
+evidence must be tracked explicitly rather than weakening acceptance.

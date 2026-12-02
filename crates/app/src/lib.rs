@@ -1,5 +1,10 @@
-mod demo_workspace;
+mod component_gallery;
+mod demo;
+mod design;
+mod presentation;
 mod workspace_screen;
 
-pub use demo_workspace::demo_workspace;
+pub use component_gallery::ComponentGallery;
+pub use demo::demo_presentation;
+pub use presentation::{DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus};
 pub use workspace_screen::WorkspaceScreen;

@@ -1,0 +1,183 @@
+use std::rc::Rc;
+
+use gpui_kit::component::input::TextareaState;
+use gpui_kit::{
+    Context, Entity, FontWeight, IntoElement, Render, TestSupportExt as _, Window, div, prelude::*,
+    px, rgb,
+};
+
+use crate::{
+    WorkspaceStatus, demo_presentation,
+    design::{
+        components::{
+            SelectRoom, composer, conversation_header, conversation_sidebar, message_row,
+            status_banner,
+        },
+        tokens::{color, radius, space, typography},
+    },
+};
+
+pub struct ComponentGallery {
+    composer: Entity<TextareaState>,
+}
+
+impl ComponentGallery {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            composer: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .placeholder("Message #design-system")
+                    .rows(2)
+            }),
+        }
+    }
+}
+
+impl Render for ComponentGallery {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let presentation = demo_presentation();
+        let workspace = presentation.workspace();
+        let selected_room = workspace
+            .selected_room()
+            .expect("the gallery fixture must select a room");
+        let message = selected_room.messages[2].clone();
+        let no_op: SelectRoom = Rc::new(|_, _, _| {});
+
+        div()
+            .id("component-gallery")
+            .test_support()
+            .size_full()
+            .overflow_y_scroll()
+            .bg(rgb(color::SURFACE_SUBTLE))
+            .text_color(rgb(color::TEXT))
+            .p(px(space::XXL))
+            .flex()
+            .flex_col()
+            .gap(px(space::XL))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::XS))
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Workspace component gallery"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(typography::BODY))
+                            .text_color(rgb(color::TEXT_MUTED))
+                            .child(
+                                "Shared tokens, recurring components, and representative states.",
+                            ),
+                    ),
+            )
+            .child(section(
+                "Core palette",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(space::SM))
+                    .child(swatch("Navigation", color::NAV_SIDEBAR))
+                    .child(swatch("Active", color::NAV_ACTIVE))
+                    .child(swatch("Accent", color::ACCENT))
+                    .child(swatch("Focus", color::FOCUS))
+                    .child(swatch("Surface", color::SURFACE))
+                    .child(swatch("Success", color::SUCCESS))
+                    .child(swatch("Warning", color::WARNING))
+                    .child(swatch("Danger", color::DANGER)),
+            ))
+            .child(section(
+                "Status states",
+                div()
+                    .overflow_hidden()
+                    .rounded(px(radius::MD))
+                    .border_1()
+                    .border_color(rgb(color::BORDER))
+                    .child(status_banner(WorkspaceStatus::Preview))
+                    .child(status_banner(WorkspaceStatus::Offline))
+                    .child(status_banner(WorkspaceStatus::Error)),
+            ))
+            .child(section(
+                "Sidebar",
+                div()
+                    .w(px(248.))
+                    .h(px(360.))
+                    .overflow_hidden()
+                    .rounded(px(radius::MD))
+                    .child(conversation_sidebar(
+                        workspace.name.clone(),
+                        presentation.workspace_subtitle().map(str::to_owned),
+                        workspace.rooms().to_vec(),
+                        workspace.selected_room().map(|room| room.id.clone()),
+                        presentation.direct_messages().to_vec(),
+                        no_op,
+                    )),
+            ))
+            .child(section(
+                "Conversation primitives",
+                div()
+                    .overflow_hidden()
+                    .rounded(px(radius::MD))
+                    .border_1()
+                    .border_color(rgb(color::BORDER))
+                    .bg(rgb(color::SURFACE))
+                    .child(conversation_header(
+                        selected_room.name.clone(),
+                        selected_room.topic.clone(),
+                        presentation.room_member_count(&selected_room.id),
+                        false,
+                    ))
+                    .child(
+                        div().h(px(118.)).child(message_row(
+                            2,
+                            message.clone(),
+                            presentation
+                                .message_extras(&message.id)
+                                .cloned()
+                                .unwrap_or_default(),
+                            false,
+                            px(960.),
+                        )),
+                    )
+                    .child(composer(
+                        self.composer.clone(),
+                        selected_room.name.clone(),
+                        false,
+                    )),
+            ))
+    }
+}
+
+fn section(title: &'static str, content: impl IntoElement) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::SM))
+        .child(
+            div()
+                .text_size(px(typography::BODY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(content)
+}
+
+fn swatch(label: &'static str, value: u32) -> impl IntoElement {
+    div()
+        .w(px(128.))
+        .overflow_hidden()
+        .rounded(px(radius::SM))
+        .border_1()
+        .border_color(rgb(color::BORDER))
+        .bg(rgb(color::SURFACE))
+        .child(div().h(px(48.)).bg(rgb(value)))
+        .child(
+            div()
+                .p(px(space::SM))
+                .text_size(px(typography::META))
+                .child(label),
+        )
+}

@@ -17,6 +17,8 @@ merge, release, deploy, purchase services, or enable auto-merge.
 3. Invoke `$matrix-architecture` before coding and on the complete diff. Search
    before adding code, preserve one owner, refactor instead of stacking patches,
    and complete cleanup of everything introduced or superseded by the change.
+   For visible UI work, also invoke `$matrix-ui` before implementation and during
+   final visual review.
 4. Invoke `$matrix-verify`: run `cargo xtask ci` and risk-appropriate runtime or
    integration checks. Record actual evidence and limitations.
 5. Push coherent commits and keep the draft PR description complete and current.
