@@ -18,7 +18,7 @@ use matrix_workspace_core::{
 
 #[gpui_kit::test]
 fn renders_desktop_and_narrow_workspace_layouts(cx: &mut TestAppContext) {
-    for (width, sidebar_count) in [(1180., 1), (620., 0)] {
+    for (width, sidebar_count) in [(1180., 1), (760., 1), (620., 0)] {
         cx.update(gpui_kit::init);
         let (window, _) = cx.update(|cx| {
             gpui_kit::open_window(window_options(width, 780.), cx, |window, cx| {
@@ -51,6 +51,24 @@ fn renders_desktop_and_narrow_workspace_layouts(cx: &mut TestAppContext) {
                 1,
                 "the real multiline composer should remain accessible",
             );
+
+            let panel = window.find("homeserver-connection").bounds();
+            let summary = window.find("homeserver-summary").bounds();
+            let controls = window.find("homeserver-controls").bounds();
+            assert!(
+                summary.size.width >= px(160.),
+                "homeserver status should retain a readable width at {width}px",
+            );
+            assert!(
+                controls.left() >= panel.left() && controls.right() <= panel.right(),
+                "homeserver controls should remain inside the panel at {width}px",
+            );
+            if width == 760. {
+                assert!(
+                    controls.top() >= summary.bottom(),
+                    "compact intermediate layout should wrap controls below status",
+                );
+            }
 
             if width == 1180. {
                 let input_id = window
@@ -309,7 +327,7 @@ fn preserves_the_sign_in_path_after_a_restore_failure(cx: &mut TestAppContext) {
 fn checks_a_homeserver_without_blocking_the_workspace(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (window, _) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
+        gpui_kit::open_window(window_options(760., 780.), cx, |window, cx| {
             cx.new(|cx| {
                 WorkspaceScreen::new(
                     demo_presentation(),

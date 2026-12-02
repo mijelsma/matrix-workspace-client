@@ -2,55 +2,32 @@
 
 ## Most recent implementation
 
-- Parent: [#5 Sign in and manage the user profile](https://github.com/mijelsma/matrix-workspace-client/issues/5)
-- Epic: [#55 Sign out without silently deleting local Matrix data](https://github.com/mijelsma/matrix-workspace-client/issues/55)
-- Issue: [#58 Remove local Matrix data in the browser](https://github.com/mijelsma/matrix-workspace-client/issues/58)
-- Next: select the next unblocked 0.1.0 issue after #58 is integrated.
+- Parent: [#2 Validate the GPUI desktop/web and Matrix foundation](https://github.com/mijelsma/matrix-workspace-client/issues/2)
+- Epic: [#4 Run the client on desktop and web](https://github.com/mijelsma/matrix-workspace-client/issues/4)
+- Issue: [#59 Keep homeserver status readable at compact workspace widths](https://github.com/mijelsma/matrix-workspace-client/issues/59)
+- Next: continue #2 with its next focused, unverified foundation acceptance slice.
 - Integration: temporary pre-0.1.0 direct-to-`main` workflow; no pull request.
 
-The focused slice extends the existing confirmed local-data removal flow to the
-browser. Before ordinary browser sign-out removes credentials, it retains the
-same non-secret validated account/store identity. Confirmation deletes only that
-account's six Matrix SDK 0.20 IndexedDB databases. Corrupt identities never select
-a database; missing data succeeds idempotently; partial failure keeps the locator
-for retry. A deletion blocked by another open tab stays pending and completes when
-the database handle closes instead of falsely reporting success.
+The shared homeserver connection component now wraps according to its own
+available width. At the 760 px intermediate workspace breakpoint, the conversation
+sidebar remains visible while the status and controls stack inside the remaining
+pane. Wide desktop stays horizontal and the below-760 px single-pane layout is
+unchanged. No screen-specific layout flag or duplicate component was introduced.
 
 ## Verification state
 
-- 59 focused core, Matrix, and GPUI tests pass; two explicit macOS process-restart
-  helpers remain ignored by the normal run. Browser coverage proves exact SDK
-  database selection, corrupt-locator rejection, missing-data idempotence, and
-  partial failure with a retained locator and retry. Existing confirmation,
-  cancellation, active-session rejection, desktop isolation, sign-in,
-  restoration, sign-out, responsive UI, and masked-input coverage remains green.
-- An explicit ignored macOS integration test signed in against a synthetic
-  homeserver, persisted the session through a unique real Keychain entry and
-  encrypted SDK store, then restored that same user/store in a fresh test process.
-  The isolated Keychain record and temporary data directory were removed.
-- Formatting, affected-crate Clippy with warnings denied, stable
-  `wasm32-unknown-unknown` shell compilation with warnings denied, and all four
-  Cargo dependency-direction tests passed. Automatic CI and the complete release
-  gate remain paused.
-- Local Windows/Linux cross-target compilation was attempted but could not start
-  the target C build because `x86_64-w64-mingw32-gcc` and
-  `x86_64-linux-gnu-gcc` are not installed on this macOS host. No CI workflow was
-  invoked; native Windows/Linux compilation and credential-store runtime remain
-  pending evidence.
-- No dedicated browser Matrix account is available in this worktree, so sign-out
-  locator creation against a live device remains pending and must not be inferred
-  from deterministic storage tests.
-- The Trunk-served WASM application was run in a clean Chrome profile with a
-  validated synthetic locator and six isolated synthetic IndexedDB databases.
-  Confirmation removed exactly those databases and the locator. A second run held
-  one database open: the operation stayed pending with all data retained, then
-  completed after the handle closed. No real account or browser data was touched.
-- The updated component gallery was run on macOS at 1040 px and 620 px widths.
-  The signed-in, retained-data, and confirmation states were visually inspected:
-  the narrow form stacks without horizontal clipping, destructive controls remain
-  separate from sign-in/sign-out, and the warning exposes distinct Cancel and
-  Remove data actions. Headless GPUI interaction also exercised the confirmation.
+- All 18 app tests pass. Responsive coverage now exercises 1180, 760, and 620 px,
+  asserts a readable status width, keeps controls inside the panel, and proves the
+  intermediate layout wraps. The homeserver interaction test runs at 760 px and
+  retains input focus, discovery progress, and success-state coverage.
+- Affected-crate Clippy passes with warnings denied. `cargo xtask fast` passes
+  formatting, workspace/all-target compilation, dependency boundaries, and project
+  skill checks. Automatic CI and the complete release gate remain paused.
+- The Trunk-served WASM application was visually inspected in an isolated Chrome
+  profile at 760 x 780 and 1180 x 780. The compact panel is readable without
+  clipping and the wide panel stays horizontal. Synthetic preview data only was
+  used; the temporary browser profile and screenshots were removed.
 
-Review is self-review unless a separate reviewer is explicitly recorded. Keep the
-validated-identity invariant when changing session persistence; corrupt-record
-recovery must never silently delete SDK or crypto data.
+Review is self-review unless a separate reviewer is explicitly recorded. Do not
+declare #2 complete until each remaining platform and interaction criterion has
+actual evidence rather than compilation inference.

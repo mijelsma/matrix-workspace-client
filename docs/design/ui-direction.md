@@ -76,7 +76,10 @@ or a thread later replaces the content with a focused view and an explicit way b
 No horizontal scrolling is allowed for the primary shell.
 
 Between 760 and 959 px, keep the conversation sidebar but omit the workspace rail.
-These breakpoints are design tokens and may change after runtime feedback.
+Controls inside the remaining conversation pane wrap according to their own
+available width; they must not compress explanatory status text into an unreadable
+column merely because the global layout is not yet narrow. These breakpoints are
+design tokens and may change after runtime feedback.
 
 ## Navigation and density
 
