@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use matrix_sdk::{
-    Client,
+    Client, RoomState,
     config::SyncSettings,
     ruma::api::client::{
         filter::{FilterDefinition, RoomEventFilter},
@@ -9,6 +9,13 @@ use matrix_sdk::{
     },
 };
 use matrix_workspace_core::{JoinedRoomsError, Room};
+
+pub(crate) fn joined_room(client: &Client, room_id: &str) -> Option<matrix_sdk::Room> {
+    let room_id = matrix_sdk::ruma::RoomId::parse(room_id).ok()?;
+    client
+        .get_room(&room_id)
+        .filter(|room| room.state() == RoomState::Joined && !room.is_space())
+}
 
 pub(crate) async fn load_joined_rooms(client: Client) -> Result<Vec<Room>, JoinedRoomsError> {
     let mut filter = FilterDefinition::default();

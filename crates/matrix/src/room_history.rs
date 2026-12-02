@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
 use matrix_sdk::{
-    Client, RoomState,
+    Client,
     room::MessagesOptions,
     ruma::{
-        RoomId,
+        MilliSecondsSinceUnixEpoch,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent,
             room::message::{MessageType, Relation},
@@ -13,17 +13,15 @@ use matrix_sdk::{
 };
 use matrix_workspace_core::{Message, RoomHistoryError, RoomHistoryPage};
 
+use crate::joined_rooms::joined_room;
+
 const RECENT_EVENT_LIMIT: u32 = 30;
 
 pub(crate) async fn load_recent_messages(
     client: Client,
     room_id: String,
 ) -> Result<RoomHistoryPage, RoomHistoryError> {
-    let room_id = RoomId::parse(room_id).map_err(|_| RoomHistoryError::RoomUnavailable)?;
-    let room = client
-        .get_room(&room_id)
-        .filter(|room| room.state() == RoomState::Joined && !room.is_space())
-        .ok_or(RoomHistoryError::RoomUnavailable)?;
+    let room = joined_room(&client, &room_id).ok_or(RoomHistoryError::RoomUnavailable)?;
     let mut options = MessagesOptions::backward();
     options.limit = RECENT_EVENT_LIMIT.into();
     options.filter.types = Some(vec!["m.room.message".into(), "m.room.encrypted".into()]);
@@ -55,13 +53,7 @@ pub(crate) async fn load_recent_messages(
             if !seen.insert(message.event_id.clone()) {
                 return None;
             }
-            let timestamp = event
-                .timestamp
-                .and_then(|timestamp| {
-                    chrono::DateTime::from_timestamp_millis(u64::from(timestamp.0).try_into().ok()?)
-                })
-                .map(|time| time.format("%Y-%m-%d %H:%M UTC").to_string())
-                .unwrap_or_default();
+            let timestamp = event.timestamp.map(message_timestamp).unwrap_or_default();
             Some(Message::new(
                 message.event_id.to_string(),
                 message.sender.to_string(),
@@ -74,4 +66,13 @@ pub(crate) async fn load_recent_messages(
         messages,
         has_unavailable_encrypted_events,
     })
+}
+
+pub(crate) fn message_timestamp(timestamp: MilliSecondsSinceUnixEpoch) -> String {
+    let millis = u64::from(timestamp.0);
+    i64::try_from(millis)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|time| time.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default()
 }

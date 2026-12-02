@@ -21,6 +21,16 @@ impl ConversationDrafts {
         }
         self.inactive.remove(next_room).unwrap_or_default()
     }
+
+    pub fn clear_sent(&mut self, room_id: &str, body: &str) {
+        if self
+            .inactive
+            .get(room_id)
+            .is_some_and(|draft| draft == body)
+        {
+            self.inactive.remove(room_id);
+        }
+    }
 }
 
 #[cfg(test)]

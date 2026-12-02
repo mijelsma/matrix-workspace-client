@@ -9,11 +9,11 @@ use std::{cell::RefCell, rc::Rc};
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AuthenticatedAccount, JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData,
-    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
+    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingText,
     PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomReader, SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut,
-    SignOutError, SignOutFuture, SignOutOutcome,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomHistoryError,
+    RoomHistoryFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -23,7 +23,7 @@ use crate::{NativeSessionPersistence, NativeSessionPersistenceError};
 use crate::{
     PersistentClientError, homeserver_input::validate_homeserver_input,
     joined_rooms::load_joined_rooms, open_persistent_client, room_history::load_recent_messages,
-    sdk_operation::run_sdk_operation,
+    sdk_operation::run_sdk_operation, send_text::send_text,
 };
 
 /// Owns the active Matrix SDK client across authentication and restoration.
@@ -238,7 +238,7 @@ impl SessionRestorer for MatrixAccountSession {
     }
 }
 
-impl RoomReader for MatrixAccountSession {
+impl RoomAccess for MatrixAccountSession {
     fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture {
         let authenticated_client = self.authenticated_client.clone();
         let operation = async move {
@@ -261,6 +261,16 @@ impl RoomReader for MatrixAccountSession {
             load_recent_messages(client, room_id).await
         };
         run_sdk_operation(operation, RoomHistoryError::RequestFailed)
+    }
+
+    fn send_text(&self, account: AuthenticatedAccount, request: OutgoingText) -> SendTextFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(SendTextError::RoomUnavailable)?;
+            send_text(client, &account, request).await
+        };
+        run_sdk_operation(operation, SendTextError::RequestFailed)
     }
 }
 
@@ -789,7 +799,7 @@ mod tests {
             .mount(&server)
             .await;
         let history = session
-            .load_recent_messages(account, "!zebra:example.org".into())
+            .load_recent_messages(account.clone(), "!zebra:example.org".into())
             .await
             .expect("SDK should return recent text");
         assert!(history.has_unavailable_encrypted_events);
@@ -798,6 +808,42 @@ mod tests {
         assert_eq!(history.messages[0].sender, "@alice:example.org");
         assert_eq!(history.messages[0].timestamp, "1970-01-01 00:01 UTC");
         assert_eq!(history.messages[1].body, "Newer synthetic message");
+
+        let request = OutgoingText::new("!zebra:example.org".into(), "Send 🌍\nSecond line".into())
+            .expect("nonempty synthetic text");
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(
+                r"/_matrix/client/v3/rooms/.*zebra.*/state/m\.room\.encryption/?$",
+            ))
+            .respond_with(ResponseTemplate::new(404).set_body_raw(
+                r#"{"errcode":"M_NOT_FOUND","error":"Room is not encrypted"}"#,
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+        let transaction_match = format!(
+            r"/_matrix/client/v3/rooms/.*zebra.*/send/m\.room\.message/{}$",
+            request.transaction_id()
+        );
+        Mock::given(method("PUT"))
+            .and(wiremock::matchers::path_regex(transaction_match))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "msgtype": "m.text",
+                "body": "Send 🌍\nSecond line",
+            })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(r#"{"event_id":"$sent"}"#, "application/json"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let sent = session
+            .send_text(account, request)
+            .await
+            .expect("SDK should send the text");
+        assert_eq!(sent.id, "$sent");
+        assert_eq!(sent.body, "Send 🌍\nSecond line");
     }
 
     #[tokio::test]

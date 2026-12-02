@@ -267,6 +267,7 @@ impl Render for ComponentGallery {
                         selected_room.name.clone(),
                         is_narrow,
                         palette,
+                        None,
                     )),
             ))
     }

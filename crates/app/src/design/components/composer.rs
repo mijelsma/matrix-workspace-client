@@ -3,16 +3,69 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     input::{Textarea, TextareaState},
 };
-use gpui_kit::{Entity, IntoElement, TestSupportExt as _, div, prelude::*, px, rgb};
+use gpui_kit::{
+    App, Entity, IntoElement, Role, TestSupportExt as _, Window, div, prelude::*, px, rgb,
+};
+use matrix_workspace_core::SendTextError;
 
 use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
-pub fn composer(
+#[derive(Clone, Copy)]
+pub(crate) enum ComposerDelivery {
+    Idle,
+    Sending,
+    Failed(SendTextError),
+}
+
+type SubmitMessage = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub(crate) struct ComposerSubmission {
+    pub(crate) state: ComposerDelivery,
+    pub(crate) can_send: bool,
+    pub(crate) submit: SubmitMessage,
+}
+
+pub(crate) fn composer(
     state: Entity<TextareaState>,
     room_name: String,
     narrow: bool,
     palette: Palette,
+    submission: Option<ComposerSubmission>,
 ) -> impl IntoElement {
+    let delivery = submission
+        .as_ref()
+        .map_or(ComposerDelivery::Idle, |submission| submission.state);
+    let preview = submission.is_none();
+    let failure = match delivery {
+        ComposerDelivery::Failed(error) => Some(match error {
+            SendTextError::RoomUnavailable => "This channel is unavailable in the active session.",
+            SendTextError::PermissionDenied => {
+                "The homeserver denied this send. Your draft is still here."
+            }
+            SendTextError::RequestFailed => {
+                "The message could not be sent. Your draft is still here."
+            }
+        }),
+        _ => None,
+    };
+    let send = Button::new("composer-send")
+        .primary()
+        .compact()
+        .disabled(
+            submission
+                .as_ref()
+                .is_none_or(|submission| !submission.can_send),
+        )
+        .label(if matches!(delivery, ComposerDelivery::Sending) {
+            "Sending…"
+        } else {
+            "Send"
+        })
+        .on_click(move |_, window, cx| {
+            if let Some(submission) = &submission {
+                (submission.submit)(window, cx);
+            }
+        });
     div()
         .id("composer-region")
         .min_h(px(dimension::COMPOSER_MIN))
@@ -20,6 +73,17 @@ pub fn composer(
         .pt(px(space::SM))
         .pb(px(if narrow { space::MD } else { space::XL }))
         .bg(rgb(palette.surface))
+        .children(failure.map(|text| {
+            div()
+                .id("composer-send-failed")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(text)
+                .pb(px(space::XS))
+                .text_size(px(typography::SECTION))
+                .text_color(rgb(palette.danger))
+                .child(text)
+        }))
         .child(
             div()
                 .id("message-composer")
@@ -46,15 +110,15 @@ pub fn composer(
                         .justify_between()
                         .border_t_1()
                         .border_color(rgb(palette.border))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(space::XS))
-                                .child(Button::new("composer-add").compact().label("+"))
-                                .child(Button::new("composer-format").compact().label("Aa"))
-                                .child(Button::new("composer-emoji").compact().label("☺")),
-                        )
+                        .child(div().flex().items_center().gap(px(space::XS)).when(
+                            preview,
+                            |actions| {
+                                actions
+                                    .child(Button::new("composer-add").compact().label("+"))
+                                    .child(Button::new("composer-format").compact().label("Aa"))
+                                    .child(Button::new("composer-emoji").compact().label("☺"))
+                            },
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -66,14 +130,9 @@ pub fn composer(
                                         .text_color(rgb(palette.text_muted))
                                         .child("Shift+Enter for new line"),
                                 )
-                                .child(
-                                    Button::new("composer-send")
-                                        .primary()
-                                        .compact()
-                                        .disabled(true)
-                                        .label("Send"),
-                                ),
+                                .child(send),
                         ),
                 ),
         )
 }
+use std::rc::Rc;

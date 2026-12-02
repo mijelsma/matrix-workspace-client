@@ -2,7 +2,7 @@ use gpui_kit::{
     AnyElement, ClickEvent, Context, IntoElement, Pixels, ScrollStrategy, Task,
     component::button::Button, div, prelude::*, px,
 };
-use matrix_workspace_core::{RoomHistoryError, RoomHistoryPage};
+use matrix_workspace_core::{Message, RoomHistoryError, RoomHistoryPage};
 
 use super::WorkspaceScreen;
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
 pub(super) struct RoomHistory {
     request_id: u64,
     phase: HistoryPhase,
+    awaiting_history: HashMap<String, Vec<Message>>,
 }
 
 #[derive(Default)]
@@ -33,6 +34,30 @@ enum HistoryPhase {
 impl RoomHistory {
     pub(super) fn clear(&mut self) {
         self.phase = HistoryPhase::Idle;
+        self.awaiting_history.clear();
+    }
+
+    pub(super) fn record_sent(
+        &mut self,
+        room_id: &str,
+        selected: bool,
+        message: Message,
+    ) -> Option<usize> {
+        if selected && let HistoryPhase::Loaded(page) = &mut self.phase {
+            append_if_absent(&mut page.messages, message);
+            return page.messages.len().checked_sub(1);
+        }
+        append_if_absent(
+            self.awaiting_history.entry(room_id.to_owned()).or_default(),
+            message,
+        );
+        None
+    }
+}
+
+fn append_if_absent(messages: &mut Vec<Message>, message: Message) {
+    if !messages.iter().any(|existing| existing.id == message.id) {
+        messages.push(message);
     }
 }
 
@@ -69,7 +94,15 @@ impl WorkspaceScreen {
                     return;
                 };
                 live.history.phase = match result {
-                    Ok(page) => {
+                    Ok(mut page) => {
+                        for sent in live
+                            .history
+                            .awaiting_history
+                            .remove(&room_id)
+                            .unwrap_or_default()
+                        {
+                            append_if_absent(&mut page.messages, sent);
+                        }
                         if let Some(last) = page.messages.len().checked_sub(1) {
                             screen
                                 .timeline_scroll
@@ -133,3 +166,4 @@ impl WorkspaceScreen {
         workspace_empty_state(state, palette).into_any_element()
     }
 }
+use std::collections::HashMap;

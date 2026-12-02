@@ -23,12 +23,13 @@ use matrix_workspace_core::{
     AppearanceStorageUnavailable, AuthenticatedAccount, HomeserverDiscovery,
     HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult,
     JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, Message, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
-    Room, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomReader, SessionRestoreError,
-    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
-    SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
-    SsoSignInOutcome, WorkspaceSnapshot,
+    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, Message, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomHistoryError, RoomHistoryFuture,
+    RoomHistoryPage, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
+    SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
+    WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -1220,7 +1221,7 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
             window.render_frame(cx);
             assert_eq!(window.find_all("channel-history-loading").len(), 1);
             assert_eq!(window.find_all("channel-without-messages").len(), 0);
-            assert_eq!(window.find_all("message-composer").len(), 0);
+            assert_eq!(window.find_all("message-composer").len(), 1);
         })
         .expect("authenticated channels should render");
     }
@@ -1523,7 +1524,7 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
                 .len(),
             1
         );
-        assert_eq!(window.find_all("message-composer").len(), 0);
+        assert_eq!(window.find_all("message-composer").len(), 1);
         window.click(("room", 0usize), cx);
         window.render_frame(cx);
         assert_eq!(window.find_all(("message-content", 29usize)).len(), 0);
@@ -1966,7 +1967,7 @@ fn window_options(width: f32, height: f32) -> WindowOptions {
 
 fn open_restored_workspace(
     cx: &mut TestAppContext,
-    room_reader: Rc<dyn RoomReader>,
+    room_access: Rc<dyn RoomAccess>,
 ) -> AnyWindowHandle {
     cx.update(gpui_kit::init);
     let (window, _) = cx.update(|cx| {
@@ -1982,7 +1983,7 @@ fn open_restored_workspace(
                             RemoteSignOutStatus::Confirmed,
                         ))),
                         no_local_matrix_data(),
-                        Some(room_reader),
+                        Some(room_access),
                         None,
                     ),
                     Rc::new(TestAppearanceStore::default()),
@@ -2006,12 +2007,226 @@ fn joined_channel() -> Room {
     )
 }
 
+#[gpui_kit::test]
+fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
+    cx: &mut TestAppContext,
+) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async {
+            Ok(RoomHistoryPage {
+                messages: Vec::new(),
+                has_unavailable_encrypted_events: false,
+            })
+        }),
+    ));
+    let body = "Hello 🌍\nこんにちは";
+    let results: [SendTextFuture; 2] = [
+        Box::pin(async { Err(SendTextError::RequestFailed) }),
+        Box::pin(async move {
+            Ok(Message::new(
+                "$sent",
+                "@alice:example.org",
+                "Just now",
+                body,
+            ))
+        }),
+    ];
+    adapter.sends.borrow_mut().extend(results);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .expect("open channel");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .expect("composer id")
+            .clone();
+        window.within("message-composer").click(input, cx);
+        window.press("enter", cx);
+        window.input("Hello 🌍", cx);
+        window.press("shift-enter", cx);
+        window.input("こんにちは", cx);
+        assert_eq!(window.find_by_label("Message #studio").value(), Some(body));
+        window.press("enter", cx);
+        window.press("enter", cx);
+    })
+    .expect("type and submit a multiline draft");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(adapter.sent.borrow().len(), 1);
+        assert_eq!(window.find_all("composer-send-failed").len(), 1);
+        assert_eq!(window.find_by_label("Message #studio").value(), Some(body));
+        window.click("composer-send", cx);
+    })
+    .expect("keep the draft and retry");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("composer-send-failed").len(), 0);
+        assert_eq!(window.find_by_label("Message #studio").value(), Some(""));
+        assert_eq!(window.find_all(("message-content", 0usize)).len(), 1);
+    })
+    .expect("show the Matrix acknowledgement");
+    let sent = adapter.sent.borrow();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].transaction_id(), sent[1].transaction_id());
+    assert!(
+        sent.iter()
+            .all(|request| request.body() == body && request.room_id() == "!studio:example.org")
+    );
+}
+
+#[gpui_kit::test]
+fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
+    cx: &mut TestAppContext,
+) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!other:example.org", "other", "", 0, Vec::new()),
+        ])
+    }) as JoinedRoomsFuture]);
+    let acknowledged = Message::new(
+        "$sent",
+        "@alice:example.org",
+        "Just now",
+        "Sent from studio",
+    );
+    let server_history = acknowledged.clone();
+    let histories: [(&str, RoomHistoryFuture); 3] = [
+        (
+            "!studio:example.org",
+            Box::pin(async {
+                Ok(RoomHistoryPage {
+                    messages: Vec::new(),
+                    has_unavailable_encrypted_events: false,
+                })
+            }),
+        ),
+        (
+            "!other:example.org",
+            Box::pin(async {
+                Ok(RoomHistoryPage {
+                    messages: Vec::new(),
+                    has_unavailable_encrypted_events: false,
+                })
+            }),
+        ),
+        (
+            "!studio:example.org",
+            Box::pin(async move {
+                Ok(RoomHistoryPage {
+                    messages: vec![server_history],
+                    has_unavailable_encrypted_events: false,
+                })
+            }),
+        ),
+    ];
+    adapter.history.borrow_mut().extend(histories);
+    let release = Rc::new(Cell::new(false));
+    let wait = Rc::new(Cell::<Option<std::task::Waker>>::new(None));
+    adapter
+        .sends
+        .borrow_mut()
+        .push_back(Box::pin(std::future::poll_fn({
+            let release = release.clone();
+            let wait = wait.clone();
+            move |cx| {
+                if release.get() {
+                    std::task::Poll::Ready(Ok(acknowledged.clone()))
+                } else {
+                    wait.set(Some(cx.waker().clone()));
+                    std::task::Poll::Pending
+                }
+            }
+        })));
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .expect("open the first channel");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .expect("composer id")
+            .clone();
+        window.within("message-composer").click(input, cx);
+        window.input("Sent from studio", cx);
+        window.press("enter", cx);
+    })
+    .expect("submit the studio draft");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 1usize), cx);
+    })
+    .expect("switch channels while delivery is pending");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = window
+            .find_by_label("Message #other")
+            .path()
+            .last()
+            .expect("composer id")
+            .clone();
+        window.within("message-composer").click(input, cx);
+        window.input("Keep this draft", cx);
+        assert_eq!(
+            window.find_by_label("Message #other").value(),
+            Some("Keep this draft")
+        );
+    })
+    .expect("edit a draft in the other channel");
+    cx.run_until_parked();
+    release.set(true);
+    wait.take().expect("delivery clock waiter").wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #other").value(),
+            Some("Keep this draft")
+        );
+        assert!(window.find_all(("message-content", 0usize)).is_empty());
+        window.click(("room", 0usize), cx);
+    })
+    .expect("the acknowledgement never affects the other room");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Message #studio").value(), Some(""));
+        assert_eq!(window.find_all(("message-content", 0usize)).len(), 1);
+        assert!(window.find_all(("message-content", 1usize)).is_empty());
+    })
+    .expect("reconcile the acknowledgement with the server echo");
+}
+
 struct RoomRequests {
     rooms: RefCell<VecDeque<JoinedRoomsFuture>>,
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
+    sends: RefCell<VecDeque<SendTextFuture>>,
+    sent: RefCell<Vec<OutgoingText>>,
 }
 
-impl RoomReader for RoomRequests {
+impl RoomAccess for RoomRequests {
     fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture {
         assert_eq!(account, authenticated_account());
         self.rooms
@@ -2034,12 +2249,23 @@ impl RoomReader for RoomRequests {
             None => Box::pin(pending()),
         }
     }
+
+    fn send_text(&self, account: AuthenticatedAccount, request: OutgoingText) -> SendTextFuture {
+        assert_eq!(account, authenticated_account());
+        self.sent.borrow_mut().push(request);
+        self.sends
+            .borrow_mut()
+            .pop_front()
+            .expect("expected text submission")
+    }
 }
 
 fn room_requests(requests: impl IntoIterator<Item = JoinedRoomsFuture>) -> Rc<RoomRequests> {
     Rc::new(RoomRequests {
         rooms: RefCell::new(requests.into_iter().collect()),
         history: RefCell::default(),
+        sends: RefCell::default(),
+        sent: RefCell::default(),
     })
 }
 

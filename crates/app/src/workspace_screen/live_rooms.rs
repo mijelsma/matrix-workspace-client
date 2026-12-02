@@ -4,14 +4,17 @@ use gpui_kit::{
     App, ClickEvent, Context, Entity, IntoElement, ScrollHandle, Subscription, Task, Window,
     component::button::Button,
 };
-use matrix_workspace_core::{AuthenticatedAccount, JoinedRoomsError, RoomReader};
+use matrix_workspace_core::{
+    AuthenticatedAccount, ConversationDrafts, JoinedRoomsError, RoomAccess,
+};
 
-use super::{WorkspaceScreen, room_history::RoomHistory};
+use super::{WorkspaceScreen, message_delivery::MessageDelivery, room_history::RoomHistory};
 use crate::{design::components::WorkspaceEmptyState, workspace_connection::WorkspaceConnection};
 
 pub(super) struct LiveRooms {
-    pub(super) source: Rc<dyn RoomReader>,
+    pub(super) source: Rc<dyn RoomAccess>,
     pub(super) history: RoomHistory,
+    pub(super) delivery: MessageDelivery,
     account: Option<AuthenticatedAccount>,
     phase: LoadPhase,
     request_id: u64,
@@ -27,7 +30,7 @@ enum LoadPhase {
 
 impl LiveRooms {
     pub(super) fn observe(
-        source: Rc<dyn RoomReader>,
+        source: Rc<dyn RoomAccess>,
         connection: &Entity<WorkspaceConnection>,
         window: &mut Window,
         cx: &mut Context<WorkspaceScreen>,
@@ -40,6 +43,7 @@ impl LiveRooms {
         Self {
             source,
             history: RoomHistory::default(),
+            delivery: MessageDelivery::default(),
             account: None,
             phase: LoadPhase::Idle,
             request_id: 0,
@@ -80,7 +84,11 @@ impl WorkspaceScreen {
         live.account = account;
         live.phase = LoadPhase::Idle;
         live.history.clear();
+        live.delivery = MessageDelivery::default();
         self.workspace.replace_rooms(Vec::new());
+        self.drafts = ConversationDrafts::default();
+        self.composer
+            .update(cx, |state, cx| state.set_value("", window, cx));
         self.sidebar_scroll = ScrollHandle::new();
         self.narrow_navigation.set_open(false, window, cx);
         self.load_live_rooms(cx);

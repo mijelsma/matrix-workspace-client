@@ -1,9 +1,14 @@
 mod live_rooms;
+mod message_delivery;
 mod room_history;
 
 use std::{collections::HashMap, rc::Rc};
 
-use gpui_kit::component::{ActiveTheme as _, button::Button, input::TextareaState};
+use gpui_kit::component::{
+    ActiveTheme as _,
+    button::Button,
+    input::{InputEvent, TextareaState},
+};
 use gpui_kit::{
     ClickEvent, Context, Entity, IntoElement, KeyDownEvent, Pixels, Render, ScrollHandle,
     Subscription, TestSupportExt as _, Window, assets::IconName, div, prelude::*, px, rgb, size,
@@ -35,6 +40,7 @@ pub struct WorkspaceScreen {
     appearance: Entity<AppearanceSettings>,
     narrow_navigation: NarrowNavigation,
     _navigation_resize: Subscription,
+    _composer_events: Option<Subscription>,
     workspace: WorkspaceSnapshot,
     workspace_subtitle: Option<String>,
     direct_messages: Vec<DirectMessageItem>,
@@ -58,12 +64,12 @@ impl WorkspaceScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let room_reader = account_session_services.room_reader.take();
+        let room_access = account_session_services.room_access.take();
         let connection = cx.new(|cx| {
             WorkspaceConnection::new(homeserver_discovery, account_session_services, window, cx)
         });
         let live_rooms =
-            room_reader.map(|source| LiveRooms::observe(source, &connection, window, cx));
+            room_access.map(|source| LiveRooms::observe(source, &connection, window, cx));
         let presentation = if live_rooms.is_some() {
             let mut workspace = presentation.workspace;
             workspace.replace_rooms(Vec::new());
@@ -71,10 +77,14 @@ impl WorkspaceScreen {
         } else {
             presentation
         };
-        Self {
+        Self::build(
+            presentation,
+            Some(connection),
             live_rooms,
-            ..Self::build(presentation, Some(connection), appearance_store, window, cx)
-        }
+            appearance_store,
+            window,
+            cx,
+        )
     }
 
     pub fn preview(
@@ -82,12 +92,20 @@ impl WorkspaceScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(demo_presentation(), None, appearance_store, window, cx)
+        Self::build(
+            demo_presentation(),
+            None,
+            None,
+            appearance_store,
+            window,
+            cx,
+        )
     }
 
     fn build(
         presentation: WorkspacePresentation,
         connection: Option<Entity<WorkspaceConnection>>,
+        live_rooms: Option<LiveRooms>,
         appearance_store: Rc<dyn AppearancePreferenceStore>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -110,13 +128,26 @@ impl WorkspaceScreen {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(placeholder)
+                .submit_on_enter(live_rooms.is_some())
                 .rows(2)
+        });
+        let composer_events = live_rooms.as_ref().map(|_| {
+            cx.subscribe_in(
+                &composer,
+                window,
+                |screen, _, event, window, cx| match event {
+                    InputEvent::PressEnter { shift: false, .. } => screen.send_composer(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            )
         });
 
         Self {
             appearance,
             narrow_navigation: NarrowNavigation::new(cx),
             _navigation_resize: navigation_resize,
+            _composer_events: composer_events,
             workspace,
             workspace_subtitle,
             direct_messages,
@@ -128,7 +159,7 @@ impl WorkspaceScreen {
             composer,
             drafts: ConversationDrafts::default(),
             connection,
-            live_rooms: None,
+            live_rooms,
         }
     }
 
@@ -145,21 +176,18 @@ impl WorkspaceScreen {
             return;
         }
 
-        if self.live_rooms.is_some() {
-            self.load_room_history(cx);
-        } else {
-            let draft = self.drafts.switch(
-                previous_room,
-                self.composer.read(cx).value().to_string(),
-                &room_id,
-            );
-            let placeholder = selected_room_placeholder(&self.workspace);
-            self.composer.update(cx, |state, cx| {
-                // Loading a draft clears the previous conversation's undo and IME state.
-                state.set_value(draft, window, cx);
-                state.set_placeholder(placeholder, window, cx);
-            });
-        }
+        let draft = self.drafts.switch(
+            previous_room,
+            self.composer.read(cx).value().to_string(),
+            &room_id,
+        );
+        let placeholder = selected_room_placeholder(&self.workspace);
+        self.composer.update(cx, |state, cx| {
+            // Loading a draft clears the previous conversation's undo and IME state.
+            state.set_value(draft, window, cx);
+            state.set_placeholder(placeholder, window, cx);
+        });
+        self.load_room_history(cx);
         self.narrow_navigation.set_open(false, window, cx);
         cx.notify();
     }
@@ -190,7 +218,13 @@ impl WorkspaceScreen {
             .flex()
             .flex_col()
             .child(timeline)
-            .child(composer(self.composer.clone(), room.name, narrow, palette))
+            .child(composer(
+                self.composer.clone(),
+                room.name,
+                narrow,
+                palette,
+                None,
+            ))
     }
 
     fn render_timeline(
@@ -390,8 +424,27 @@ impl Render for WorkspaceScreen {
                     .children(self.status.map(|status| status_banner(status, palette)))
                     .children(self.connection.clone())
                     .child(match selected_room {
-                        Some(_) if self.live_rooms.is_some() => {
-                            self.render_room_history(is_narrow, timeline_width, palette, cx)
+                        Some(room) if self.live_rooms.is_some() => {
+                            let submission = self.composer_submission(&room.id, cx);
+                            div()
+                                .min_h(px(0.))
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .child(self.render_room_history(
+                                    is_narrow,
+                                    timeline_width,
+                                    palette,
+                                    cx,
+                                ))
+                                .child(composer(
+                                    self.composer.clone(),
+                                    room.name,
+                                    is_narrow,
+                                    palette,
+                                    submission,
+                                ))
+                                .into_any_element()
                         }
                         Some(room) => self
                             .render_channel(room, is_narrow, timeline_width, palette, cx)

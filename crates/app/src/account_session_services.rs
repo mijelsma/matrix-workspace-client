@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use matrix_workspace_core::{
-    LocalMatrixData, PasswordAuthenticator, RoomReader, SessionRestorer, SessionSignOut,
+    LocalMatrixData, PasswordAuthenticator, RoomAccess, SessionRestorer, SessionSignOut,
     SsoAuthenticator,
 };
 
@@ -12,7 +12,7 @@ pub struct AccountSessionServices {
     pub(crate) session_restorer: Rc<dyn SessionRestorer>,
     pub(crate) session_sign_out: Rc<dyn SessionSignOut>,
     pub(crate) local_matrix_data: Rc<dyn LocalMatrixData>,
-    pub(crate) room_reader: Option<Rc<dyn RoomReader>>,
+    pub(crate) room_access: Option<Rc<dyn RoomAccess>>,
 }
 
 impl AccountSessionServices {
@@ -21,7 +21,7 @@ impl AccountSessionServices {
         session_restorer: Rc<dyn SessionRestorer>,
         session_sign_out: Rc<dyn SessionSignOut>,
         local_matrix_data: Rc<dyn LocalMatrixData>,
-        room_reader: Option<Rc<dyn RoomReader>>,
+        room_access: Option<Rc<dyn RoomAccess>>,
         sso_authenticator: Option<Rc<dyn SsoAuthenticator>>,
     ) -> Self {
         Self {
@@ -30,7 +30,7 @@ impl AccountSessionServices {
             session_restorer,
             session_sign_out,
             local_matrix_data,
-            room_reader,
+            room_access,
         }
     }
 }
