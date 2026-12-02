@@ -1,37 +1,69 @@
-use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
-use matrix_workspace_client::{ComponentGallery, WorkspaceScreen, demo_presentation};
+#![cfg_attr(target_family = "wasm", no_main)]
 
+use gpui_kit::{AppContext as _, WindowOptions};
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::{Bounds, Point, WindowBounds, px, size};
+#[cfg(not(target_family = "wasm"))]
+use matrix_workspace_client::ComponentGallery;
+use matrix_workspace_client::{WorkspaceScreen, demo_presentation};
+
+#[cfg(not(target_family = "wasm"))]
 fn main() {
-    let mode = RunMode::from_args();
+    run(RunMode::from_args());
+}
+
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start() {
+    gpui_kit::platform::web_init();
+    run(RunMode::Workspace);
+}
+
+fn run(mode: RunMode) {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets())
         .run(move |cx| {
             gpui_kit::init(cx);
             match mode {
+                #[cfg(not(target_family = "wasm"))]
                 RunMode::Gallery => {
                     gpui_kit::open_window(mode.window_options(), cx, |window, cx| {
                         cx.new(|cx| ComponentGallery::new(window, cx))
                     })
                     .expect("failed to open the component gallery");
                 }
-                RunMode::Workspace | RunMode::Narrow => {
+                _ => {
                     gpui_kit::open_window(mode.window_options(), cx, |window, cx| {
                         cx.new(|cx| WorkspaceScreen::new(demo_presentation(), window, cx))
                     })
                     .expect("failed to open the workspace");
                 }
             }
+            cx.activate(true);
         });
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn assets() -> gpui_kit::assets::Assets {
+    gpui_kit::assets::Assets
+}
+
+#[cfg(target_family = "wasm")]
+fn assets() -> gpui_kit::assets::Assets {
+    gpui_kit::assets::Assets::default()
 }
 
 #[derive(Clone, Copy)]
 enum RunMode {
     Workspace,
+    #[cfg(not(target_family = "wasm"))]
     Narrow,
+    #[cfg(not(target_family = "wasm"))]
     Gallery,
 }
 
 impl RunMode {
+    #[cfg(not(target_family = "wasm"))]
     fn from_args() -> Self {
         if std::env::args().any(|argument| argument == "--gallery") {
             Self::Gallery
@@ -43,6 +75,20 @@ impl RunMode {
     }
 
     fn window_options(self) -> WindowOptions {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = self;
+            WindowOptions::default()
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.native_window_options()
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn native_window_options(self) -> WindowOptions {
         let viewport = match self {
             Self::Workspace => size(px(1180.), px(800.)),
             Self::Narrow => size(px(620.), px(780.)),

@@ -10,9 +10,11 @@ rust-version.workspace = true
 gpui-kit.workspace = true
 matrix-workspace-core.workspace = true
 
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen.workspace = true
+
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
-
