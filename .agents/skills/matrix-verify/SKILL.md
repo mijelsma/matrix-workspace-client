@@ -32,9 +32,10 @@ cargo xtask fast
 ```
 
 It checks formatting, native workspace compilation, project skill/router
-consistency, and Cargo dependency boundaries. Run the complete pinned-toolchain
-gate before an authorized direct push to `main` or before marking a pull request
-ready for review:
+consistency, and Cargo dependency boundaries. During the current pre-0.1.0 phase,
+prefer narrower affected checks and do not run the complete gate for every push.
+Run the complete pinned-toolchain gate when the owner requests it and before
+declaring 0.1.0 ready:
 
 ```sh
 cargo xtask ci
@@ -44,13 +45,12 @@ The command runs formatting, Clippy with warnings denied, all workspace tests,
 project skill/router validation, stable `wasm32-unknown-unknown` compilation for
 the web-capable library, and Cargo dependency-boundary checks. Install the target
 with `rustup target add wasm32-unknown-unknown` when the command reports it
-missing. It is mandatory before an authorized direct push to `main` and before a
-pull request is marked ready.
+missing. It is the release-quality gate, not an ordinary development-loop step
+while automatic CI is paused.
 
-GitHub runs the fast gate for draft pull requests. A push to `main` or marking a
-pull request ready triggers the complete macOS gate plus Linux and Windows
-compilation; later ready-state pushes rerun both tiers. Run narrower affected
-checks during development, then the full local gate before integration or review.
+GitHub CI is manual while the owner has paused automatic checks during pre-0.1.0
+development. A requested manual run executes the complete macOS gate plus Linux
+and Windows compilation. Run narrower affected checks during development.
 Never change assertions to match a bug, disable a meaningful check, suppress a
 failure, or fabricate a result. Rerun affected checks after each repair.
 

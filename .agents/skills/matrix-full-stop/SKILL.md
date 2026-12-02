@@ -23,14 +23,13 @@ product owner declares 0.1.0 reached, authorized work integrates directly on
    and complete cleanup of everything introduced or superseded by the change.
    For visible UI work, also invoke `$matrix-ui` before implementation and during
    final visual review.
-4. Invoke `$matrix-verify`: run `cargo xtask ci` and risk-appropriate runtime or
-   integration checks. Record actual evidence and limitations.
+4. Invoke `$matrix-verify`: run focused checks and risk-appropriate runtime or
+   integration checks. Do not repeatedly run the complete gate during the current
+   pre-0.1.0 development phase; record actual evidence and limitations.
 5. Inspect the complete diff, then create a coherent Conventional Commit on
-   `main` with the issue reference and push it only after the full local gate.
-6. Inspect the actual post-push macOS, Linux, and Windows CI. Repair actionable
-   failures on `main` urgently, rerun affected checks plus the complete gate, push
-   the repair, and repeat within bounded limits. For an explicit PR, invoke
-   `$matrix-follow-pr` instead.
+   `main` with the issue reference and push it after focused verification.
+6. Automatic CI is paused until the owner restores it. Run the manual workflow
+   only when requested. For an explicit PR with CI, invoke `$matrix-follow-pr`.
 7. Update the issue and relevant handoff state with exact verification and next
    action. Close the issue only when its acceptance criteria are satisfied.
 
@@ -52,9 +51,9 @@ or that a bot/background worker exists unless one is actually configured.
 ## Stop condition
 
 Stop only when acceptance criteria are met or remaining blocks are explicit; the
-complete diff and callers were health-reviewed; relevant checks pass on the
-integrated commit; runtime/platform limitations are recorded; post-push CI has no
-unaddressed actionable findings; obsolete code is removed; relevant docs and
+complete diff and callers were health-reviewed; focused checks pass on the
+integrated commit; runtime/platform limitations and deferred full CI are recorded;
+obsolete code is removed; relevant docs and
 handoff are current; and issue and commit link correctly. For an explicit PR, use
 the stricter review-ready stop condition in `$matrix-issue-to-pr` and
 `$matrix-follow-pr`.
@@ -66,4 +65,5 @@ control.
 This stop condition ends one issue execution; it is not a default reason to idle.
 Invoke `$matrix-plan-work` for the next unblocked issue, but do not interleave
 unrelated unfinished changes in one worktree or commit. Before work beyond 0.1.0,
-restore the recorded PR protection and return this skill to reviewed PR delivery.
+restore automatic CI and the recorded PR protection, then return this skill to
+reviewed PR delivery.

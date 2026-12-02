@@ -51,8 +51,8 @@ Detailed architecture and health rules are in
   Do not silently drop release requirements while splitting work.
 - Until the product owner declares 0.1.0 reached, authorized agent work integrates
   directly on `main`. Sync `main`, keep one focused issue/topic per coherent
-  change, use Conventional Commits with `(#<issue>)`, run the complete local gate
-  and relevant runtime verification, then commit and push to `main`. Use a branch
+  change, use Conventional Commits with `(#<issue>)`, run focused checks and
+  relevant runtime verification, then commit and push to `main`. Use a branch
   and linked draft PR only when the owner requests review, a product decision is
   unresolved, or the change should not enter `main` atomically.
 - Agents may create/update issues, labels, milestones, branches, commits, pushes,
@@ -63,10 +63,11 @@ Detailed architecture and health rules are in
 - Record reproducible bugs, missing acceptance coverage, separate architecture
   problems, material technical debt, and platform blockers as actionable issues.
   Include evidence and verification; do not file speculative spam.
-- After every push, inspect actual CI and any review results and fix actionable
-  findings. A direct `main` failure is urgent: repair it on `main`, rerun the
-  affected local checks, and push the verified fix. Use bounded retries; an
-  infrastructure/flaky-test retry needs a stated reason and limit.
+- Automatic CI is paused during the current pre-0.1.0 development phase. Do not
+  wait on or repeatedly run the full gate for ordinary development pushes. Run
+  focused local checks while building; use the manual GitHub workflow only when
+  the owner requests it. Restore automatic CI and the complete release gate before
+  declaring 0.1.0 ready.
 - A verified `main` commit completes one issue; it does not normally make the
   agent idle. Immediately select the next unblocked issue, but do not interleave
   unrelated unfinished changes in one worktree or commit. Pause only for a real
@@ -102,23 +103,24 @@ During draft implementation, run the fast local gate for compact feedback:
 cargo xtask fast
 ```
 
-Before pushing an authorized direct change to `main`, or marking a PR ready for
-review, run:
+Before declaring 0.1.0 ready, or when the owner requests the complete gate, run:
 
 ```sh
 cargo xtask ci
 ```
 
 The fast gate covers formatting, native workspace compilation, skill/router
-validation, and Cargo dependency-boundary checks. Draft PRs run that gate only.
-Pushes to `main`, ready PRs, and subsequent ready-state pushes run the complete
-macOS gate plus Linux and Windows compilation. The complete gate covers
+validation, and Cargo dependency-boundary checks. Use narrower checks during
+ordinary development. The complete gate covers
 formatting, Clippy with warnings denied, workspace tests, skill/router
 validation, stable-Rust WASM compilation, and dependency-boundary checks. Inspect
 the actual implementation before claiming coverage; skill/router validation alone
 does not establish skill behavior. Cargo dependency checks cannot prove semantic
 ownership or lack of duplication. Platform compilation and runtime evidence
 remain distinct; follow [matrix-verify](.agents/skills/matrix-verify/SKILL.md).
+A manual GitHub CI run adds the macOS gate plus Linux and Windows compilation;
+automatic push and pull-request triggers remain paused until the owner restores
+them.
 A green build does not prove maintainability: the explicit codebase-health review
 above is also mandatory.
 
