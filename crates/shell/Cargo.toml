@@ -21,6 +21,9 @@ directories.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-usernotifications = { version = "=0.3.1", features = ["blocking-wrappers"] }
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 epaint_default_fonts.workspace = true
 js-sys = "=0.3.107"

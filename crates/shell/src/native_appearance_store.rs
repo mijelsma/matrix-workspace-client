@@ -1,16 +1,10 @@
-use std::{
-    fs::{self, File},
-    io::{ErrorKind, Read, Write},
-    path::{Path, PathBuf},
-};
-
-use directories::BaseDirs;
+use crate::native_preference_file::{preferences_directory, read_value, write_value};
 use gpui_kit::{App, BackgroundExecutor};
 use matrix_workspace_core::{
     AppearancePreference, AppearancePreferenceStore, AppearanceStorageFuture,
     AppearanceStorageUnavailable,
 };
-use tempfile::NamedTempFile;
+use std::path::{Path, PathBuf};
 
 pub(crate) struct AppearanceStore {
     config_directory: Option<PathBuf>,
@@ -20,8 +14,7 @@ pub(crate) struct AppearanceStore {
 impl AppearanceStore {
     pub(crate) fn new(cx: &App) -> Self {
         Self {
-            config_directory: BaseDirs::new()
-                .map(|dirs| dirs.config_dir().join("matrix-workspace-client")),
+            config_directory: preferences_directory(),
             executor: cx.background_executor().clone(),
         }
     }
@@ -52,31 +45,21 @@ impl AppearancePreferenceStore for AppearanceStore {
 const FILE_NAME: &str = "appearance";
 
 fn load_preference(directory: &Path) -> std::io::Result<AppearancePreference> {
-    let file = match File::open(directory.join(FILE_NAME)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            return Ok(AppearancePreference::System);
-        }
-        Err(error) => return Err(error),
-    };
-    let mut value = String::new();
-    file.take(32).read_to_string(&mut value)?;
-    Ok(AppearancePreference::from_storage(&value))
+    let value = read_value(&directory.join(FILE_NAME))?;
+    Ok(value.as_deref().map_or(
+        AppearancePreference::System,
+        AppearancePreference::from_storage,
+    ))
 }
 
 fn save_preference(directory: &Path, preference: AppearancePreference) -> std::io::Result<()> {
-    fs::create_dir_all(directory)?;
-    let mut staged = NamedTempFile::new_in(directory)?;
-    staged.write_all(preference.storage_value().as_bytes())?;
-    // Keep an earlier valid preference if a save fails before replacement.
-    staged.as_file().sync_all()?;
-    staged.persist(directory.join(FILE_NAME))?;
-    Ok(())
+    write_value(&directory.join(FILE_NAME), preference.storage_value())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn restores_all_choices_and_uses_system_for_missing_or_unknown_records() {

@@ -3,5 +3,6 @@ pub enum MessageAlertPermission {
     Requestable,
     Granted,
     Blocked,
+    RequiresInstalledApp,
     Unavailable,
 }

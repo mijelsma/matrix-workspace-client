@@ -172,7 +172,9 @@ pub use matrix_data_source::MatrixDataSource;
 pub use matrix_space::MatrixSpace;
 pub use mention_target::MentionTarget;
 pub use message::Message;
-pub use message_alert_backend::{MessageAlertBackend, MessageAlertFuture};
+pub use message_alert_backend::{
+    MessageAlertBackend, MessageAlertFuture, PRIVATE_MESSAGE_ALERT_TITLE,
+};
 pub use message_alert_permission::MessageAlertPermission;
 pub use message_edit::MessageEdit;
 pub use message_mention::MessageMention;

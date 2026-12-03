@@ -1,5 +1,6 @@
 use matrix_workspace_core::{
     AuthenticatedAccount, MessageAlertBackend, MessageAlertFuture, MessageAlertPermission,
+    PRIVATE_MESSAGE_ALERT_TITLE,
 };
 use matrix_workspace_matrix::account_storage_key;
 use wasm_bindgen::JsValue;
@@ -69,7 +70,7 @@ impl MessageAlertBackend for BrowserMessageAlerts {
 
     fn show(&self) {
         if self.permission() == MessageAlertPermission::Granted {
-            let _ = Notification::new("New Matrix message");
+            let _ = Notification::new(PRIVATE_MESSAGE_ALERT_TITLE);
         }
     }
 }

@@ -60,8 +60,10 @@ impl WorkspaceConnection {
             return;
         };
         let load = alerts.backend.load_enabled(account.clone());
+        let refresh_permission = alerts.backend.refresh_permission();
         alerts.operation = Some(cx.spawn(async move |connection, cx| {
             let enabled = load.await;
+            refresh_permission.await;
             let _ = connection.update(cx, |connection, cx| {
                 if let Some(alerts) = connection
                     .message_alerts
@@ -147,6 +149,17 @@ impl WorkspaceConnection {
         let Some(account) = self.managed_account().cloned() else {
             return;
         };
+        let Some(alerts) = &self.message_alerts else {
+            return;
+        };
+        if alerts.operation.is_none() {
+            let permission = alerts.backend.refresh_permission();
+            cx.spawn(async move |connection, cx| {
+                permission.await;
+                let _ = connection.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
         let connection = cx.entity();
         let settings = cx.new(|cx| {
             let observe = cx.observe_in(
@@ -208,6 +221,9 @@ impl Render for AlertSettings {
             (_, _, _, MessageAlertPermission::Blocked) => {
                 "Notifications are blocked in your device or browser settings."
             }
+            (_, _, _, MessageAlertPermission::RequiresInstalledApp) => {
+                "Open the installed Mac app to enable notifications."
+            }
             (_, _, _, MessageAlertPermission::Unavailable) => "Notifications are unavailable here.",
             (_, _, Some(true), MessageAlertPermission::Granted) => {
                 "Message alerts are on for this account."
@@ -219,7 +235,9 @@ impl Render for AlertSettings {
         };
         let unavailable = matches!(
             permission,
-            MessageAlertPermission::Blocked | MessageAlertPermission::Unavailable
+            MessageAlertPermission::Blocked
+                | MessageAlertPermission::Unavailable
+                | MessageAlertPermission::RequiresInstalledApp
         );
         let retry = alerts.enabled.is_none();
         let resume = enabled && permission == MessageAlertPermission::Requestable;

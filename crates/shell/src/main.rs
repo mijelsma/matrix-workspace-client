@@ -7,6 +7,10 @@ mod appearance_store;
 mod browser_message_alerts;
 #[cfg(target_family = "wasm")]
 mod browser_storage;
+#[cfg(target_os = "macos")]
+mod macos_message_alerts;
+#[cfg(not(target_family = "wasm"))]
+mod native_preference_file;
 #[cfg(not(target_family = "wasm"))]
 mod native_runtime;
 mod workspace_assets;
@@ -106,6 +110,10 @@ fn run(launch: LaunchOptions) {
                             #[cfg(target_family = "wasm")]
                             let services = services.with_message_alerts(Rc::new(
                                 browser_message_alerts::BrowserMessageAlerts,
+                            ));
+                            #[cfg(target_os = "macos")]
+                            let services = services.with_message_alerts(Rc::new(
+                                macos_message_alerts::MacMessageAlerts::new(cx),
                             ));
                             WorkspaceScreen::new(
                                 WorkspacePresentation::new(workspace),
