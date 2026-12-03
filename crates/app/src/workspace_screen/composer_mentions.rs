@@ -246,6 +246,19 @@ fn mention_choice(
 }
 
 impl WorkspaceScreen {
+    pub(super) fn refresh_composer_mentions(&self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |editor, cx| {
+            let value = editor.value();
+            if editor.tokens().is_empty() && !value.contains("](") {
+                return;
+            }
+            // A line-level formatting operation can replace the bytes of a
+            // chip. Rebuild annotations from the send parser for that change
+            // as well as Undo/Redo, without adding a separate history entry.
+            let _ = editor.set_tokens(mention_input_content(value.to_string()), cx);
+        });
+    }
+
     pub(super) fn composer_mention_trigger(
         &self,
         account: &AuthenticatedAccount,

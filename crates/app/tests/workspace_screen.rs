@@ -915,6 +915,17 @@ fn selects_message_text_and_composes_multiline_unicode(cx: &mut TestAppContext) 
         let mut input = TestInput::new(ElementInputHandler::new(bounds, textarea), window);
         input.compose_text(None, "に", None, cx);
         assert!(input.marked_text_range(cx).is_some());
+        // A toolbar interaction must not replace in-progress IME text.
+        drop(input);
+        window.click("composer-bold", cx);
+        let textarea = window
+            .focused_input(cx)
+            .unwrap()
+            .as_textarea()
+            .unwrap()
+            .clone();
+        let mut input = TestInput::new(ElementInputHandler::new(bounds, textarea), window);
+        assert!(input.marked_text_range(cx).is_some());
         input.commit_text("日本語", cx);
         drop(input);
         window.render_frame(cx);
@@ -924,6 +935,77 @@ fn selects_message_text_and_composes_multiline_unicode(cx: &mut TestAppContext) 
         );
     })
     .expect("composer input should remain interactive");
+}
+
+#[gpui_kit::test]
+fn formats_composer_text_with_pointer_keyboard_and_undo(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for width in [1180., 280.] {
+        let window = open_test_workspace(
+            cx,
+            width,
+            demo_presentation(),
+            Rc::new(TestAppearanceStore::default()),
+        );
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let input = window
+                .find_by_label("Message #general")
+                .path()
+                .last()
+                .unwrap()
+                .clone();
+            let toolbar = window.find("composer-formatting").bounds();
+            let code = window.find("composer-code-block").bounds();
+            assert!(code.right() <= toolbar.right() && code.bottom() <= toolbar.bottom());
+
+            window.within("message-composer").click(input, cx);
+            cx.write_to_clipboard(ClipboardItem::new_string("Café 🌍\n日本語".into()));
+            let modifier = if cfg!(target_os = "macos") {
+                "cmd"
+            } else {
+                "ctrl"
+            };
+            window.press(&format!("{modifier}-v"), cx);
+            assert_eq!(
+                window.find_by_label("Message #general").value(),
+                Some("Café 🌍\n日本語")
+            );
+            window.press(&format!("{modifier}-a"), cx);
+            window.click("composer-numbered", cx);
+            assert_eq!(
+                window.find_by_label("Message #general").value(),
+                Some("1. Café 🌍\n2. 日本語")
+            );
+            assert_eq!(
+                window.find_by_label("Message #general").focused(),
+                Some(true)
+            );
+            window.press(&format!("{modifier}-z"), cx);
+            assert_eq!(
+                window.find_by_label("Message #general").value(),
+                Some("Café 🌍\n日本語")
+            );
+
+            window.press(&format!("{modifier}-a"), cx);
+            window.press(&format!("{modifier}-b"), cx);
+            assert_eq!(
+                window.find_by_label("Message #general").value(),
+                Some("**Café 🌍**\n**日本語**")
+            );
+            window.press(&format!("{modifier}-z"), cx);
+            window.press(&format!("{modifier}-a"), cx);
+            window.press(&format!("{modifier}-shift-k"), cx);
+            window.input("https://example.test", cx);
+            assert_eq!(
+                window.find_by_label("Message #general").value(),
+                Some("[Café 🌍 日本語](https://example.test)")
+            );
+            window.press("shift-tab", cx);
+            assert_eq!(window.find("composer-code-block").focused(), Some(true));
+        })
+        .unwrap();
+    }
 }
 
 #[gpui_kit::test]
@@ -2603,11 +2685,36 @@ fn selects_a_room_member_from_the_composer_and_saves_the_mention(cx: &mut TestAp
         );
         assert!(window.try_find("composer-mention-picker").is_none());
         window.input(" please check", cx);
+        window.click("composer-bullets", cx);
     })
     .unwrap();
     cx.run_until_parked();
     let key = (authenticated_account(), "!studio:example.org".into());
     let expected = format!("{} please check", MessageMention::user_markdown(&expected));
+    assert_eq!(
+        store.drafts.borrow().get(&key).unwrap().text,
+        format!("- {expected}")
+    );
+    cx.update_window(window, |_, window, cx| {
+        let editor = window
+            .focused_input(cx)
+            .unwrap()
+            .as_textarea()
+            .unwrap()
+            .clone();
+        assert_eq!(editor.read(cx).tokens().len(), 1);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+            cx,
+        );
+        assert_eq!(editor.read(cx).tokens().len(), 1);
+    })
+    .unwrap();
+    cx.run_until_parked();
     assert_eq!(store.drafts.borrow().get(&key).unwrap().text, expected);
 }
 

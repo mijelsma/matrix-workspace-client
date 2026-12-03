@@ -180,6 +180,7 @@ impl WorkspaceScreen {
                 |screen, _, event, window, cx| match event {
                     InputEvent::PressEnter { shift: false, .. } => screen.send_composer(window, cx),
                     InputEvent::Change => {
+                        screen.refresh_composer_mentions(cx);
                         screen.composer_changed(window, cx);
                         screen.persist_composer_draft(cx);
                         cx.notify();

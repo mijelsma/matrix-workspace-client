@@ -1,7 +1,7 @@
 // Desktop and browser use the same local GPUI Kit icon bundle.
 gpui_kit::assets::icon_assets!(
     pub(crate) WorkspaceAssets,
-    [ArrowLeft, Bell, Check, ChevronDown, ChevronRight, CircleDot, Close, Download, Ellipsis, Eye, EyeOff, FileText, Folder, House, Menu, MessageSquare, MessagesSquare, Palette, Plus, Search, Settings, User, Users, X]
+    [ArrowLeft, Bell, Bold, Check, ChevronDown, ChevronRight, CircleDot, Close, Code, Download, Ellipsis, Eye, EyeOff, FileText, Folder, House, Italic, Link2, List, ListOrdered, Menu, MessageSquare, MessagesSquare, Palette, Plus, Quote, Search, Settings, SquareCode, Strikethrough, User, Users, X]
 );
 
 #[cfg(test)]
@@ -15,11 +15,13 @@ mod tests {
         for path in [
             "icons/arrow-left.svg",
             "icons/bell.svg",
+            "icons/bold.svg",
             "icons/check.svg",
             "icons/chevron-down.svg",
             "icons/chevron-right.svg",
             "icons/circle-dot.svg",
             "icons/close.svg",
+            "icons/code.svg",
             "icons/download.svg",
             "icons/ellipsis.svg",
             "icons/eye.svg",
@@ -27,13 +29,20 @@ mod tests {
             "icons/file-text.svg",
             "icons/folder.svg",
             "icons/house.svg",
+            "icons/italic.svg",
+            "icons/link-2.svg",
+            "icons/list.svg",
+            "icons/list-ordered.svg",
             "icons/menu.svg",
             "icons/message-square.svg",
             "icons/messages-square.svg",
             "icons/palette.svg",
             "icons/plus.svg",
+            "icons/quote.svg",
             "icons/search.svg",
             "icons/settings.svg",
+            "icons/square-code.svg",
+            "icons/strikethrough.svg",
             "icons/user.svg",
             "icons/users.svg",
             "icons/x.svg",

@@ -3,6 +3,8 @@ mod attachment_card;
 mod avatar;
 pub(crate) use attachment_card::attachment_card;
 mod composer;
+mod composer_format;
+mod composer_toolbar;
 mod emoji_choices;
 mod homeserver_connection;
 mod message_row;

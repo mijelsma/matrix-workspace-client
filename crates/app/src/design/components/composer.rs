@@ -11,7 +11,10 @@ use gpui_kit::{
 };
 use matrix_workspace_core::SendTextError;
 
-use super::emoji_trigger;
+use super::{
+    composer_toolbar::{composer_toolbar, format_shortcut},
+    emoji_trigger,
+};
 use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
 #[derive(Clone, Copy)]
@@ -101,6 +104,7 @@ pub(crate) fn composer(
                 submit(window, cx);
             }
         });
+    let shortcut_editor = state.clone();
     div()
         .id("composer-region")
         .min_h(px(dimension::COMPOSER_MIN))
@@ -133,6 +137,9 @@ pub(crate) fn composer(
             div()
                 .id("message-composer")
                 .test_support()
+                .capture_key_down(move |event, window, cx| {
+                    format_shortcut(&shortcut_editor, event, window, cx);
+                })
                 // Plain GPUI textareas use these actions for indentation. The
                 // message editor belongs to the workspace's tab order.
                 .capture_action(|_: &IndentInline, window, cx| {
@@ -149,6 +156,7 @@ pub(crate) fn composer(
                 .border_color(rgb(palette.border_strong))
                 .bg(rgb(palette.surface))
                 .children(reply)
+                .child(composer_toolbar(&state, palette))
                 .child(
                     Textarea::new(&state)
                         .appearance(false)
@@ -190,7 +198,6 @@ pub(crate) fn composer(
                                 .when(preview, |actions| {
                                     actions
                                         .child(Button::new("composer-add").compact().label("+"))
-                                        .child(Button::new("composer-format").compact().label("Aa"))
                                         .child(emoji_trigger().disabled(true))
                                 }),
                         )
