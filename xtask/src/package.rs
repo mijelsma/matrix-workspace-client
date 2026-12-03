@@ -1,24 +1,23 @@
 use std::{
     error::Error,
     fs::{self, File},
-    io::Read,
     path::Path,
-    process::{Command, Stdio},
+    process::Command,
 };
 
-use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
+use serde_json::json;
 
 use super::{
-    CheckError, cargo,
+    candidate::{
+        DISPLAY_NAME, EXECUTABLE, PACKAGE, checksum, committed_revision, copy_licenses,
+        extract_source, output, package_version, run_command, write_archive,
+    },
+    cargo,
     mac_icon::{MAC_ICON_NAME, write_mac_icon},
     mac_release_configuration::MacReleaseConfiguration,
     repository_root,
 };
 
-pub(super) const PACKAGE: &str = "matrix-workspace-shell";
-pub(super) const EXECUTABLE: &str = "matrix-workspace-client";
-pub(super) const DISPLAY_NAME: &str = "Summit";
 const BUNDLE_ID: &str = "com.jelsmadevelopment.matrix-workspace-client";
 const SPARKLE_SHA256: &str = "c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c";
 const PACKAGE_USAGE: &str = "usage: cargo xtask package [--release-config <file>]";
@@ -41,23 +40,13 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
         return Err("local macOS packaging requires a macOS host".into());
     }
     let repository = repository_root()?;
-    let revision = output(
-        "resolve package commit",
-        Command::new("git")
-            .args(["rev-parse", "--verify", "HEAD"])
-            .current_dir(&repository),
-    )?;
-    let revision = revision.trim();
+    let revision = committed_revision(&repository)?;
     let source = tempfile::tempdir()?;
-    extract_source(&repository, revision, source.path())?;
+    extract_source(&repository, &revision, source.path())?;
     let target = host_target(source.path())?;
     let version = package_version(source.path())?;
     let candidate_root = repository.join("target/candidates");
-    fs::create_dir_all(&candidate_root)?;
     let name = format!("{EXECUTABLE}-{version}-{}-{}", &revision[..12], target);
-    let candidate = tempfile::Builder::new()
-        .prefix(&format!("{name}-"))
-        .tempdir_in(&candidate_root)?;
     let build = repository.join("target/candidate-build");
     let staging = tempfile::tempdir()?;
     let payload = staging.path().join(&name);
@@ -67,13 +56,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
         .as_ref()
         .map_or(MacBundleSigning::AdHoc, MacBundleSigning::Release);
     assemble_mac_bundle(source.path(), &bundle, &version, signing)?;
-    fs::copy(source.path().join("LICENSE"), payload.join("LICENSE"))?;
-    fs::copy(
-        source
-            .path()
-            .join("crates/shell/assets/fonts/LICENSE-NOTO-CJK"),
-        payload.join("LICENSE-NOTO-CJK"),
-    )?;
+    copy_licenses(source.path(), &payload)?;
     let metadata = json!({
         "name": DISPLAY_NAME,
         "version": version,
@@ -89,29 +72,14 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
         serde_json::to_string_pretty(&metadata)? + "\n",
     )?;
 
-    let archive_name = format!("{name}.tar.gz");
-    let archive = candidate.path().join(&archive_name);
     // Sparkle expects the updated app at the archive root.
     let (archive_directory, archive_entry) = if release.is_some() {
         (payload.as_path(), ".")
     } else {
         (staging.path(), name.as_str())
     };
-    run_command(
-        "archive candidate",
-        Command::new("tar")
-            .arg("-czf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(archive_directory)
-            .arg(archive_entry),
-    )?;
-    let checksum = checksum(&archive)?;
-    fs::write(
-        candidate.path().join("SHA256SUMS"),
-        format!("{checksum}  {archive_name}\n"),
-    )?;
-    println!("{}", candidate.keep().join(archive_name).display());
+    let archive = write_archive(&candidate_root, &name, archive_directory, archive_entry)?;
+    println!("{}", archive.display());
     Ok(())
 }
 
@@ -162,51 +130,6 @@ fn host_target(source: &Path) -> Result<String, Box<dyn Error>> {
         .find_map(|line| line.strip_prefix("host: "))
         .map(ToOwned::to_owned)
         .ok_or_else(|| "Rust host target not found".into())
-}
-
-fn extract_source(repository: &Path, revision: &str, source: &Path) -> Result<(), Box<dyn Error>> {
-    let mut archive = Command::new("git")
-        .args(["archive", "--format=tar", revision])
-        .current_dir(repository)
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let stream = archive
-        .stdout
-        .take()
-        .ok_or("source archive has no output stream")?;
-    let extracted = run_command(
-        "extract committed package source",
-        Command::new("tar")
-            .args(["-xf", "-", "-C"])
-            .arg(source)
-            .stdin(stream),
-    );
-    let status = archive.wait()?;
-    if !status.success() {
-        return Err(CheckError::new("archive committed package source", status).into());
-    }
-    extracted
-}
-
-pub(super) fn package_version(source: &Path) -> Result<String, Box<dyn Error>> {
-    let metadata = output(
-        "read package metadata",
-        Command::new(cargo())
-            .args(["metadata", "--no-deps", "--locked", "--format-version", "1"])
-            .current_dir(source),
-    )?;
-    let metadata: Value = serde_json::from_str(&metadata)?;
-    metadata["packages"]
-        .as_array()
-        .and_then(|packages| {
-            packages
-                .iter()
-                .find(|package| package["name"] == PACKAGE)?
-                .get("version")?
-                .as_str()
-        })
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| "workspace client version not found".into())
 }
 
 pub(super) fn assemble_mac_bundle(
@@ -328,34 +251,4 @@ fn sign_for_distribution(path: &Path, identity: &str) -> Result<(), Box<dyn Erro
             ])
             .arg(path),
     )
-}
-
-fn checksum(archive: &Path) -> Result<String, Box<dyn Error>> {
-    let mut file = File::open(archive)?;
-    let mut sha = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let length = file.read(&mut buffer)?;
-        if length == 0 {
-            return Ok(hex::encode(sha.finalize()));
-        }
-        sha.update(&buffer[..length]);
-    }
-}
-
-pub(super) fn run_command(label: &str, command: &mut Command) -> Result<(), Box<dyn Error>> {
-    println!("running {label}");
-    let status = command.status()?;
-    if !status.success() {
-        return Err(CheckError::new(label, status).into());
-    }
-    Ok(())
-}
-
-fn output(label: &str, command: &mut Command) -> Result<String, Box<dyn Error>> {
-    let output = command.stderr(Stdio::inherit()).output()?;
-    if !output.status.success() {
-        return Err(CheckError::new(label, output.status).into());
-    }
-    Ok(String::from_utf8(output.stdout)?)
 }

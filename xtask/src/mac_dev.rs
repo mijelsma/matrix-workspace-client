@@ -9,10 +9,10 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    CheckError, cargo,
-    package::{
-        DISPLAY_NAME, EXECUTABLE, MacBundleSigning, PACKAGE, assemble_mac_bundle, package_version,
-    },
+    CheckError,
+    candidate::{DISPLAY_NAME, EXECUTABLE, PACKAGE, package_version},
+    cargo,
+    package::{MacBundleSigning, assemble_mac_bundle},
     repository_root,
 };
 

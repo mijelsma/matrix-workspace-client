@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use crate::package::run_command;
+use crate::candidate::run_command;
 
 pub(super) const MAC_ICON_NAME: &str = "Summit.icns";
 
