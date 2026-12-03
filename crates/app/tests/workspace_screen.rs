@@ -6572,6 +6572,8 @@ struct FixtureProfile {
     loads: RefCell<Vec<AuthenticatedAccount>>,
     saves: RefCell<Vec<(AuthenticatedAccount, Option<String>)>>,
     picture: RefCell<Option<Vec<u8>>>,
+    picture_loads: RefCell<Vec<AuthenticatedAccount>>,
+    next_picture_request: RefCell<Option<LoadProfilePictureFuture>>,
     picture_attempts: RefCell<Vec<AuthenticatedAccount>>,
 }
 
@@ -6612,11 +6614,13 @@ impl AccountProfile for FixtureProfile {
     }
 
     fn load_profile_picture(&self, account: AuthenticatedAccount) -> LoadProfilePictureFuture {
-        assert_eq!(account, authenticated_account());
-        let picture = self
-            .picture
-            .borrow()
-            .clone()
+        self.picture_loads.borrow_mut().push(account.clone());
+        if let Some(request) = self.next_picture_request.borrow_mut().take() {
+            return request;
+        }
+        let picture = (account == authenticated_account())
+            .then(|| self.picture.borrow().clone())
+            .flatten()
             .map_or(ProfilePicture::Unset, ProfilePicture::Thumbnail);
         Box::pin(async move { Ok(picture) })
     }
@@ -6715,6 +6719,7 @@ fn profile_picture_keeps_the_staged_image_on_failure_and_can_clear_it(cx: &mut T
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("edit-matrix-profile-picture").is_none());
+        assert_eq!(window.find_all("avatar-photo").len(), 1);
         choose_account_action("Profile picture", window, cx);
     })
     .unwrap();
@@ -6731,6 +6736,12 @@ fn profile_picture_keeps_the_staged_image_on_failure_and_can_clear_it(cx: &mut T
     .unwrap();
     cx.run_until_parked();
     assert!(profile.picture.borrow().is_none());
+    assert_eq!(&*profile.picture_loads.borrow(), &[authenticated_account()]);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("avatar-photo").is_none());
+    })
+    .unwrap();
     assert_eq!(
         &*profile.picture_attempts.borrow(),
         &[
@@ -6739,6 +6750,79 @@ fn profile_picture_keeps_the_staged_image_on_failure_and_can_clear_it(cx: &mut T
             authenticated_account()
         ]
     );
+}
+
+#[gpui_kit::test]
+fn the_account_photo_is_not_shared_with_a_different_workspace(cx: &mut TestAppContext) {
+    let first = authenticated_account();
+    let second =
+        AuthenticatedAccount::new("@bob:second.test".into(), "https://second.test/".into());
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(32, 32, image::Rgb([13, 117, 200]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    for (bytes, display_photo) in [
+        (Some(png.into_inner()), true),
+        (Some(b"not an image".to_vec()), false),
+        (None, false),
+    ] {
+        let rooms = room_requests([
+            Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture,
+            Box::pin(async { Ok(Vec::new()) }),
+        ]);
+        rooms.expected_accounts.borrow_mut().push(second.clone());
+        let profile = Rc::new(FixtureProfile::default());
+        let loading = bytes.is_none();
+        let cancelled = Rc::new(Cell::new(false));
+        if loading {
+            let signal = DropSignal(cancelled.clone());
+            profile
+                .next_picture_request
+                .replace(Some(Box::pin(async move {
+                    let _signal = signal;
+                    pending().await
+                })));
+        }
+        profile.picture.replace(bytes);
+        let window = open_restored_workspace_with_services(cx, rooms, |services| {
+            services
+                .with_profile(profile.clone())
+                .with_account_directory(Rc::new(FixtureAccountDirectory {
+                    accounts: vec![first.clone(), second.clone()],
+                    fail_next: Cell::new(false),
+                }))
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find_all("avatar-photo").len(),
+                usize::from(display_photo)
+            );
+            open_account_picker(window, cx);
+            assert_eq!(
+                window.find_all("avatar-photo").len(),
+                usize::from(display_photo) * 2
+            );
+            window.press("down", cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cancelled.get(), loading);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("avatar-photo").is_none());
+            open_account_picker(window, cx);
+            assert!(window.try_find("avatar-photo").is_none());
+        })
+        .unwrap();
+        assert_eq!(
+            &*profile.picture_loads.borrow(),
+            &[first.clone(), second.clone()]
+        );
+    }
 }
 
 struct FixtureAccountDirectory {

@@ -1,7 +1,7 @@
 use std::{io::Cursor, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, RenderImage, Role, Subscription, Task,
+    App, Context, Entity, IntoElement, Render, RenderImage, Role, Subscription, Task,
     TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
@@ -14,26 +14,18 @@ use gpui_kit::{
 use image::ImageFormat;
 use matrix_workspace_core::{
     AccountProfile, AuthenticatedAccount, PROFILE_PICTURE_EDGE, PROFILE_PICTURE_FILE_LIMIT,
-    ProfileError, ProfilePicture, ProfilePictureEdit,
+    ProfileError, ProfilePictureEdit,
 };
 
-use super::WorkspaceConnection;
+use super::{WorkspaceConnection, account_picture::AccountPicturePreview};
 use crate::{
     design::{
-        components::profile_avatar,
+        components::{AvatarSize, profile_avatar},
         tokens::{color, space, typography},
     },
     local_file_picker::{PickerError, pick_local_file},
     raster_image::{PREVIEW_DIMENSION_LIMIT, RasterImageError, decode_raster, render_raster},
 };
-
-enum SavedPicture {
-    Unknown,
-    LoadFailed(ProfileError),
-    Unset,
-    Unpreviewable,
-    Image(Arc<RenderImage>),
-}
 
 enum PictureChange {
     Remove,
@@ -45,7 +37,6 @@ enum PictureChange {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum PictureWork {
-    Load,
     Choose,
     Save,
 }
@@ -58,7 +49,7 @@ struct PendingPictureWork {
 struct ProfilePictureDialog {
     account: AuthenticatedAccount,
     service: Rc<dyn AccountProfile>,
-    saved: SavedPicture,
+    connection: Entity<WorkspaceConnection>,
     change: Option<PictureChange>,
     pending: Option<PendingPictureWork>,
     error: Option<&'static str>,
@@ -75,7 +66,6 @@ impl WorkspaceConnection {
         let connection = cx.entity();
         let form =
             cx.new(|cx| ProfilePictureDialog::new(account, service, &connection, window, cx));
-        form.update(cx, |form, cx| form.load(window, cx));
         window.open_dialog(cx, move |dialog, window, _| {
             let cancelling = form.clone();
             let closing = form.clone();
@@ -101,17 +91,20 @@ impl ProfilePictureDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let account_updates = cx.observe_in(connection, window, |form, connection, window, cx| {
-            if form.account_updates.is_some()
-                && connection.read(cx).managed_account() != Some(&form.account)
-            {
+            if form.account_updates.is_none() {
+                return;
+            }
+            if connection.read(cx).managed_account() != Some(&form.account) {
                 form.clear(window, cx);
                 window.close_dialog(cx);
+            } else {
+                cx.notify();
             }
         });
         Self {
             account,
             service,
-            saved: SavedPicture::Unknown,
+            connection: connection.clone(),
             change: None,
             pending: None,
             error: None,
@@ -119,43 +112,15 @@ impl ProfilePictureDialog {
         }
     }
 
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
-            return;
-        }
-        self.saved = SavedPicture::Unknown;
-        let request = self.service.load_profile_picture(self.account.clone());
-        let background = cx.background_executor().clone();
-        let task = cx.spawn_in(window, async move |form, cx| {
-            let picture = match request.await {
-                Ok(ProfilePicture::Unset) => SavedPicture::Unset,
-                Ok(ProfilePicture::PreviewUnavailable) => SavedPicture::Unpreviewable,
-                Ok(ProfilePicture::Thumbnail(bytes)) => {
-                    background
-                        .spawn(async move {
-                            decode_raster(&bytes)
-                                .map(|bitmap| SavedPicture::Image(render_raster(bitmap)))
-                                .unwrap_or(SavedPicture::Unpreviewable)
-                        })
-                        .await
-                }
-                Err(error) => SavedPicture::LoadFailed(error),
-            };
-            let _ = form.update_in(cx, |form, _, cx| {
-                form.saved = picture;
-                form.pending = None;
-                cx.notify();
-            });
-        });
-        self.pending = Some(PendingPictureWork {
-            work: PictureWork::Load,
-            _task: task,
-        });
-        cx.notify();
+    fn saved<'a>(&self, cx: &'a App) -> &'a AccountPicturePreview {
+        self.connection
+            .read(cx)
+            .account_picture(&self.account)
+            .unwrap_or(&AccountPicturePreview::Loading)
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() || !self.saved_is_known() {
+        if self.pending.is_some() || !self.saved_is_known(cx) {
             return;
         }
         self.error = None;
@@ -189,12 +154,12 @@ impl ProfilePictureDialog {
     }
 
     fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() || !self.saved_is_known() {
+        if self.pending.is_some() || !self.saved_is_known(cx) {
             return;
         }
         let change = matches!(
-            self.saved,
-            SavedPicture::Image(_) | SavedPicture::Unpreviewable
+            self.saved(cx),
+            AccountPicturePreview::Image(_) | AccountPicturePreview::Unpreviewable
         )
         .then_some(PictureChange::Remove);
         self.set_change(change, window, cx);
@@ -228,6 +193,17 @@ impl ProfilePictureDialog {
                     ));
                     cx.notify();
                 } else {
+                    // Transfer the saved raster to the account; the editor only
+                    // releases images that it still owns when it closes.
+                    let preview = match form.change.take() {
+                        Some(PictureChange::Replace { preview, .. }) => {
+                            AccountPicturePreview::Image(preview)
+                        }
+                        _ => AccountPicturePreview::Unset,
+                    };
+                    form.connection.update(cx, |connection, cx| {
+                        connection.set_account_picture(&form.account, preview, Some(window), cx);
+                    });
                     form.clear(window, cx);
                     window.close_dialog(cx);
                 }
@@ -240,10 +216,12 @@ impl ProfilePictureDialog {
         cx.notify();
     }
 
-    fn saved_is_known(&self) -> bool {
+    fn saved_is_known(&self, cx: &App) -> bool {
         matches!(
-            self.saved,
-            SavedPicture::Unset | SavedPicture::Unpreviewable | SavedPicture::Image(_)
+            self.saved(cx),
+            AccountPicturePreview::Unset
+                | AccountPicturePreview::Unpreviewable
+                | AccountPicturePreview::Image(_)
         )
     }
 
@@ -270,17 +248,12 @@ impl ProfilePictureDialog {
         self.account_updates = None;
         self.pending = None;
         self.set_change(None, window, cx);
-        if let SavedPicture::Image(preview) =
-            std::mem::replace(&mut self.saved, SavedPicture::Unset)
-        {
-            cx.drop_image(preview, Some(window));
-        }
     }
 
-    fn preview(&self) -> Option<Arc<RenderImage>> {
-        match (&self.change, &self.saved) {
+    fn preview(&self, saved: &AccountPicturePreview) -> Option<Arc<RenderImage>> {
+        match (&self.change, saved) {
             (Some(PictureChange::Replace { preview, .. }), _)
-            | (None, SavedPicture::Image(preview)) => Some(preview.clone()),
+            | (None, AccountPicturePreview::Image(preview)) => Some(preview.clone()),
             _ => None,
         }
     }
@@ -289,22 +262,22 @@ impl ProfilePictureDialog {
 impl Render for ProfilePictureDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = color::for_dark_mode(cx.theme().is_dark());
-        let editable = self.saved_is_known() && self.pending.is_none();
-        let preview = self.preview();
+        let saved = self.saved(cx);
+        let editable = self.saved_is_known(cx) && self.pending.is_none();
+        let preview = self.preview(saved);
         let can_remove = !matches!(self.change, Some(PictureChange::Remove))
-            && (preview.is_some() || matches!(self.saved, SavedPicture::Unpreviewable));
-        let load_failed = if let SavedPicture::LoadFailed(error) = self.saved {
+            && (preview.is_some() || matches!(saved, AccountPicturePreview::Unpreviewable));
+        let load_failed = if let AccountPicturePreview::Failed(error) = saved {
             Some(picture_error(
-                error,
+                *error,
                 "Couldn’t load your profile picture. Try again.",
             ))
         } else {
             None
         };
         let error = self.error.or(load_failed);
-        let status = match (&self.pending, &self.change, &self.saved) {
+        let status = match (&self.pending, &self.change, saved) {
             (Some(pending), _, _) => Some(match pending.work {
-                PictureWork::Load => "Loading your profile picture…",
                 PictureWork::Choose => "Choosing an image…",
                 PictureWork::Save => "Saving your profile picture…",
             }),
@@ -312,10 +285,11 @@ impl Render for ProfilePictureDialog {
                 Some("The picture will be removed when you save.")
             }
             (_, Some(PictureChange::Replace { .. }), _) => Some("New picture selected."),
-            (_, _, SavedPicture::Unpreviewable) => {
+            (_, _, AccountPicturePreview::Loading) => Some("Loading your profile picture…"),
+            (_, _, AccountPicturePreview::Unpreviewable) => {
                 Some("Preview unavailable. You can replace or remove the saved picture.")
             }
-            (_, _, SavedPicture::Unset) => Some("No profile picture set."),
+            (_, _, AccountPicturePreview::Unset) => Some("No profile picture set."),
             _ => None,
         };
         let label = matrix_workspace_core::member_label(self.account.user_id(), None);
@@ -337,7 +311,12 @@ impl Render for ProfilePictureDialog {
                 div()
                     .id("profile-picture-preview")
                     .test_support()
-                    .child(profile_avatar(&label, preview, palette)),
+                    .child(profile_avatar(
+                        &label,
+                        preview,
+                        AvatarSize::Profile,
+                        palette,
+                    )),
             )
             .child(
                 div()
@@ -357,7 +336,7 @@ impl Render for ProfilePictureDialog {
                             .map(|text| notice("profile-picture-status", text, palette.text_muted)),
                     ),
             );
-        let pick_file = self.saved_is_known().then(|| {
+        let pick_file = self.saved_is_known(cx).then(|| {
             div()
                 .flex()
                 .flex_col()
@@ -426,7 +405,10 @@ impl Render for ProfilePictureDialog {
                     Button::new("retry-profile-picture")
                         .compact()
                         .label("Retry")
-                        .on_click(cx.listener(|form, _, window, cx| form.load(window, cx))),
+                        .on_click(cx.listener(|form, _, _, cx| {
+                            form.connection
+                                .update(cx, |connection, cx| connection.load_account_picture(cx));
+                        })),
                 )
             })
             .children(pick_file)

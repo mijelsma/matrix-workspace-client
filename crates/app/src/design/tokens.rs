@@ -113,6 +113,7 @@ pub mod space {
 }
 
 pub mod dimension {
+    pub(crate) const COMPACT_AVATAR: f32 = 22.;
     pub(crate) const ATTACHMENT_CARD_HEIGHT: f32 = 34.;
     pub(crate) const ATTACHMENT_CARD_WIDTH: f32 = 350.;
     pub(crate) const IMAGE_PREVIEW_WIDTH: f32 = 720.;

@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use gpui_kit::{FontWeight, IntoElement, ObjectFit, RenderImage, div, img, prelude::*, px, rgb};
+use gpui_kit::{
+    Div, FontWeight, IntoElement, ObjectFit, RenderImage, TestSupportExt as _, div, img,
+    prelude::*, px, rgb,
+};
 
 use crate::design::tokens::{color::Palette, dimension, radius, typography};
 
@@ -14,19 +17,8 @@ pub(super) fn initials(name: &str) -> String {
 }
 
 pub(super) fn sidebar_avatar(initials: String, online: bool, palette: Palette) -> impl IntoElement {
-    div()
+    avatar_face(initials, None, AvatarSize::Compact, palette)
         .relative()
-        .size(px(22.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(radius::SM))
-        .bg(rgb(palette.accent_soft))
-        .text_color(rgb(palette.accent))
-        .text_size(px(typography::SECTION))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(initials)
         .when(online, |avatar| {
             avatar.child(
                 div()
@@ -42,31 +34,50 @@ pub(super) fn sidebar_avatar(initials: String, online: bool, palette: Palette) -
         })
 }
 
+pub(crate) enum AvatarSize {
+    Compact,
+    Profile,
+}
+
 pub(crate) fn profile_avatar(
     label: &str,
     picture: Option<Arc<RenderImage>>,
+    size: AvatarSize,
     palette: Palette,
 ) -> impl IntoElement {
+    avatar_face(initials(label), picture, size, palette)
+}
+
+fn avatar_face(
+    initials: String,
+    picture: Option<Arc<RenderImage>>,
+    size: AvatarSize,
+    palette: Palette,
+) -> Div {
+    let (size, corner, text) = match size {
+        AvatarSize::Compact => (dimension::COMPACT_AVATAR, radius::SM, typography::SECTION),
+        AvatarSize::Profile => (dimension::PROFILE_AVATAR, radius::MD, typography::TITLE),
+    };
     div()
-        .size(px(dimension::PROFILE_AVATAR))
+        .size(px(size))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .overflow_hidden()
-        .rounded(px(radius::MD))
+        .rounded(px(corner))
         .bg(rgb(palette.accent_soft))
         .text_color(rgb(palette.accent))
-        .text_size(px(typography::TITLE))
+        .text_size(px(text))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(picture.map_or_else(
-            || div().child(initials(label)).into_any_element(),
-            |image| {
+        .map(|avatar| match picture {
+            None => avatar.child(initials),
+            Some(image) => avatar.child(
                 img(image)
                     .size_full()
-                    .rounded(px(radius::MD))
+                    .rounded(px(corner))
                     .object_fit(ObjectFit::Cover)
-                    .into_any_element()
-            },
-        ))
+                    .id("avatar-photo")
+                    .test_support(),
+            ),
+        })
 }

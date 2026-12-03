@@ -1,3 +1,4 @@
+mod account_picture;
 mod account_switcher;
 mod devices_dialog;
 mod incoming_verifications;
@@ -63,6 +64,8 @@ pub(crate) struct WorkspaceConnection {
     account_switcher: Option<AccountSwitcher>,
     account_menu_focus: FocusHandle,
     profile: Option<Rc<dyn AccountProfile>>,
+    account_picture: Option<account_picture::ActiveAccountPicture>,
+    _account_picture_scope: Option<Subscription>,
     devices: Option<Rc<dyn AccountDevices>>,
     device_verifier: Option<Rc<dyn DeviceVerifier>>,
     incoming_verifications: Option<IncomingVerifications>,
@@ -113,6 +116,9 @@ impl WorkspaceConnection {
         let message_alert_account = message_alerts
             .as_ref()
             .map(|_| cx.observe_self(|connection, cx| connection.track_message_alert_account(cx)));
+        let account_picture_scope = profile
+            .as_ref()
+            .map(|_| cx.observe_self(|connection, cx| connection.track_account_picture(cx)));
         let session_restore_request = Some(cx.spawn(async move |connection, cx| {
             let result = session_restorer.restore().await;
             let _ = connection.update(cx, |connection, cx| {
@@ -148,6 +154,8 @@ impl WorkspaceConnection {
                 .map(|directory| AccountSwitcher::new(directory, cx.focus_handle())),
             account_menu_focus: cx.focus_handle(),
             profile,
+            account_picture: None,
+            _account_picture_scope: account_picture_scope,
             devices,
             device_verifier,
             incoming_verifications: None,

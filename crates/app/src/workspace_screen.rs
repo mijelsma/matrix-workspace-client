@@ -564,7 +564,7 @@ impl Render for WorkspaceScreen {
         let account_menu = self.connection.as_ref().and_then(|connection| {
             connection
                 .read(cx)
-                .account_menu(connection.clone(), nav_button)
+                .account_menu(connection.clone(), nav_button, palette)
         });
         let workspace_switcher = self.connection.as_ref().and_then(|connection| {
             let button = Button::new("workspace-switcher")
