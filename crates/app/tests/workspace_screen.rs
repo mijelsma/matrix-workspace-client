@@ -25,16 +25,17 @@ use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
     AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount,
     ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
-    DirectChatError, DirectChatFuture, HomeserverDiscovery, HomeserverDiscoveryError,
-    HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
-    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, MatrixSpace, Message, OutgoingText, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
-    Room, RoomAccess, RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError,
-    RoomHistoryFuture, RoomHistoryPage, RoomInvitation, RoomSyncBatch, RoomSyncError,
-    RoomSyncFuture, RoomTimelineUpdate, SavedAccountsFuture, SendTextError, SendTextFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
-    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
+    DirectChatError, DirectChatFuture, GroupCreationError, GroupCreationFuture,
+    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
+    HomeserverDiscoveryResult, InvitationError, InvitationFuture, InvitationResponse,
+    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
+    MatrixSpace, Message, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
+    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomHistoryPage, RoomInvitation, RoomSyncBatch, RoomSyncError, RoomSyncFuture,
+    RoomTimelineUpdate, SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError,
+    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
+    SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
     SsoSignInOutcome, WorkspaceSnapshot,
 };
 
@@ -2426,7 +2427,7 @@ fn keyboard_opens_a_joined_direct_conversation_without_a_channel_prefix(cx: &mut
         window.render_frame(cx);
         window.press("tab", cx);
         assert_eq!(
-            window.find_by_label("New direct message").focused(),
+            window.find_by_label("Direct message actions").focused(),
             Some(true)
         );
         window.press("tab", cx);
@@ -2823,6 +2824,13 @@ fn opens_direct_chat_with_enter_and_preserves_the_channel_draft(cx: &mut TestApp
         window.input("Keep this channel draft", cx);
         window.click("new-direct-message", cx);
         window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
         assert_eq!(window.find_by_label("Matrix user ID").focused(), Some(true));
         window.press("enter", cx);
     })
@@ -2854,6 +2862,13 @@ fn opens_direct_chat_with_enter_and_preserves_the_channel_draft(cx: &mut TestApp
             Some("Keep this channel draft")
         );
         window.click("new-direct-message", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.input("@maya:example.org", cx);
         window.press("enter", cx);
@@ -3135,6 +3150,82 @@ fn browses_joined_spaces_without_changing_the_open_conversation(cx: &mut TestApp
     .unwrap();
 }
 
+#[gpui_kit::test]
+fn starts_a_group_from_direct_messages_and_preserves_input_on_a_validation_error(
+    cx: &mut TestAppContext,
+) {
+    let adapter = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!group:example.org",
+        Box::pin(async { Ok(RoomHistoryPage::default()) }),
+    ));
+    let requests: [GroupCreationFuture; 2] = [
+        Box::pin(async { Err(GroupCreationError::MissingPeers) }),
+        Box::pin(async {
+            Ok(
+                Room::new("!group:example.org", "Alex, Sam", "", 0, Vec::new())
+                    .with_kind(matrix_workspace_core::RoomKind::Group),
+            )
+        }),
+    ];
+    adapter.group_requests.borrow_mut().extend(requests);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-direct-message", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Matrix user IDs").focused(),
+            Some(true)
+        );
+        window.input("@alex:example.org", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("create-group-error").label(),
+            Some("Enter at least two different Matrix user IDs."),
+        );
+        assert_eq!(
+            window.find_by_label("Matrix user IDs").value(),
+            Some("@alex:example.org")
+        );
+        window.input(", @sam:example.org", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("group-participants").is_none());
+        assert_eq!(
+            window.find_by_label("Message Alex, Sam").focused(),
+            Some(true)
+        );
+        assert_eq!(window.find_all_by_label("Open Alex, Sam").len(), 1);
+    })
+    .unwrap();
+    assert_eq!(
+        adapter.group_members.borrow().as_slice(),
+        &[
+            vec!["@alex:example.org"],
+            vec!["@alex:example.org", "@sam:example.org"]
+        ],
+    );
+}
+
 type FixtureRoomListFuture = Pin<Box<dyn Future<Output = Result<Vec<Room>, RoomDirectoryError>>>>;
 
 struct RoomRequests {
@@ -3153,6 +3244,8 @@ struct RoomRequests {
     channel_names: RefCell<Vec<String>>,
     channel_joins: RefCell<VecDeque<ChannelJoinFuture>>,
     joined_addresses: RefCell<Vec<String>>,
+    group_requests: RefCell<VecDeque<GroupCreationFuture>>,
+    group_members: RefCell<Vec<Vec<String>>>,
     expected_accounts: RefCell<Vec<AuthenticatedAccount>>,
 }
 
@@ -3245,6 +3338,19 @@ impl RoomAccess for RoomRequests {
             .pop_front()
             .expect("expected a channel join")
     }
+
+    fn create_group(
+        &self,
+        account: AuthenticatedAccount,
+        peers: Vec<String>,
+    ) -> GroupCreationFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.group_members.borrow_mut().push(peers);
+        self.group_requests
+            .borrow_mut()
+            .pop_front()
+            .expect("expected a group conversation")
+    }
 }
 
 fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> Rc<RoomRequests> {
@@ -3264,6 +3370,8 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         channel_names: RefCell::default(),
         channel_joins: RefCell::default(),
         joined_addresses: RefCell::default(),
+        group_requests: RefCell::default(),
+        group_members: RefCell::default(),
         expected_accounts: RefCell::new(vec![authenticated_account()]),
     })
 }

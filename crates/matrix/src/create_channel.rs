@@ -1,13 +1,7 @@
-use matrix_sdk::{
-    Client,
-    ruma::{
-        api::client::room::create_room::v3::{Request, RoomPreset},
-        events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent},
-    },
-};
-use matrix_workspace_core::{ChannelCreationError, Room};
+use matrix_sdk::Client;
+use matrix_workspace_core::{ChannelCreationError, Room, RoomKind};
 
-use crate::room_directory::project_joined_room;
+use crate::{private_room_creation::private_encrypted_room, room_directory::project_joined_room};
 
 pub(crate) async fn create_channel(
     client: Client,
@@ -18,15 +12,8 @@ pub(crate) async fn create_channel(
         return Err(ChannelCreationError::MissingName);
     }
 
-    let mut request = Request::new();
+    let mut request = private_encrypted_room();
     request.name = Some(name.to_owned());
-    request.preset = Some(RoomPreset::PrivateChat);
-    request.initial_state = vec![
-        InitialStateEvent::with_empty_state_key(
-            RoomEncryptionEventContent::with_recommended_defaults(),
-        )
-        .to_raw_any(),
-    ];
     let room = client.create_room(request).await.map_err(|error| {
         if error
             .as_client_api_error()
@@ -37,7 +24,5 @@ pub(crate) async fn create_channel(
             ChannelCreationError::RequestFailed
         }
     })?;
-    let mut channel = project_joined_room(&room, None).await;
-    channel.name = name.to_owned();
-    Ok(channel)
+    Ok(project_joined_room(&room, Some((RoomKind::Channel, name))).await)
 }

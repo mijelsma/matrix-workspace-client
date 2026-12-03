@@ -14,13 +14,14 @@ use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AuthenticatedAccount, ChannelCreationError,
     ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture, DirectChatError, DirectChatFuture,
-    InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingText, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
-    RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SavedAccountsFuture,
-    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    GroupCreationError, GroupCreationFuture, InvitationError, InvitationFuture, InvitationResponse,
+    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
+    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
+    PasswordSignInRequest, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess,
+    RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError,
+    RoomSyncFuture, SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError,
+    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError, SignOutFuture,
+    SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -30,6 +31,7 @@ use crate::NativeSessionPersistence as PlatformSessionPersistence;
 use crate::{
     PersistentClientError, PersistentMatrixClient,
     create_channel::create_channel,
+    create_group::create_group,
     direct_chat::open_direct_chat,
     homeserver_input::validate_homeserver_input,
     join_channel::join_channel,
@@ -334,6 +336,20 @@ impl RoomAccess for MatrixAccountSession {
             join_channel(client, address).await
         };
         run_sdk_operation(operation, ChannelJoinError::RequestFailed)
+    }
+
+    fn create_group(
+        &self,
+        account: AuthenticatedAccount,
+        peers: Vec<String>,
+    ) -> GroupCreationFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(GroupCreationError::SessionChanged)?;
+            create_group(client, peers).await
+        };
+        run_sdk_operation(operation, GroupCreationError::RequestFailed)
     }
 }
 
@@ -978,6 +994,152 @@ mod tests {
         assert_eq!(channel.id, "!planning:example.org");
         assert_eq!(channel.name, "Project planning");
         assert_eq!(channel.kind, matrix_workspace_core::RoomKind::Channel);
+    }
+
+    #[tokio::test]
+    async fn creates_one_encrypted_group_and_preserves_existing_direct_conversations() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+        let account = session.authenticate(request).await.expect("mock login");
+        for (peers, error) in [
+            (
+                vec!["@bob:example.org", "@bob:example.org"],
+                GroupCreationError::MissingPeers,
+            ),
+            (
+                vec!["@bob:example.org", "@alice:example.org"],
+                GroupCreationError::OwnAccount,
+            ),
+            (
+                vec!["@bob:example.org", "invalid address"],
+                GroupCreationError::InvalidUserId,
+            ),
+        ] {
+            assert_eq!(
+                session
+                    .create_group(
+                        account.clone(),
+                        peers.into_iter().map(str::to_owned).collect()
+                    )
+                    .await,
+                Err(error),
+            );
+        }
+
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/createRoom"))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "invite": ["@bob:example.org", "@sam:example.org"],
+                "is_direct": true,
+                "preset": "private_chat",
+                "initial_state": [{
+                    "type": "m.room.encryption",
+                    "state_key": "",
+                    "content": {"algorithm": "m.megolm.v1.aes-sha2"}
+                }]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "room_id": "!group:example.org"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let direct_path = r"/_matrix/client/v3/user/.*alice.*/account_data/m\.direct";
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(direct_path))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "@bob:example.org": ["!existing:example.org"],
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(wiremock::matchers::path_regex(direct_path))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "@bob:example.org": ["!existing:example.org", "!group:example.org"],
+                "@sam:example.org": ["!group:example.org"],
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let group = session
+            .create_group(
+                account.clone(),
+                vec![
+                    "@sam:example.org".into(),
+                    "@bob:example.org".into(),
+                    "@sam:example.org".into(),
+                ],
+            )
+            .await
+            .expect("create encrypted group");
+        assert_eq!(group.id, "!group:example.org");
+        assert_eq!(group.name, "bob, sam");
+        assert_eq!(group.kind, matrix_workspace_core::RoomKind::Group);
+
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{
+                    "next_batch":"direct-members-without-counts",
+                    "account_data":{"events":[
+                        {"type":"m.direct","content":{"@bob:example.org":["!group:example.org","!existing:example.org"]}}
+                    ]},
+                    "rooms":{"join":{
+                        "!group:example.org":{"state":{"events":[
+                            {"type":"m.room.member","state_key":"@alice:example.org","sender":"@alice:example.org","origin_server_ts":12345,"event_id":"$alice","content":{"membership":"join"}},
+                            {"type":"m.room.member","state_key":"@bob:example.org","sender":"@bob:example.org","origin_server_ts":12345,"event_id":"$bob","content":{"membership":"join"}}
+                        ]}},
+                        "!existing:example.org":{"state":{"events":[
+                            {"type":"m.room.name","state_key":"","sender":"@bob:example.org","origin_server_ts":12345,"event_id":"$existing-name","content":{"name":"Bob"}}
+                        ]}}
+                    }}
+                }"#,
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(r"/_matrix/client/v3/rooms/.*group.*/members$"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"chunk":[
+                    {"type":"m.room.member","room_id":"!group:example.org","state_key":"@alice:example.org","sender":"@alice:example.org","origin_server_ts":12345,"event_id":"$alice","content":{"membership":"join"}},
+                    {"type":"m.room.member","room_id":"!group:example.org","state_key":"@bob:example.org","sender":"@bob:example.org","origin_server_ts":12345,"event_id":"$bob","content":{"membership":"join"}},
+                    {"type":"m.room.member","room_id":"!group:example.org","state_key":"@sam:example.org","sender":"@sam:example.org","origin_server_ts":12345,"event_id":"$sam","content":{"membership":"join"}}
+                ]}"#,
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+        let directory = session
+            .load_room_directory(account.clone())
+            .await
+            .expect("project member state");
+        let projected_group = directory
+            .joined
+            .iter()
+            .find(|room| room.id == "!group:example.org")
+            .unwrap();
+        assert_eq!(projected_group.kind, matrix_workspace_core::RoomKind::Group);
+        assert_eq!(projected_group.name, "bob, sam");
+        assert_eq!(
+            session
+                .open_direct_chat(account, "@bob:example.org".into())
+                .await
+                .expect("open the one-to-one room")
+                .id,
+            "!existing:example.org",
+        );
     }
 
     #[tokio::test]

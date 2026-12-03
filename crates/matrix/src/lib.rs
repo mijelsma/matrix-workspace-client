@@ -1,6 +1,7 @@
 #[cfg(any(target_family = "wasm", test))]
 mod browser_session_persistence;
 mod create_channel;
+mod create_group;
 mod direct_chat;
 mod homeserver_input;
 mod homeserver_probe;
@@ -11,6 +12,7 @@ mod matrix_homeserver_discovery;
 mod native_session_persistence;
 mod persistent_client;
 mod persistent_client_error;
+mod private_room_creation;
 mod room_directory;
 mod room_history;
 mod room_invitations;

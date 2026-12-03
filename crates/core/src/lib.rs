@@ -6,6 +6,7 @@ mod channel_creation_error;
 mod channel_join_error;
 mod conversation_drafts;
 mod direct_chat_error;
+mod group_creation_error;
 mod homeserver_discovery;
 mod homeserver_discovery_error;
 mod homeserver_discovery_result;
@@ -52,6 +53,7 @@ pub use channel_creation_error::ChannelCreationError;
 pub use channel_join_error::ChannelJoinError;
 pub use conversation_drafts::ConversationDrafts;
 pub use direct_chat_error::DirectChatError;
+pub use group_creation_error::GroupCreationError;
 pub use homeserver_discovery::{HomeserverDiscovery, HomeserverDiscoveryFuture};
 pub use homeserver_discovery_error::HomeserverDiscoveryError;
 pub use homeserver_discovery_result::HomeserverDiscoveryResult;
@@ -70,8 +72,9 @@ pub use password_sign_in_error::PasswordSignInError;
 pub use password_sign_in_request::PasswordSignInRequest;
 pub use room::Room;
 pub use room_access::{
-    ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, InvitationFuture, RoomAccess,
-    RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture, SendTextFuture,
+    ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, GroupCreationFuture,
+    InvitationFuture, RoomAccess, RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture,
+    SendTextFuture,
 };
 pub use room_directory::RoomDirectory;
 pub use room_directory_error::RoomDirectoryError;

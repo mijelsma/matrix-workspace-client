@@ -2,9 +2,9 @@ use matrix_sdk::{
     Client, RoomState,
     ruma::{DirectUserIdentifier, UserId, events::direct::DirectEventContent},
 };
-use matrix_workspace_core::{DirectChatError, Room};
+use matrix_workspace_core::{DirectChatError, Room, RoomKind};
 
-use crate::room_directory::project_joined_room;
+use crate::room_directory::{direct_peer_names, is_group, project_joined_room};
 
 pub(crate) async fn open_direct_chat(
     client: Client,
@@ -15,13 +15,16 @@ pub(crate) async fn open_direct_chat(
         return Err(DirectChatError::OwnAccount);
     }
 
-    let existing = match client
-        .get_dm_rooms(&peer)
-        .find(|room| room.active_members_count() <= 2)
-    {
-        Some(room) => Some(room),
-        None => direct_room_before_sync(&client, &peer).await?,
-    };
+    let mut existing = None;
+    for room in client.get_dm_rooms(&peer) {
+        if !is_group(&room, 1, direct_peer_names(&room).await.len()) {
+            existing = Some(room);
+            break;
+        }
+    }
+    if existing.is_none() {
+        existing = direct_room_before_sync(&client, &peer).await?;
+    }
     let room = if let Some(room) = existing {
         room
     } else {
@@ -36,7 +39,7 @@ pub(crate) async fn open_direct_chat(
             }
         })?
     };
-    Ok(project_joined_room(&room, Some(peer.as_str())).await)
+    Ok(project_joined_room(&room, Some((RoomKind::Direct, peer.as_str()))).await)
 }
 
 async fn direct_room_before_sync(
@@ -60,12 +63,17 @@ async fn direct_room_before_sync(
     let Some(candidates) = direct.get(target) else {
         return Ok(None);
     };
-    Ok(candidates.iter().find_map(|id| {
-        let room = client.get_room(id)?;
-        let unique_target = !direct
-            .iter()
-            .any(|(user, rooms)| user != target && rooms.contains(id));
-        (unique_target && room.state() == RoomState::Joined && room.active_members_count() <= 2)
-            .then_some(room)
-    }))
+    for id in candidates {
+        let Some(room) = client
+            .get_room(id)
+            .filter(|room| room.state() == RoomState::Joined)
+        else {
+            continue;
+        };
+        let target_count = direct.values().filter(|rooms| rooms.contains(id)).count();
+        if !is_group(&room, target_count, direct_peer_names(&room).await.len()) {
+            return Ok(Some(room));
+        }
+    }
+    Ok(None)
 }

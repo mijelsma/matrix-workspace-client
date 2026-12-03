@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement,
-    Render, Role, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    Anchor, AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
@@ -15,7 +15,8 @@ use gpui_kit::{
     px, rgb,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, ChannelCreationError, ChannelJoinError, DirectChatError, Room, RoomAccess,
+    AuthenticatedAccount, ChannelCreationError, ChannelJoinError, DirectChatError,
+    GroupCreationError, Room, RoomAccess,
 };
 
 use super::WorkspaceScreen;
@@ -24,6 +25,7 @@ use crate::design::tokens::{color, space, typography};
 #[derive(Clone, Copy)]
 enum ConversationOperation {
     DirectMessage,
+    CreateGroup,
     CreateChannel,
     JoinChannel,
 }
@@ -59,6 +61,19 @@ impl ConversationOperation {
                 submit: "open-direct-chat",
                 action: "Open conversation",
                 pending: "Opening…",
+            },
+            Self::CreateGroup => DialogCopy {
+                title: "New group conversation",
+                description: Some("Enter at least two Matrix user IDs separated by commas."),
+                input: "group-participants",
+                label: "Matrix user IDs",
+                placeholder: "@alex:example.org, @sam:example.org",
+                required: "Enter at least two different Matrix user IDs.",
+                error: "create-group-error",
+                cancel: "cancel-create-group",
+                submit: "create-group",
+                action: "Start group",
+                pending: "Creating…",
             },
             Self::CreateChannel => DialogCopy {
                 title: "Create channel",
@@ -106,6 +121,32 @@ impl ConversationOperation {
                     DirectChatError::PermissionDenied => "The homeserver denied the invitation.",
                     DirectChatError::RequestFailed => "Could not open the conversation. Try again.",
                 }),
+            Self::CreateGroup => {
+                let peers = input
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|peer| !peer.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                source
+                    .create_group(account, peers)
+                    .await
+                    .map_err(|error| match error {
+                        GroupCreationError::MissingPeers => self.copy().required,
+                        GroupCreationError::InvalidUserId => {
+                            "Enter full Matrix user IDs, such as @person:example.org."
+                        }
+                        GroupCreationError::OwnAccount => {
+                            "Enter other Matrix users. Your account is already included."
+                        }
+                        GroupCreationError::SessionChanged => SESSION_CHANGED,
+                        GroupCreationError::PermissionDenied => {
+                            "The homeserver denied the group invitation."
+                        }
+                        GroupCreationError::RequestFailed => {
+                            "Could not create the group. Check your conversations before retrying."
+                        }
+                    })
+            }
             Self::CreateChannel => source
                 .create_channel(account, input)
                 .await
@@ -158,43 +199,51 @@ impl WorkspaceScreen {
         let Some(live) = self.current_live_rooms(cx) else {
             return (None, None);
         };
-        let trigger = |id, label| {
+        let actions_menu = |id, label, operations: [ConversationOperation; 2]| {
+            let screen = cx.weak_entity();
             Button::new(id)
                 .compact()
                 .custom(style)
                 .icon(IconName::Plus)
                 .disabled(!live.is_loaded())
                 .accessibility_label(label)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                    for operation in operations {
+                        let screen = screen.clone();
+                        menu = menu.item(PopupMenuItem::new(operation.copy().title).on_click(
+                            move |_, window, cx| {
+                                let screen = screen.clone();
+                                // Dismiss the menu before the dialog takes focus.
+                                window.defer(cx, move |window, cx| {
+                                    let _ = screen.update(cx, |screen, cx| {
+                                        screen.open_conversation_dialog(operation, window, cx);
+                                    });
+                                });
+                            },
+                        ));
+                    }
+                    menu.accessibility_label(label)
+                })
+                .into_any_element()
         };
-        let screen = cx.weak_entity();
-        let channels = trigger("new-channel", "Channel actions")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                for operation in [
+        (
+            Some(actions_menu(
+                "new-channel",
+                "Channel actions",
+                [
                     ConversationOperation::CreateChannel,
                     ConversationOperation::JoinChannel,
-                ] {
-                    let screen = screen.clone();
-                    menu = menu.item(PopupMenuItem::new(operation.copy().title).on_click(
-                        move |_, window, cx| {
-                            let screen = screen.clone();
-                            // Dismiss the menu before the dialog takes focus.
-                            window.defer(cx, move |window, cx| {
-                                let _ = screen.update(cx, |screen, cx| {
-                                    screen.open_conversation_dialog(operation, window, cx);
-                                });
-                            });
-                        },
-                    ));
-                }
-                menu.accessibility_label("Channel actions")
-            })
-            .into_any_element();
-        let direct_messages = trigger("new-direct-message", "New direct message")
-            .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
-                screen.open_conversation_dialog(ConversationOperation::DirectMessage, window, cx);
-            }))
-            .into_any_element();
-        (Some(channels), Some(direct_messages))
+                ],
+            )),
+            Some(actions_menu(
+                "new-direct-message",
+                "Direct message actions",
+                [
+                    ConversationOperation::DirectMessage,
+                    ConversationOperation::CreateGroup,
+                ],
+            )),
+        )
     }
 
     fn open_conversation_dialog(

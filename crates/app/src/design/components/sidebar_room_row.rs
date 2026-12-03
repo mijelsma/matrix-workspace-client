@@ -1,6 +1,12 @@
 use gpui_kit::{
     App, FocusHandle, FontWeight, IntoElement, Pixels, RenderOnce, ScrollHandle, Subscription,
-    Window, base::Button, div, prelude::*, px, rgb,
+    Window,
+    assets::IconName,
+    base::Button,
+    component::{Icon, Sizable as _},
+    div,
+    prelude::*,
+    px, rgb,
 };
 use matrix_workspace_core::{Room, RoomKind};
 
@@ -94,6 +100,10 @@ impl RenderOnce for SidebarRoomRow {
                         RoomKind::Direct => {
                             sidebar_avatar(initials(&room.name), false, palette).into_any_element()
                         }
+                        RoomKind::Group => Icon::new(IconName::Users)
+                            .small()
+                            .text_color(rgb(palette.nav_muted))
+                            .into_any_element(),
                     })
                     .child(div().min_w(px(0.)).truncate().child(room.name)),
             )

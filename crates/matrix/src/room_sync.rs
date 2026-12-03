@@ -25,16 +25,25 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
     });
     // Creating or joining inserts a room into the SDK before its room state
     // arrives. Refresh the projection when that state catches up.
-    let room_metadata_changed = update.rooms.joined.values().any(|room| match &room.state {
-        State::Before(events) => {
-            events.iter().any(updates_room_metadata)
-                || room
-                    .timeline
-                    .events
+    let room_metadata_changed = update.rooms.joined.iter().any(|(room_id, room)| {
+        let direct = client
+            .get_room(room_id)
+            .is_some_and(|room| !room.direct_targets().is_empty());
+        match &room.state {
+            State::Before(events) => {
+                events
                     .iter()
-                    .any(|event| updates_room_metadata(event.raw()))
+                    .any(|event| updates_room_metadata(event, direct))
+                    || room
+                        .timeline
+                        .events
+                        .iter()
+                        .any(|event| updates_room_metadata(event.raw(), direct))
+            }
+            State::After(events) => events
+                .iter()
+                .any(|event| updates_room_metadata(event, direct)),
         }
-        State::After(events) => events.iter().any(updates_room_metadata),
     });
     let directory = if !direct_rooms_changed
         && !room_metadata_changed
@@ -64,9 +73,10 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
     })
 }
 
-fn updates_room_metadata<T>(event: &Raw<T>) -> bool {
+fn updates_room_metadata<T>(event: &Raw<T>, direct: bool) -> bool {
+    let kind = event.get_field::<String>("type").ok().flatten();
     matches!(
-        event.get_field::<String>("type").ok().flatten().as_deref(),
+        kind.as_deref(),
         Some(
             "m.room.create"
                 | "m.room.name"
@@ -75,5 +85,5 @@ fn updates_room_metadata<T>(event: &Raw<T>) -> bool {
                 | "m.room.redaction"
                 | "m.space.child"
         )
-    )
+    ) || (direct && kind.as_deref() == Some("m.room.member"))
 }

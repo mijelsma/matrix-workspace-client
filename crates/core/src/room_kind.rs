@@ -2,4 +2,5 @@
 pub enum RoomKind {
     Channel,
     Direct,
+    Group,
 }

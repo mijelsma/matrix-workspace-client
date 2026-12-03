@@ -1,12 +1,16 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use matrix_sdk::{
-    Client, RoomDisplayName, RoomState,
-    config::SyncSettings,
-    ruma::OwnedRoomId,
+    Client, RoomDisplayName, RoomMemberships, RoomState,
+    config::{RequestConfig, SyncSettings},
     ruma::api::client::{
         filter::{FilterDefinition, RoomEventFilter},
+        membership::get_member_events,
         sync::sync_events::v3::Filter,
+    },
+    ruma::{
+        OwnedRoomId,
+        events::{StateEvent, room::member::MembershipState},
     },
 };
 use matrix_workspace_core::{Room, RoomDirectory, RoomDirectoryError, RoomInvitation, RoomKind};
@@ -24,7 +28,7 @@ pub(crate) async fn load_room_directory(
     client: Client,
 ) -> Result<RoomDirectory, RoomDirectoryError> {
     let mut filter = FilterDefinition::default();
-    // Keep room state available to the SDK without requesting message history.
+    // Keep room state available to the SDK and load message history on demand.
     filter.room.timeline = RoomEventFilter::ignore_all();
     client
         .sync_once(
@@ -90,26 +94,44 @@ pub(crate) fn visible_memberships(client: &Client) -> BTreeMap<OwnedRoomId, Room
 
 pub(crate) async fn project_joined_room(
     room: &matrix_sdk::Room,
-    direct_peer: Option<&str>,
+    hint: Option<(RoomKind, &str)>,
 ) -> Room {
     let unread =
         u32::try_from(room.unread_notification_counts().notification_count).unwrap_or(u32::MAX);
     let targets = room.direct_targets();
-    let direct_peer = direct_peer.or_else(|| {
-        if room.active_members_count() <= 2 && targets.len() == 1 {
-            targets.iter().next().map(|user| user.as_str())
-        } else {
-            None
-        }
-    });
-    let kind = if direct_peer.is_some() {
-        RoomKind::Direct
+    let peers = if hint.is_none() && !targets.is_empty() {
+        direct_peer_names(room).await
     } else {
-        RoomKind::Channel
+        Vec::new()
+    };
+    let (kind, fallback) = if let Some((kind, name)) = hint {
+        (kind, Some(name))
+    } else if targets.is_empty() {
+        (RoomKind::Channel, None)
+    } else if is_group(room, targets.len(), peers.len()) {
+        (RoomKind::Group, None)
+    } else {
+        (
+            RoomKind::Direct,
+            targets.iter().next().map(|peer| peer.as_str()),
+        )
+    };
+    let name = if kind == RoomKind::Group
+        && room.name().is_none()
+        && room.canonical_alias().is_none()
+        && let [first, second, remaining @ ..] = peers.as_slice()
+    {
+        if remaining.is_empty() {
+            format!("{first}, {second}")
+        } else {
+            format!("{first}, {second} and {} more", remaining.len())
+        }
+    } else {
+        room_name(room, fallback).await
     };
     Room::new(
         room.room_id().to_string(),
-        room_name(room, direct_peer).await,
+        name,
         room.topic().unwrap_or_default(),
         unread,
         Vec::new(),
@@ -117,11 +139,69 @@ pub(crate) async fn project_joined_room(
     .with_kind(kind)
 }
 
+pub(crate) async fn direct_peer_names(room: &matrix_sdk::Room) -> Vec<String> {
+    let own_user = room.own_user_id();
+    let local: BTreeMap<_, _> = room
+        .members_no_sync(RoomMemberships::ACTIVE)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|member| member.user_id() != own_user)
+        .map(|member| (member.user_id().to_owned(), member.name().to_owned()))
+        .collect();
+    if local.len() >= 2 || room.active_members_count() == 2 {
+        return local.into_values().collect();
+    }
+
+    // Stripped invitations and sync summaries can contain only the inviter.
+    // Consult the roster for ambiguous direct rooms so they open as the right
+    // kind even when the SDK already considers the local members synchronized.
+    let response = room
+        .client()
+        .send(get_member_events::v3::Request::new(
+            room.room_id().to_owned(),
+        ))
+        .with_request_config(RequestConfig::short_retry())
+        .await;
+    let Ok(response) = response else {
+        return local.into_values().collect();
+    };
+    response
+        .chunk
+        .into_iter()
+        .filter_map(|event| {
+            let StateEvent::Original(member) = event.deserialize().ok()? else {
+                return None;
+            };
+            let id = member.state_key;
+            (id != own_user
+                && matches!(
+                    member.content.membership,
+                    MembershipState::Join | MembershipState::Invite
+                ))
+            .then(|| {
+                let name = member
+                    .content
+                    .displayname
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| id.localpart().to_owned());
+                (id, name)
+            })
+        })
+        .collect::<BTreeMap<_, _>>()
+        .into_values()
+        .collect()
+}
+
+pub(crate) fn is_group(room: &matrix_sdk::Room, targets: usize, peer_count: usize) -> bool {
+    targets > 1 || peer_count > 1 || room.active_members_count() > 2
+}
+
 pub(crate) async fn room_name(room: &matrix_sdk::Room, fallback: Option<&str>) -> String {
     match (room.display_name().await, fallback) {
-        (Ok(RoomDisplayName::Empty), Some(peer)) => peer.to_owned(),
+        (Ok(RoomDisplayName::Empty), Some(name)) => name.to_owned(),
         (Ok(name), _) => name.to_string(),
-        (Err(_), Some(peer)) => peer.to_owned(),
+        (Err(_), Some(name)) => name.to_owned(),
         (Err(_), None) => room.room_id().to_string(),
     }
 }
