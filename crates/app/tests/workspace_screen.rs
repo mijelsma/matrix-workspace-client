@@ -27,12 +27,13 @@ use matrix_workspace_core::{
     AppearanceStorageUnavailable, AttachmentInfo, AttachmentKind, AuthenticatedAccount,
     ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
     DeviceListError, DeviceListFuture, DeviceVerification, DeviceVerificationAttempt,
-    DeviceVerificationDecision, DeviceVerificationDecisionFuture, DeviceVerificationProgress,
-    DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError, DirectChatFuture,
-    DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture, EditMessageError,
-    EditMessageFuture, EncryptionRecovery, GroupCreationError, GroupCreationFuture,
-    HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest, HomeserverDiscovery,
-    HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult,
+    DeviceVerificationDecision, DeviceVerificationDecisionFuture, DeviceVerificationNotice,
+    DeviceVerificationNoticeFuture, DeviceVerificationProgress, DeviceVerificationProgressFuture,
+    DeviceVerifier, DirectChatError, DirectChatFuture, DisplayNameEdit, DownloadAttachmentError,
+    DownloadAttachmentFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
+    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
+    HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
+    HomeserverDiscoveryFuture, HomeserverDiscoveryResult, IncomingDeviceVerification,
     InvitationError, InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LocalMatrixData,
     LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError,
     MarkRoomReadFuture, MatrixSpace, Message, MessageEdit, MessageReaction, OutgoingAttachment,
@@ -4401,9 +4402,12 @@ fn device_verification_requires_a_match_and_waits_for_the_peer(cx: &mut TestAppC
 #[derive(Default)]
 struct FixtureVerifier {
     decisions: RefCell<Vec<DeviceVerificationDecision>>,
+    accepted: RefCell<Vec<DeviceVerificationAttempt>>,
     latest: Rc<Cell<Option<DeviceVerificationDecision>>>,
     peer_confirmed: Rc<Cell<bool>>,
     waiting: Rc<Cell<Option<std::task::Waker>>>,
+    notices: Rc<RefCell<VecDeque<DeviceVerificationNotice>>>,
+    waiting_for_notice: Rc<Cell<Option<std::task::Waker>>>,
 }
 
 impl FixtureVerifier {
@@ -4412,9 +4416,32 @@ impl FixtureVerifier {
             waiter.wake();
         }
     }
+
+    fn push_notice(&self, notice: DeviceVerificationNotice) {
+        self.notices.borrow_mut().push_back(notice);
+        if let Some(waiter) = self.waiting_for_notice.take() {
+            waiter.wake();
+        }
+    }
 }
 
 impl DeviceVerifier for FixtureVerifier {
+    fn wait_for_verification_notice(
+        &self,
+        _: AuthenticatedAccount,
+    ) -> DeviceVerificationNoticeFuture {
+        let notices = self.notices.clone();
+        let waiting = self.waiting_for_notice.clone();
+        Box::pin(std::future::poll_fn(move |cx| {
+            if let Some(notice) = notices.borrow_mut().pop_front() {
+                Poll::Ready(Ok(notice))
+            } else {
+                waiting.set(Some(cx.waker().clone()));
+                Poll::Pending
+            }
+        }))
+    }
+
     fn start_verification(
         &self,
         account: AuthenticatedAccount,
@@ -4430,6 +4457,15 @@ impl DeviceVerifier for FixtureVerifier {
                 flow_id: "synthetic-flow".into(),
             })
         })
+    }
+
+    fn accept_verification(
+        &self,
+        attempt: DeviceVerificationAttempt,
+    ) -> StartDeviceVerificationFuture {
+        self.latest.set(None);
+        self.accepted.borrow_mut().push(attempt.clone());
+        Box::pin(async move { Ok(attempt) })
     }
 
     fn verification_progress(
@@ -4499,6 +4535,125 @@ impl DeviceVerifier for FixtureVerifier {
         self.wake_progress();
         Box::pin(async { Ok(()) })
     }
+}
+
+#[gpui_kit::test]
+fn incoming_device_verification_can_be_declined_and_only_opens_on_acceptance(
+    cx: &mut TestAppContext,
+) {
+    let account = authenticated_account();
+    let directory = Rc::new(FixtureAccountDirectory {
+        accounts: vec![account.clone()],
+        fail_next: Cell::new(false),
+    });
+    let devices = Rc::new(FixtureDevices(RefCell::new(VecDeque::new())));
+    let verifier = Rc::new(FixtureVerifier::default());
+    let rooms = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
+    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+        services
+            .with_account_directory(directory)
+            .with_devices(devices)
+            .with_device_verifier(verifier.clone())
+    });
+    let attempt = DeviceVerificationAttempt {
+        account: account.clone(),
+        local_device: "HERE".into(),
+        peer_device: "PEER".into(),
+        flow_id: "synthetic-flow".into(),
+    };
+    let request = IncomingDeviceVerification {
+        attempt: attempt.clone(),
+        device: AccountDevice::new(
+            "PEER",
+            Some("Synthetic Element"),
+            false,
+            DeviceVerification::Unverified,
+            None,
+        ),
+        remaining: Duration::from_secs(60),
+    };
+    cx.run_until_parked();
+    let mut other_request = request.clone();
+    other_request.attempt.account =
+        AuthenticatedAccount::new(account.user_id().into(), "https://different.test".into());
+    verifier.push_notice(DeviceVerificationNotice::Requested(Box::new(other_request)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("incoming-matrix-verification").is_none());
+    })
+    .unwrap();
+
+    let mut expiring = request.clone();
+    expiring.remaining = Duration::from_secs(2);
+    verifier.push_notice(DeviceVerificationNotice::Requested(Box::new(expiring)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("incoming-matrix-verification").is_none());
+    })
+    .unwrap();
+
+    verifier.push_notice(DeviceVerificationNotice::Requested(Box::new(
+        request.clone(),
+    )));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find_all_by_label("Device verification requested by Synthetic Element")
+                .len(),
+            1
+        );
+        assert!(window.try_find("verify-matrix-device").is_none());
+        window.click("decline-matrix-device-verification", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        verifier.decisions.borrow().as_slice(),
+        &[DeviceVerificationDecision::Cancel]
+    );
+    assert!(verifier.accepted.borrow().is_empty());
+
+    verifier.push_notice(DeviceVerificationNotice::Requested(Box::new(
+        request.clone(),
+    )));
+    verifier.push_notice(DeviceVerificationNotice::Finished(attempt.flow_id.clone()));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("incoming-matrix-verification").is_none());
+    })
+    .unwrap();
+
+    verifier.push_notice(DeviceVerificationNotice::Requested(Box::new(request)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("accept-matrix-device-verification", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(verifier.accepted.borrow().as_slice(), &[attempt]);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("incoming-matrix-verification").is_none());
+        assert_eq!(window.find_all_by_label("Emoji 1: Dog").len(), 1);
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        verifier.decisions.borrow().as_slice(),
+        &[
+            DeviceVerificationDecision::Cancel,
+            DeviceVerificationDecision::Cancel
+        ]
+    );
 }
 
 #[gpui_kit::test]

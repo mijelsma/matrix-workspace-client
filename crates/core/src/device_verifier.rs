@@ -2,7 +2,7 @@ use std::{future::Future, pin::Pin};
 
 use crate::{
     AuthenticatedAccount, DeviceVerificationAttempt, DeviceVerificationDecision,
-    DeviceVerificationError, DeviceVerificationProgress,
+    DeviceVerificationError, DeviceVerificationNotice, DeviceVerificationProgress,
 };
 
 pub type StartDeviceVerificationFuture =
@@ -11,12 +11,24 @@ pub type DeviceVerificationProgressFuture =
     Pin<Box<dyn Future<Output = Result<DeviceVerificationProgress, DeviceVerificationError>>>>;
 pub type DeviceVerificationDecisionFuture =
     Pin<Box<dyn Future<Output = Result<(), DeviceVerificationError>>>>;
+pub type DeviceVerificationNoticeFuture =
+    Pin<Box<dyn Future<Output = Result<DeviceVerificationNotice, DeviceVerificationError>>>>;
 
 pub trait DeviceVerifier {
+    fn wait_for_verification_notice(
+        &self,
+        account: AuthenticatedAccount,
+    ) -> DeviceVerificationNoticeFuture;
+
     fn start_verification(
         &self,
         account: AuthenticatedAccount,
         device_id: String,
+    ) -> StartDeviceVerificationFuture;
+
+    fn accept_verification(
+        &self,
+        attempt: DeviceVerificationAttempt,
     ) -> StartDeviceVerificationFuture;
 
     fn verification_progress(

@@ -1,11 +1,12 @@
 mod account_switcher;
 mod devices_dialog;
+mod incoming_verifications;
 mod profile_dialog;
 
 use std::{future::Future, rc::Rc};
 
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, Task, TestSupportExt as _, Window,
+    Context, Entity, IntoElement, Render, Subscription, Task, TestSupportExt as _, Window,
     component::{ActiveTheme as _, button::Button, input::InputState},
     div,
     prelude::*,
@@ -32,6 +33,7 @@ use crate::{
     local_matrix_data_state::LocalMatrixDataState,
 };
 use account_switcher::AccountSwitcher;
+use incoming_verifications::IncomingVerifications;
 
 pub(crate) struct WorkspaceConnection {
     homeserver_discovery: Rc<dyn HomeserverDiscovery>,
@@ -57,6 +59,8 @@ pub(crate) struct WorkspaceConnection {
     profile: Option<Rc<dyn AccountProfile>>,
     devices: Option<Rc<dyn AccountDevices>>,
     device_verifier: Option<Rc<dyn DeviceVerifier>>,
+    incoming_verifications: Option<IncomingVerifications>,
+    _verification_scope: Option<Subscription>,
     suspended_account: Option<AuthenticatedAccount>,
 }
 
@@ -90,6 +94,9 @@ impl WorkspaceConnection {
                 .masked(true)
         });
         let local_data_status = local_matrix_data.clone();
+        let verification_scope = device_verifier
+            .as_ref()
+            .map(|_| cx.observe_self(|connection, cx| connection.track_verification_account(cx)));
         let session_restore_request = Some(cx.spawn(async move |connection, cx| {
             let result = session_restorer.restore().await;
             let local_data_result = local_data_status.status().await;
@@ -133,6 +140,8 @@ impl WorkspaceConnection {
             profile,
             devices,
             device_verifier,
+            incoming_verifications: None,
+            _verification_scope: verification_scope,
             suspended_account: None,
         }
     }
@@ -588,5 +597,6 @@ impl Render for WorkspaceConnection {
                     },
                 )
             }))
+            .children(self.verification_notice(palette, cx))
     }
 }

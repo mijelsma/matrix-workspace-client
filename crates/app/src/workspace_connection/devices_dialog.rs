@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     AccountDevice, AccountDevices, AuthenticatedAccount, DeviceListError, DeviceVerification,
-    DeviceVerifier,
+    DeviceVerificationAttempt, DeviceVerifier, IncomingDeviceVerification,
 };
 
 use super::WorkspaceConnection;
@@ -44,6 +44,24 @@ struct DevicesDialog {
 
 impl WorkspaceConnection {
     pub(super) fn open_devices(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_devices_dialog(None, window, cx);
+    }
+
+    pub(super) fn open_incoming_verification(
+        &self,
+        request: IncomingDeviceVerification,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_devices_dialog(Some(request), window, cx);
+    }
+
+    fn open_devices_dialog(
+        &self,
+        incoming: Option<IncomingDeviceVerification>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(account), Some(service)) =
             (self.managed_account().cloned(), self.devices.clone())
         else {
@@ -53,7 +71,13 @@ impl WorkspaceConnection {
         let verifier = self.device_verifier.clone();
         let form =
             cx.new(|cx| DevicesDialog::new(account, service, verifier, &connection, window, cx));
-        form.update(cx, |form, cx| form.load(window, cx));
+        form.update(cx, |form, cx| {
+            if let Some(incoming) = incoming {
+                form.verify(incoming.device, Some(incoming.attempt), window, cx);
+            } else {
+                form.load(window, cx);
+            }
+        });
         window.open_dialog(cx, move |dialog, window, cx| {
             let closing = form.clone();
             let cancelling = form.clone();
@@ -128,13 +152,23 @@ impl DevicesDialog {
         self.done_focus.focus(window, cx);
     }
 
-    fn verify(&mut self, device: AccountDevice, window: &mut Window, cx: &mut Context<Self>) {
+    fn verify(
+        &mut self,
+        device: AccountDevice,
+        incoming: Option<DeviceVerificationAttempt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(verifier) = self.verifier.clone() else {
             return;
         };
+        let start = if let Some(attempt) = incoming {
+            verifier.accept_verification(attempt)
+        } else {
+            verifier.start_verification(self.account.clone(), device.identifier().to_owned())
+        };
         let workspace = cx.weak_entity();
-        let pane = cx
-            .new(|cx| VerificationPane::new(workspace, verifier, self.account.clone(), device, cx));
+        let pane = cx.new(|cx| VerificationPane::new(workspace, verifier, device, start, cx));
         let back_focus = pane.read(cx).back_focus();
         window.defer(cx, move |window, cx| back_focus.focus(window, cx));
         self.verification = Some(pane);
@@ -217,7 +251,7 @@ impl DevicesDialog {
                                     device.display_identifier()
                                 ))
                                 .on_click(cx.listener(move |form, _, window, cx| {
-                                    form.verify(target.clone(), window, cx)
+                                    form.verify(target.clone(), None, window, cx)
                                 }))
                         });
                         device_row(index, device, palette, verify)

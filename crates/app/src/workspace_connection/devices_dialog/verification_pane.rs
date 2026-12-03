@@ -12,9 +12,9 @@ use gpui_kit::{
     px, rgb,
 };
 use matrix_workspace_core::{
-    AccountDevice, AuthenticatedAccount, DeviceVerificationAttempt,
-    DeviceVerificationDecision as Decision, DeviceVerificationError as Error,
-    DeviceVerificationProgress as Progress, DeviceVerifier, VerificationEmoji,
+    AccountDevice, DeviceVerificationAttempt, DeviceVerificationDecision as Decision,
+    DeviceVerificationError as Error, DeviceVerificationProgress as Progress, DeviceVerifier,
+    StartDeviceVerificationFuture, VerificationEmoji,
 };
 
 use super::DevicesDialog;
@@ -44,11 +44,10 @@ impl VerificationPane {
     pub(super) fn new(
         workspace: WeakEntity<DevicesDialog>,
         service: Rc<dyn DeviceVerifier>,
-        account: AuthenticatedAccount,
         target: AccountDevice,
+        start: StartDeviceVerificationFuture,
         cx: &mut Context<Self>,
     ) -> Self {
-        let start = service.start_verification(account, target.identifier().to_owned());
         let command = cx.spawn(async move |pane, cx| {
             let result = start.await;
             let _ = pane.update(cx, |pane: &mut Self, cx| {
@@ -175,9 +174,9 @@ impl Render for VerificationPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = color::for_dark_mode(cx.theme().is_dark());
         let status = match &self.state {
-            VerificationState::Starting => "Sending verification request…",
+            VerificationState::Starting => "Starting verification…",
             VerificationState::Active(Progress::WaitingForDevice) => {
-                "Accept the verification request on the other device."
+                "Continue verification on the other device."
             }
             VerificationState::Active(Progress::CompareEmoji(_)) => {
                 "Check that all seven emoji appear in the same order on both devices."

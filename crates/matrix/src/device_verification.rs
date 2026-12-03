@@ -102,6 +102,31 @@ pub(crate) async fn device_verification_progress(
     Err(Error::VerificationUnavailable)
 }
 
+pub(crate) async fn accept_device_verification(
+    client: Client,
+    attempt: DeviceVerificationAttempt,
+) -> Result<DeviceVerificationAttempt, Error> {
+    let request = current_request(&client, &attempt).await?;
+    let VerificationRequestState::Requested {
+        other_device_data,
+        their_methods,
+    } = request.state()
+    else {
+        return Err(Error::VerificationUnavailable);
+    };
+    if request.we_started() || other_device_data.device_id().as_str() != attempt.peer_device {
+        return Err(Error::DeviceUnavailable);
+    }
+    if !their_methods.contains(&VerificationMethod::SasV1) {
+        return Err(Error::UnsupportedMethod);
+    }
+    request
+        .accept_with_methods(vec![VerificationMethod::SasV1])
+        .await
+        .map_err(|_| Error::RequestFailed)?;
+    Ok(attempt)
+}
+
 async fn wait_for_sas(
     sas: SasVerification,
     attempt: &DeviceVerificationAttempt,

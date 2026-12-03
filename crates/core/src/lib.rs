@@ -17,6 +17,7 @@ mod device_verification;
 mod device_verification_attempt;
 mod device_verification_decision;
 mod device_verification_error;
+mod device_verification_notice;
 mod device_verification_progress;
 mod device_verifier;
 mod direct_chat_error;
@@ -32,6 +33,7 @@ mod history_recovery_request;
 mod homeserver_discovery;
 mod homeserver_discovery_error;
 mod homeserver_discovery_result;
+mod incoming_device_verification;
 mod invitation_error;
 mod invitation_response;
 mod local_matrix_data;
@@ -105,10 +107,11 @@ pub use device_verification::DeviceVerification;
 pub use device_verification_attempt::DeviceVerificationAttempt;
 pub use device_verification_decision::DeviceVerificationDecision;
 pub use device_verification_error::DeviceVerificationError;
+pub use device_verification_notice::DeviceVerificationNotice;
 pub use device_verification_progress::DeviceVerificationProgress;
 pub use device_verifier::{
-    DeviceVerificationDecisionFuture, DeviceVerificationProgressFuture, DeviceVerifier,
-    StartDeviceVerificationFuture,
+    DeviceVerificationDecisionFuture, DeviceVerificationNoticeFuture,
+    DeviceVerificationProgressFuture, DeviceVerifier, StartDeviceVerificationFuture,
 };
 pub use direct_chat_error::DirectChatError;
 pub use display_label::member_label;
@@ -123,6 +126,7 @@ pub use history_recovery_request::HistoryRecoveryRequest;
 pub use homeserver_discovery::{HomeserverDiscovery, HomeserverDiscoveryFuture};
 pub use homeserver_discovery_error::HomeserverDiscoveryError;
 pub use homeserver_discovery_result::HomeserverDiscoveryResult;
+pub use incoming_device_verification::IncomingDeviceVerification;
 pub use invitation_error::InvitationError;
 pub use invitation_response::InvitationResponse;
 pub use local_matrix_data::{

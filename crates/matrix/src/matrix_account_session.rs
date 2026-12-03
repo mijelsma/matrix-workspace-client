@@ -10,27 +10,29 @@ use std::rc::Rc as Shared;
 use std::sync::Arc as Shared;
 use std::sync::Mutex;
 
+use futures_util::StreamExt as _;
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDevices, AccountDirectory, AccountProfile,
     AuthenticatedAccount, ChannelCreationError, ChannelCreationFuture, ChannelJoinError,
     ChannelJoinFuture, DeviceListError, DeviceListFuture, DeviceVerificationAttempt,
     DeviceVerificationDecision, DeviceVerificationDecisionFuture, DeviceVerificationError,
-    DeviceVerificationProgress, DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError,
-    DirectChatFuture, DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture,
-    EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
-    GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
-    InvitationError, InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LocalMatrixData,
-    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError,
-    MarkRoomReadFuture, OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction,
-    OutgoingReaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, PasswordSignInRequest, ProfileError, ReactionError, ReactionFuture,
-    RedactMessageError, RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
-    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomSyncError, RoomSyncFuture, SaveDisplayNameFuture, SavedAccountsFuture, SendAttachmentError,
-    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
-    StartDeviceVerificationFuture, TypingNoticeError, TypingNoticeFuture,
+    DeviceVerificationNoticeFuture, DeviceVerificationProgress, DeviceVerificationProgressFuture,
+    DeviceVerifier, DirectChatError, DirectChatFuture, DisplayNameEdit, DownloadAttachmentError,
+    DownloadAttachmentFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
+    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
+    HistoryRecoveryRequest, InvitationError, InvitationFuture, InvitationResponse,
+    LoadDisplayNameFuture, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    LocalMatrixDataStatusFuture, MarkRoomReadError, MarkRoomReadFuture, OutgoingAttachment,
+    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
+    ProfileError, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
+    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
+    SaveDisplayNameFuture, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture,
+    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome, StartDeviceVerificationFuture,
+    TypingNoticeError, TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -41,10 +43,12 @@ use crate::{
     PersistentClientError, PersistentMatrixClient,
     account_devices::list_devices,
     account_profile::{load_display_name, save_display_name},
+    active_matrix_client::ActiveMatrixClient,
     create_channel::create_channel,
     create_group::create_group,
     device_verification::{
-        decide_device_verification, device_verification_progress, start_device_verification,
+        accept_device_verification, decide_device_verification, device_verification_progress,
+        start_device_verification,
     },
     direct_chat::open_direct_chat,
     download_attachment::download_attachment,
@@ -76,7 +80,7 @@ use crate::{
 /// SDK store and the platform credential store.
 #[derive(Clone)]
 pub struct MatrixAccountSession {
-    authenticated_client: Shared<Mutex<Option<Client>>>,
+    authenticated_client: Shared<Mutex<Option<ActiveMatrixClient>>>,
     persistence: Option<PlatformSessionPersistence>,
 }
 
@@ -164,8 +168,13 @@ impl MatrixAccountSession {
         SessionRefresh::install(&client, persistence, &record)
             .map_err(|_| PasswordSignInError::Unexpected)?;
 
-        *self.authenticated_client.lock().expect("active client") = Some(client);
+        self.set_active_client(client);
         Ok(account)
+    }
+
+    fn set_active_client(&self, client: Client) {
+        let active = ActiveMatrixClient::new(client);
+        *self.authenticated_client.lock().expect("active client") = Some(active);
     }
 }
 
@@ -226,7 +235,7 @@ impl SessionRestorer for MatrixAccountSession {
             let client = restore_record(persistence, &record).await?;
             let account =
                 authenticated_account(&client).ok_or(SessionRestoreError::RestoreFailed)?;
-            *session.authenticated_client.lock().expect("active client") = Some(client);
+            session.set_active_client(client);
             Ok(Some(account))
         };
         run_sdk_operation(operation, SessionRestoreError::RestoreFailed)
@@ -266,7 +275,7 @@ impl AccountDirectory for MatrixAccountSession {
             let account =
                 authenticated_account(&client).ok_or(SessionRestoreError::RestoreFailed)?;
             persistence.select(key).await.map_err(map_restore_error)?;
-            *session.authenticated_client.lock().expect("active client") = Some(client);
+            session.set_active_client(client);
             Ok(account)
         };
         run_sdk_operation(operation, SessionRestoreError::RestoreFailed)
@@ -286,6 +295,29 @@ impl AccountDevices for MatrixAccountSession {
 }
 
 impl DeviceVerifier for MatrixAccountSession {
+    fn wait_for_verification_notice(
+        &self,
+        account: AuthenticatedAccount,
+    ) -> DeviceVerificationNoticeFuture {
+        let inbox = self
+            .authenticated_client
+            .lock()
+            .expect("active client")
+            .as_ref()
+            .filter(|active| session_matches(&active.client, &account))
+            .map(|active| active.verification_inbox.notices());
+        let operation = async move {
+            let inbox = inbox.ok_or(DeviceVerificationError::AccountUnavailable)?;
+            inbox
+                .lock()
+                .await
+                .next()
+                .await
+                .ok_or(DeviceVerificationError::AccountUnavailable)
+        };
+        run_sdk_operation(operation, DeviceVerificationError::VerificationUnavailable)
+    }
+
     fn start_verification(
         &self,
         account: AuthenticatedAccount,
@@ -310,6 +342,19 @@ impl DeviceVerifier for MatrixAccountSession {
             let client = active_client(&authenticated_client, &attempt.account)
                 .ok_or(DeviceVerificationError::AccountUnavailable)?;
             device_verification_progress(client, attempt, previous).await
+        };
+        run_sdk_operation(operation, DeviceVerificationError::RequestFailed)
+    }
+
+    fn accept_verification(
+        &self,
+        attempt: DeviceVerificationAttempt,
+    ) -> StartDeviceVerificationFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &attempt.account)
+                .ok_or(DeviceVerificationError::AccountUnavailable)?;
+            accept_device_verification(client, attempt).await
         };
         run_sdk_operation(operation, DeviceVerificationError::RequestFailed)
     }
@@ -583,7 +628,8 @@ impl SessionSignOut for MatrixAccountSession {
             .authenticated_client
             .lock()
             .expect("active client")
-            .clone();
+            .as_ref()
+            .map(|active| active.client.clone());
         let persistence = self.persistence.clone();
         let operation = async move {
             let client = client.ok_or(SignOutError::NoActiveSession)?;
@@ -614,7 +660,10 @@ impl SessionSignOut for MatrixAccountSession {
                 .map_err(|_| SignOutError::LocalCredentialRemovalFailed)?;
 
             let mut active = authenticated_client.lock().expect("active client");
-            if active.as_ref().and_then(authenticated_account).as_ref() == Some(&account) {
+            if active.as_ref().is_some_and(|active| {
+                session_matches(&active.client, &account)
+                    && active.client.device_id() == client.device_id()
+            }) {
                 *active = None;
             }
             Ok(SignOutOutcome::new(remote_status))
@@ -680,18 +729,23 @@ fn authenticated_account(client: &Client) -> Option<AuthenticatedAccount> {
     ))
 }
 
-fn active_client(client: &Mutex<Option<Client>>, account: &AuthenticatedAccount) -> Option<Client> {
+fn active_client(
+    client: &Mutex<Option<ActiveMatrixClient>>,
+    account: &AuthenticatedAccount,
+) -> Option<Client> {
     client
         .lock()
         .expect("active client")
         .as_ref()
-        .filter(|client| {
-            client
-                .user_id()
-                .is_some_and(|id| id.as_str() == account.user_id())
-                && client.homeserver().as_str() == account.homeserver()
-        })
-        .cloned()
+        .filter(|active| session_matches(&active.client, account))
+        .map(|active| active.client.clone())
+}
+
+fn session_matches(client: &Client, account: &AuthenticatedAccount) -> bool {
+    client
+        .user_id()
+        .is_some_and(|id| id.as_str() == account.user_id())
+        && client.homeserver().as_str() == account.homeserver()
 }
 
 async fn validate_restored_account(
@@ -1014,8 +1068,10 @@ mod tests {
             .authenticated_client
             .lock()
             .unwrap()
-            .clone()
-            .unwrap();
+            .as_ref()
+            .unwrap()
+            .client
+            .clone();
 
         session.sign_out().await.expect("test sign-out succeeds");
         old_client
