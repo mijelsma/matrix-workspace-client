@@ -6255,9 +6255,7 @@ fn cached_rooms_remain_readable_until_history_refreshes_on_reconnect(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn refresh_from_homeserver_keeps_the_cached_timeline_until_the_server_page_arrives(
-    cx: &mut TestAppContext,
-) {
+fn refresh_retries_with_the_cached_timeline_and_unsent_draft(cx: &mut TestAppContext) {
     let adapter =
         room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
     let message = Message::new("$saved", "Maya", "09:30", "Cached synthetic message");
@@ -6296,6 +6294,10 @@ fn refresh_from_homeserver_keeps_the_cached_timeline_until_the_server_page_arriv
         ),
         (
             "!studio:example.org",
+            Box::pin(async { Err(RoomHistoryError::RequestFailed) }) as RoomHistoryFuture,
+        ),
+        (
+            "!studio:example.org",
             Box::pin(refresh) as RoomHistoryFuture,
         ),
     ]);
@@ -6309,6 +6311,26 @@ fn refresh_from_homeserver_keeps_the_cached_timeline_until_the_server_page_arriv
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
+        let composer = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(composer, cx);
+        window.input("Unsent draft during history refresh", cx);
+        window.click("refresh-cached-history", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("cached-history-refreshing").is_none());
+        assert!(window.try_find(("message-content", 0usize)).is_some());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Unsent draft during history refresh")
+        );
         window.click("refresh-cached-history", cx);
     })
     .unwrap();
@@ -6337,6 +6359,10 @@ fn refresh_from_homeserver_keeps_the_cached_timeline_until_the_server_page_arriv
         window.render_frame(cx);
         assert!(window.try_find("cached-history-refreshing").is_none());
         assert!(window.try_find("channel-history-encrypted").is_some());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Unsent draft during history refresh")
+        );
     })
     .unwrap();
 }
