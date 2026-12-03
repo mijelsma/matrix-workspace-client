@@ -163,9 +163,7 @@ pub use incoming_device_verification::IncomingDeviceVerification;
 pub use incoming_message_alert::IncomingMessageAlert;
 pub use invitation_error::InvitationError;
 pub use invitation_response::InvitationResponse;
-pub use local_matrix_data::{
-    LocalMatrixData, RemoveLocalMatrixDataFuture, RetainedMatrixAccountsFuture,
-};
+pub use local_matrix_data::{LocalMatrixData, LocalMatrixDataFuture, RetainedMatrixAccountsFuture};
 pub use local_matrix_data_error::LocalMatrixDataError;
 pub use mark_room_read_error::MarkRoomReadError;
 pub use matrix_data_source::MatrixDataSource;

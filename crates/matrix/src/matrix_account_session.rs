@@ -26,18 +26,17 @@ use matrix_workspace_core::{
     GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
     HistoryRecoveryRequest, InvitationError, InvitationFuture, InvitationResponse,
     LoadDisplayNameFuture, LoadProfilePictureFuture, LocalMatrixData, LocalMatrixDataError,
-    MarkRoomReadError, MarkRoomReadFuture, OutgoingAttachment, OutgoingMessageEdit,
-    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest, ProfileError,
-    ProfilePictureEdit, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RetainedMatrixAccount,
-    RetainedMatrixAccountsFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
-    RoomHistoryError, RoomHistoryFuture, RoomMentionTargetsError, RoomMentionTargetsFuture,
-    RoomSyncError, RoomSyncFuture, SaveDisplayNameFuture, SaveProfilePictureFuture,
-    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError,
-    SignOutFuture, SignOutOutcome, StartDeviceVerificationFuture, TypingNoticeError,
-    TypingNoticeFuture,
+    LocalMatrixDataFuture, MarkRoomReadError, MarkRoomReadFuture, OutgoingAttachment,
+    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
+    ProfileError, ProfilePictureEdit, ReactionError, ReactionFuture, RedactMessageError,
+    RedactMessageFuture, RemoteSignOutStatus, RetainedMatrixAccount, RetainedMatrixAccountsFuture,
+    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomMentionTargetsError, RoomMentionTargetsFuture, RoomSyncError, RoomSyncFuture,
+    SaveDisplayNameFuture, SaveProfilePictureFuture, SavedAccountsFuture, SendAttachmentError,
+    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    StartDeviceVerificationFuture, TypingNoticeError, TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -781,7 +780,7 @@ impl LocalMatrixData for MatrixAccountSession {
         })
     }
 
-    fn remove(&self, account: RetainedMatrixAccount) -> RemoveLocalMatrixDataFuture {
+    fn remove(&self, account: RetainedMatrixAccount) -> LocalMatrixDataFuture {
         let persistence = self.persistence.clone();
         Box::pin(async move {
             persistence
@@ -790,6 +789,22 @@ impl LocalMatrixData for MatrixAccountSession {
                 .await
                 .map_err(map_local_data_error)
         })
+    }
+
+    fn clear_cached_messages(&self, account: AuthenticatedAccount) -> LocalMatrixDataFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(LocalMatrixDataError::AccountUnavailable)?;
+            let cache = client
+                .event_cache()
+                .ok_or(LocalMatrixDataError::StorageUnavailable)?;
+            cache
+                .clear_all_rooms()
+                .await
+                .map_err(|_| LocalMatrixDataError::StorageUnavailable)
+        };
+        run_sdk_operation(operation, LocalMatrixDataError::StorageUnavailable)
     }
 }
 
@@ -1364,7 +1379,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reopens_cached_rooms_and_recent_events_when_the_homeserver_is_unavailable() {
+    async fn reopens_and_selectively_clears_cached_events_during_an_outage() {
         use matrix_workspace_core::MatrixDataSource;
 
         let server = matrix_homeserver().await;
@@ -1399,6 +1414,15 @@ mod tests {
             updates.timelines[0].timeline.messages[0].id,
             "$cached-message"
         );
+        let draft = ConversationDraft::new("Synthetic offline draft".into(), None);
+        session
+            .save_draft(
+                account.clone(),
+                "!offline:example.org".into(),
+                draft.clone(),
+            )
+            .await
+            .unwrap();
         drop(session);
 
         server.reset().await;
@@ -1429,10 +1453,18 @@ mod tests {
         );
         assert!(matches!(
             restored
-                .load_room_history(other_homeserver, "!offline:example.org".into(), None)
+                .load_room_history(
+                    other_homeserver.clone(),
+                    "!offline:example.org".into(),
+                    None
+                )
                 .await,
             Err(RoomHistoryError::RoomUnavailable)
         ));
+        assert_eq!(
+            restored.clear_cached_messages(other_homeserver).await,
+            Err(LocalMatrixDataError::AccountUnavailable)
+        );
         let directory = restored.load_room_directory(account.clone()).await.unwrap();
         assert_eq!(directory.source, MatrixDataSource::DeviceCache);
         assert_eq!(directory.joined.len(), 2);
@@ -1444,11 +1476,51 @@ mod tests {
         assert_eq!(page.timeline.messages[0].body(), "Synthetic saved text");
         assert_eq!(page.previous, None);
         let page = restored
-            .load_room_history(account, "!empty:example.org".into(), None)
+            .load_room_history(account.clone(), "!empty:example.org".into(), None)
             .await
             .unwrap();
         assert_eq!(page.source, MatrixDataSource::DeviceCache);
         assert!(page.timeline.messages.is_empty());
+
+        let client = active_client(&restored.authenticated_client, &account).unwrap();
+        let device = client.device_id().unwrap().to_owned();
+        restored
+            .clear_cached_messages(account.clone())
+            .await
+            .unwrap();
+        let page = restored
+            .load_room_history(account.clone(), "!offline:example.org".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(page.source, MatrixDataSource::DeviceCache);
+        assert!(page.timeline.messages.is_empty());
+        assert_eq!(
+            restored
+                .load_draft(account.clone(), "!offline:example.org".into())
+                .await,
+            Ok(Some(draft))
+        );
+        assert_eq!(client.device_id(), Some(device.as_ref()));
+
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/rooms/!offline:example.org/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "start":"online",
+                "chunk":[{
+                    "type":"m.room.message", "sender":"@bob:example.org", "event_id":"$cached-message", "origin_server_ts":1760000000000u64,
+                    "room_id":"!offline:example.org", "content":{"msgtype":"m.text","body":"Synthetic saved text"}
+                }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let page = restored
+            .load_room_history(account, "!offline:example.org".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(page.source, MatrixDataSource::Homeserver);
+        assert_eq!(page.timeline.messages[0].id, "$cached-message");
     }
 
     #[tokio::test]

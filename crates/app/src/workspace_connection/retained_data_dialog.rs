@@ -10,29 +10,47 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use matrix_workspace_core::{LocalMatrixData, LocalMatrixDataError, RetainedMatrixAccount};
+use matrix_workspace_core::{
+    AuthenticatedAccount, LocalMatrixData, LocalMatrixDataError, RetainedMatrixAccount,
+};
 
 use super::WorkspaceConnection;
 use crate::design::tokens::{color, space, typography};
 
 struct RetainedDataDialog {
     service: Rc<dyn LocalMatrixData>,
+    active_account: Option<AuthenticatedAccount>,
     accounts: Vec<RetainedMatrixAccount>,
-    selected: Option<RetainedMatrixAccount>,
+    selected: Option<LocalDataAction>,
     pending: Option<Task<()>>,
-    error: Option<LocalMatrixDataError>,
+    feedback: Option<LocalDataFeedback>,
+    cache_focus: FocusHandle,
     cancel_focus: FocusHandle,
     done_focus: FocusHandle,
+}
+
+#[derive(Clone)]
+enum LocalDataAction {
+    ClearCache(AuthenticatedAccount),
+    Remove(RetainedMatrixAccount),
+}
+
+#[derive(Clone, Copy)]
+enum LocalDataFeedback {
+    CacheCleared,
+    Failed(LocalMatrixDataError),
 }
 
 impl WorkspaceConnection {
     pub(super) fn open_retained_data(&self, window: &mut Window, cx: &mut Context<Self>) {
         let form = cx.new(|cx| RetainedDataDialog {
             service: self.local_matrix_data.clone(),
+            active_account: self.managed_account().cloned(),
             accounts: Vec::new(),
             selected: None,
             pending: None,
-            error: None,
+            feedback: None,
+            cache_focus: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
             done_focus: cx.focus_handle().tab_stop(true),
         });
@@ -60,7 +78,7 @@ impl WorkspaceConnection {
 
 impl RetainedDataDialog {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.error = None;
+        self.feedback = None;
         let request = self.service.retained_accounts();
         self.pending = Some(cx.spawn_in(window, async move |form, cx| {
             let result = request.await;
@@ -68,7 +86,7 @@ impl RetainedDataDialog {
                 form.pending = None;
                 match result {
                     Ok(accounts) => form.accounts = accounts,
-                    Err(error) => form.error = Some(error),
+                    Err(error) => form.feedback = Some(LocalDataFeedback::Failed(error)),
                 }
                 cx.notify();
             });
@@ -76,35 +94,57 @@ impl RetainedDataDialog {
         cx.notify();
     }
 
+    fn select(&mut self, action: LocalDataAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = Some(action);
+        self.feedback = None;
+        self.cancel_focus.focus(window, cx);
+        cx.notify();
+    }
+
     fn cancel_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_none() {
-            self.selected = None;
-            self.error = None;
-            self.done_focus.focus(window, cx);
+            let focus = match self.selected.take() {
+                Some(LocalDataAction::ClearCache(_)) => &self.cache_focus,
+                _ => &self.done_focus,
+            };
+            self.feedback = None;
+            focus.focus(window, cx);
             cx.notify();
         }
     }
 
-    fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.selected.clone() else {
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.selected.clone() else {
             return;
         };
         if self.pending.is_some() {
             return;
         }
-        self.error = None;
-        let request = self.service.remove(account.clone());
+        self.feedback = None;
+        let request = match &action {
+            LocalDataAction::ClearCache(account) => {
+                self.service.clear_cached_messages(account.clone())
+            }
+            LocalDataAction::Remove(account) => self.service.remove(account.clone()),
+        };
         self.pending = Some(cx.spawn_in(window, async move |form, cx| {
             let result = request.await;
             let _ = form.update_in(cx, |form, window, cx| {
                 form.pending = None;
                 match result {
                     Ok(()) => {
-                        form.accounts.retain(|entry| entry.key() != account.key());
                         form.cancel_selection(window, cx);
+                        match action {
+                            LocalDataAction::ClearCache(_) => {
+                                form.feedback = Some(LocalDataFeedback::CacheCleared);
+                            }
+                            LocalDataAction::Remove(account) => {
+                                form.accounts.retain(|entry| entry.key() != account.key());
+                            }
+                        }
                     }
                     Err(error) => {
-                        form.error = Some(error);
+                        form.feedback = Some(LocalDataFeedback::Failed(error));
                         form.cancel_focus.focus(window, cx);
                         cx.notify();
                     }
@@ -119,22 +159,31 @@ impl Render for RetainedDataDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = color::for_dark_mode(cx.theme().is_dark());
         let pending = self.pending.is_some();
-        let status = match (self.selected.is_some(), pending, self.error) {
-            (_, _, Some(LocalMatrixDataError::ActiveSession)) => {
+        let failed = matches!(self.feedback, Some(LocalDataFeedback::Failed(_)));
+        let status = match (&self.selected, pending, self.feedback) {
+            (_, _, Some(LocalDataFeedback::Failed(LocalMatrixDataError::AccountUnavailable))) => {
+                Some("This Matrix account is no longer active.")
+            }
+            (_, _, Some(LocalDataFeedback::Failed(LocalMatrixDataError::ActiveSession))) => {
                 Some("Sign out of that session before removing its local data.")
             }
-            (_, _, Some(LocalMatrixDataError::CorruptRecord)) => {
+            (_, _, Some(LocalDataFeedback::Failed(LocalMatrixDataError::CorruptRecord))) => {
                 Some("The local data record is invalid.")
             }
-            (true, _, Some(LocalMatrixDataError::StorageUnavailable)) => {
+            (Some(LocalDataAction::ClearCache(_)), _, Some(LocalDataFeedback::Failed(_))) => {
+                Some("Couldn’t clear cached messages. Try again.")
+            }
+            (Some(LocalDataAction::Remove(_)), _, Some(LocalDataFeedback::Failed(_))) => {
                 Some("Couldn’t remove the local data. Try again.")
             }
-            (false, _, Some(LocalMatrixDataError::StorageUnavailable)) => {
+            (None, _, Some(LocalDataFeedback::Failed(_))) => {
                 Some("Couldn’t load the local data. Try again.")
             }
-            (true, true, None) => Some("Removing local Matrix data…"),
-            (false, true, None) => Some("Loading local Matrix data…"),
-            (false, false, None) if self.accounts.is_empty() => {
+            (_, _, Some(LocalDataFeedback::CacheCleared)) => Some("Cached messages cleared."),
+            (Some(LocalDataAction::ClearCache(_)), true, None) => Some("Clearing cached messages…"),
+            (Some(LocalDataAction::Remove(_)), true, None) => Some("Removing local Matrix data…"),
+            (None, true, None) => Some("Loading local Matrix data…"),
+            (None, false, None) if self.accounts.is_empty() => {
                 Some("There’s no local data from signed-out accounts.")
             }
             _ => None,
@@ -145,15 +194,31 @@ impl Render for RetainedDataDialog {
             .flex()
             .flex_col()
             .gap(px(space::MD))
-            .children(self.selected.as_ref().map(|account| {
+            .children(self.selected.as_ref().map(|action| {
                 div()
                     .id("matrix-local-data-confirmation")
                     .test_support()
                     .flex()
                     .flex_col()
                     .gap(px(space::SM))
-                    .child(account_identity(account, palette))
-                    .child("Permanently remove this account’s saved messages, encryption keys and drafts from this device?")
+                    .map(|confirmation| match action {
+                        LocalDataAction::ClearCache(account) => confirmation
+                            .child(account.user_id().to_owned())
+                            .child("Clear offline messages for this account? Older messages may need to download again. Your session, encryption keys and drafts are kept."),
+                        LocalDataAction::Remove(account) => confirmation
+                            .child(account_identity(account, palette))
+                            .child("Permanently remove this account’s saved messages, encryption keys and drafts from this device?"),
+                    })
+            }))
+            .children(self.active_account.as_ref().filter(|_| self.selected.is_none()).map(|account| {
+                let account = account.clone();
+                Button::new("clear-matrix-message-cache")
+                    .label("Clear cached messages…")
+                    .track_focus(&self.cache_focus)
+                    .disabled(pending)
+                    .on_click(cx.listener(move |form, _, window, cx| {
+                        form.select(LocalDataAction::ClearCache(account.clone()), window, cx);
+                    }))
             }))
             .when(self.selected.is_none() && !self.accounts.is_empty(), |dialog| {
                 dialog.child(
@@ -189,10 +254,7 @@ impl Render for RetainedDataDialog {
                                     .tooltip(scope)
                                     .flex_shrink_0()
                                     .on_click(cx.listener(move |form, _, window, cx| {
-                                        form.selected = Some(selected.clone());
-                                        form.error = None;
-                                        form.cancel_focus.focus(window, cx);
-                                        cx.notify();
+                                        form.select(LocalDataAction::Remove(selected.clone()), window, cx);
                                     })))
                         })),
                 )
@@ -201,7 +263,7 @@ impl Render for RetainedDataDialog {
                 div().id("retained-account-status").test_support().role(Role::Status)
                     .aria_label(message)
                     .text_size(px(typography::META))
-                    .text_color(rgb(if self.error.is_some() { palette.danger } else { palette.text_muted }))
+                    .text_color(rgb(if failed { palette.danger } else { palette.text_muted }))
                     .child(message)
             }))
             .child(div().flex().justify_end().gap(px(space::SM))
@@ -210,13 +272,18 @@ impl Render for RetainedDataDialog {
                         .child(Button::new("matrix-cancel-local-data-removal").label("Cancel")
                             .track_focus(&self.cancel_focus).disabled(pending)
                             .on_click(cx.listener(|form, _, window, cx| form.cancel_selection(window, cx))))
-                        .child(Button::new("matrix-confirm-local-data-removal").label("Remove data")
+                        .child(Button::new("matrix-confirm-local-data-removal").label(
+                            if matches!(self.selected, Some(LocalDataAction::ClearCache(_))) {
+                                "Clear messages"
+                            } else {
+                                "Remove data"
+                            })
                             .danger().disabled(pending)
-                            .on_click(cx.listener(|form, _, window, cx| form.remove(window, cx))))
+                            .on_click(cx.listener(|form, _, window, cx| form.confirm(window, cx))))
                 })
                 .when(self.selected.is_none(), |footer| {
                     footer
-                        .children(self.error.is_some().then(|| Button::new("matrix-retry-local-data-load")
+                        .children(failed.then(|| Button::new("matrix-retry-local-data-load")
                             .label("Retry").on_click(cx.listener(|form, _, window, cx| form.load(window, cx)))))
                         .child(Button::new("close-retained-matrix-data").label("Done")
                             .primary().track_focus(&self.done_focus)

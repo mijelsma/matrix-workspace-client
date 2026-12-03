@@ -38,16 +38,16 @@ use matrix_workspace_core::{
     HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
     HomeserverDiscoveryResult, IncomingDeviceVerification, InvitationError, InvitationFuture,
     InvitationResponse, LoadDisplayNameFuture, LoadDraftFuture, LoadProfilePictureFuture,
-    LocalMatrixData, LocalMatrixDataError, MarkRoomReadError, MarkRoomReadFuture, MatrixDataSource,
-    MatrixSpace, Message, MessageEdit, MessageMention, MessageReaction, OutgoingAttachment,
-    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ProfileError, ProfilePicture,
-    ProfilePictureEdit, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RetainedMatrixAccount,
-    RetainedMatrixAccountsFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
-    RoomMentionTargets, RoomMentionTargetsFuture, RoomParticipant, RoomReadState, RoomReadUpdate,
-    RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
+    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataFuture, MarkRoomReadError,
+    MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit, MessageMention,
+    MessageReaction, OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction,
+    OutgoingReaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, ProfileError, ProfilePicture, ProfilePictureEdit, ReactionError,
+    ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
+    RetainedMatrixAccount, RetainedMatrixAccountsFuture, Room, RoomAccess, RoomDirectory,
+    RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage,
+    RoomInvitation, RoomMentionTargets, RoomMentionTargetsFuture, RoomParticipant, RoomReadState,
+    RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
     RoomTypingUpdate, SaveDisplayNameFuture, SaveDraftFuture, SaveProfilePictureFuture,
     SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
     SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
@@ -1095,6 +1095,56 @@ fn failed_local_data_removal_can_retry_the_same_confirmed_account(cx: &mut TestA
         &*removals.borrow(),
         &[accounts[0].clone(), accounts[0].clone()]
     );
+}
+
+#[gpui_kit::test]
+fn clears_cached_messages_only_for_the_active_account(cx: &mut TestAppContext) {
+    let cleared = Rc::new(RefCell::new(Vec::new()));
+    let removals = Rc::new(RefCell::new(Vec::new()));
+    let service = Rc::new(FixedLocalMatrixData {
+        accounts: retained_fixture_accounts(),
+        result: Ok(()),
+        removals: removals.clone(),
+        cleared: cleared.clone(),
+    });
+    let window = open_retained_data_workspace(cx, service);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("clear-matrix-message-cache", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("matrix-cancel-local-data-removal").focused(),
+            Some(true)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("clear-matrix-message-cache").focused(),
+            Some(true)
+        );
+        assert!(cleared.borrow().is_empty());
+        window.click("clear-matrix-message-cache", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("matrix-confirm-local-data-removal").label(),
+            Some("Clear messages")
+        );
+        window.click("matrix-confirm-local-data-removal", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(&*cleared.borrow(), &[authenticated_account()]);
+        assert!(removals.borrow().is_empty());
+        assert!(window.try_find(("retained-account", 0usize)).is_some());
+        assert_eq!(
+            window.find("retained-account-status").label(),
+            Some("Cached messages cleared.")
+        );
+    })
+    .unwrap();
 }
 
 fn open_retained_data_workspace(
@@ -7223,8 +7273,9 @@ struct FixedSessionSignOut(Result<matrix_workspace_core::SignOutOutcome, SignOut
 
 struct FixedLocalMatrixData {
     accounts: Vec<RetainedMatrixAccount>,
-    removal: Result<(), LocalMatrixDataError>,
+    result: Result<(), LocalMatrixDataError>,
     removals: Rc<RefCell<Vec<RetainedMatrixAccount>>>,
+    cleared: Rc<RefCell<Vec<AuthenticatedAccount>>>,
 }
 
 impl SessionRestorer for FixedSessionRestorer {
@@ -7247,11 +7298,20 @@ impl LocalMatrixData for FixedLocalMatrixData {
         Box::pin(async move { Ok(accounts) })
     }
 
-    fn remove(&self, account: RetainedMatrixAccount) -> RemoveLocalMatrixDataFuture {
+    fn remove(&self, account: RetainedMatrixAccount) -> LocalMatrixDataFuture {
         let removals = self.removals.clone();
-        let result = self.removal;
+        let result = self.result;
         Box::pin(async move {
             removals.borrow_mut().push(account);
+            result
+        })
+    }
+
+    fn clear_cached_messages(&self, account: AuthenticatedAccount) -> LocalMatrixDataFuture {
+        let cleared = self.cleared.clone();
+        let result = self.result;
+        Box::pin(async move {
+            cleared.borrow_mut().push(account);
             result
         })
     }
@@ -7384,8 +7444,9 @@ fn recording_local_matrix_data(
     (
         Rc::new(FixedLocalMatrixData {
             accounts,
-            removal,
+            result: removal,
             removals: removals.clone(),
+            cleared: Rc::default(),
         }),
         removals,
     )
