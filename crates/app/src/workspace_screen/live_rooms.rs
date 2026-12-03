@@ -6,8 +6,8 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     AuthenticatedAccount, ConversationDraft, ConversationDraftStore, ConversationDrafts,
-    EncryptionRecovery, MatrixDataSource, RoomAccess, RoomDirectoryError, RoomSyncBatch,
-    RoomSyncError,
+    EncryptionRecovery, MatrixDataSource, RoomAccess, RoomDirectoryError, RoomHistoryRequest,
+    RoomSyncBatch, RoomSyncError,
 };
 
 use super::{
@@ -408,7 +408,7 @@ impl WorkspaceScreen {
                 .as_ref()
                 .is_some_and(|live| live.history.is_cached())
         {
-            self.load_room_history(window, cx);
+            self.load_room_history(RoomHistoryRequest::Refresh, window, cx);
         }
         true
     }

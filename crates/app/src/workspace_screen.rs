@@ -36,7 +36,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     AppearancePreferenceStore, ConversationDrafts, HomeserverDiscovery, Message, Room,
-    WorkspaceSnapshot,
+    RoomHistoryRequest, WorkspaceSnapshot,
 };
 
 use crate::{
@@ -244,7 +244,7 @@ impl WorkspaceScreen {
             );
             state.set_placeholder(placeholder, window, cx);
         });
-        self.load_room_history(window, cx);
+        self.load_room_history(RoomHistoryRequest::Recent, window, cx);
         self.restore_saved_draft(window, cx);
         self.narrow_navigation.set_open(false, window, cx);
         cx.notify();

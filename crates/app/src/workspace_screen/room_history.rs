@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     ConversationTimeline, MatrixDataSource, Message, MessageEdit, RoomHistoryError,
-    RoomHistoryPage, RoomTimeline,
+    RoomHistoryPage, RoomHistoryRequest, RoomTimeline,
 };
 
 use super::{TimelineRowLayout, WorkspaceScreen, conversation_width};
@@ -154,10 +154,6 @@ impl RoomHistory {
 }
 
 impl WorkspaceScreen {
-    pub(super) fn load_room_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_history(None, window, cx);
-    }
-
     pub(super) fn load_earlier_history(
         &mut self,
         automatic: bool,
@@ -174,12 +170,12 @@ impl WorkspaceScreen {
             EarlierHistory::Failed(position) if !automatic => position.clone(),
             _ => return,
         };
-        self.request_history(Some(position), window, cx);
+        self.load_room_history(RoomHistoryRequest::Before(position), window, cx);
     }
 
-    fn request_history(
+    pub(super) fn load_room_history(
         &mut self,
-        before: Option<String>,
+        request: RoomHistoryRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -192,7 +188,7 @@ impl WorkspaceScreen {
         let Some(live) = &mut self.live_rooms else {
             return;
         };
-        let earlier = before.is_some();
+        let earlier = matches!(request, RoomHistoryRequest::Before(_));
         if !earlier
             && matches!(&live.history.phase, HistoryPhase::Loaded(loaded) if matches!(loaded.earlier, EarlierHistory::Cached { refresh: Some(_) }))
         {
@@ -203,7 +199,7 @@ impl WorkspaceScreen {
         let source = live.source.clone();
         let task = cx.spawn_in(window, async move |screen, cx| {
             let result = source
-                .load_room_history(account.clone(), room_id.clone(), before.clone())
+                .load_room_history(account.clone(), room_id.clone(), request.clone())
                 .await;
             let _ = screen.update_in(cx, |screen, window, cx| {
                 if screen.active_account(cx) != Some(&account)
@@ -216,7 +212,7 @@ impl WorkspaceScreen {
                 {
                     return;
                 }
-                if let Some(position) = before {
+                if let RoomHistoryRequest::Before(position) = request {
                     screen.finish_earlier_history(position, result, window);
                 } else {
                     screen.finish_recent_history(&room_id, result);
@@ -431,7 +427,9 @@ impl WorkspaceScreen {
             ),
             Some(EarlierHistory::Cached { refresh: Some(_) }) => div()
                 .id("cached-history-refreshing")
+                .test_support()
                 .role(Role::Status)
+                .aria_label("Loading current messages")
                 .child("Loading current messages…")
                 .into_any_element(),
             Some(EarlierHistory::Cached { .. })
@@ -442,7 +440,7 @@ impl WorkspaceScreen {
                     .ghost()
                     .label("Refresh from homeserver")
                     .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
-                        screen.load_room_history(window, cx)
+                        screen.load_room_history(RoomHistoryRequest::Refresh, window, cx)
                     }))
                     .into_any_element()
             }
@@ -533,7 +531,7 @@ impl WorkspaceScreen {
                     .label("Retry")
                     .accessibility_label("Retry loading messages")
                     .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
-                        screen.load_room_history(window, cx);
+                        screen.load_room_history(RoomHistoryRequest::Refresh, window, cx);
                     }))
                     .into_any_element(),
             },

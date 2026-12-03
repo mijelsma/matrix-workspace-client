@@ -19,7 +19,7 @@ use matrix_sdk::{
 };
 use matrix_workspace_core::{
     FormattedMessageBody, MatrixDataSource, Message, MessageEdit, MessageReaction,
-    MessageTimestamp, RoomHistoryError, RoomHistoryPage, RoomTimeline,
+    MessageTimestamp, RoomHistoryError, RoomHistoryPage, RoomHistoryRequest, RoomTimeline,
 };
 
 use crate::{
@@ -36,20 +36,22 @@ const HISTORY_PAGE_SIZE: u32 = 30;
 pub(crate) async fn load_room_history(
     client: Client,
     room_id: String,
-    before: Option<String>,
+    request: RoomHistoryRequest,
 ) -> Result<RoomHistoryPage, RoomHistoryError> {
     let room = joined_room(&client, &room_id).ok_or(RoomHistoryError::RoomUnavailable)?;
     let mut options = MessagesOptions::backward();
     options.limit = HISTORY_PAGE_SIZE.into();
-    let recent = before.is_none();
-    options.from = before;
+    let allows_cache = matches!(request, RoomHistoryRequest::Recent);
+    if let RoomHistoryRequest::Before(position) = request {
+        options.from = Some(position);
+    }
     options.filter.types = Some(vec![
         "m.room.message".into(),
         "m.room.encrypted".into(),
         "m.room.redaction".into(),
         "m.reaction".into(),
     ]);
-    let result = if recent {
+    let result = if allows_cache {
         timeout(room.messages(options), CACHE_FALLBACK_DEADLINE).await
     } else {
         Ok(room.messages(options).await)
@@ -60,7 +62,7 @@ pub(crate) async fn load_room_history(
             events.reverse();
             (MatrixDataSource::Homeserver, events, page.end)
         }
-        Ok(Err(error)) if !recent || !homeserver_unavailable(&error) => {
+        Ok(Err(error)) if !allows_cache || !homeserver_unavailable(&error) => {
             return Err(RoomHistoryError::RequestFailed);
         }
         Ok(Err(_)) | Err(_) => {

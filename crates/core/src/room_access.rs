@@ -6,8 +6,9 @@ use crate::{
     InvitationResponse, MarkRoomReadError, Message, MessageEdit, MessageReaction,
     OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
     OutgoingText, ReactionError, RedactMessageError, Room, RoomDirectory, RoomDirectoryError,
-    RoomHistoryError, RoomHistoryPage, RoomMentionTargets, RoomMentionTargetsError, RoomSyncBatch,
-    RoomSyncError, SendAttachmentError, SendTextError, TypingNoticeError,
+    RoomHistoryError, RoomHistoryPage, RoomHistoryRequest, RoomMentionTargets,
+    RoomMentionTargetsError, RoomSyncBatch, RoomSyncError, SendAttachmentError, SendTextError,
+    TypingNoticeError,
 };
 
 pub type RoomDirectoryFuture =
@@ -43,7 +44,7 @@ pub trait RoomAccess {
         &self,
         account: AuthenticatedAccount,
         room_id: String,
-        before: Option<String>,
+        request: RoomHistoryRequest,
     ) -> RoomHistoryFuture;
 
     fn load_room_mention_targets(

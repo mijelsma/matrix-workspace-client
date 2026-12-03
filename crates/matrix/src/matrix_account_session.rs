@@ -32,11 +32,11 @@ use matrix_workspace_core::{
     ProfileError, ProfilePictureEdit, ReactionError, ReactionFuture, RedactMessageError,
     RedactMessageFuture, RemoteSignOutStatus, RetainedMatrixAccount, RetainedMatrixAccountsFuture,
     RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomMentionTargetsError, RoomMentionTargetsFuture, RoomSyncError, RoomSyncFuture,
-    SaveDisplayNameFuture, SaveProfilePictureFuture, SavedAccountsFuture, SendAttachmentError,
-    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
-    StartDeviceVerificationFuture, TypingNoticeError, TypingNoticeFuture,
+    RoomHistoryRequest, RoomMentionTargetsError, RoomMentionTargetsFuture, RoomSyncError,
+    RoomSyncFuture, SaveDisplayNameFuture, SaveProfilePictureFuture, SavedAccountsFuture,
+    SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
+    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError, SignOutFuture,
+    SignOutOutcome, StartDeviceVerificationFuture, TypingNoticeError, TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -497,13 +497,13 @@ impl RoomAccess for MatrixAccountSession {
         &self,
         account: AuthenticatedAccount,
         room_id: String,
-        before: Option<String>,
+        request: RoomHistoryRequest,
     ) -> RoomHistoryFuture {
         let authenticated_client = self.authenticated_client.clone();
         let operation = async move {
             let client = active_client(&authenticated_client, &account)
                 .ok_or(RoomHistoryError::RoomUnavailable)?;
-            load_room_history(client, room_id, before).await
+            load_room_history(client, room_id, request).await
         };
         run_sdk_operation(operation, RoomHistoryError::RequestFailed)
     }
@@ -1456,7 +1456,7 @@ mod tests {
                 .load_room_history(
                     other_homeserver.clone(),
                     "!offline:example.org".into(),
-                    None
+                    RoomHistoryRequest::Recent
                 )
                 .await,
             Err(RoomHistoryError::RoomUnavailable)
@@ -1469,14 +1469,22 @@ mod tests {
         assert_eq!(directory.source, MatrixDataSource::DeviceCache);
         assert_eq!(directory.joined.len(), 2);
         let page = restored
-            .load_room_history(account.clone(), "!offline:example.org".into(), None)
+            .load_room_history(
+                account.clone(),
+                "!offline:example.org".into(),
+                RoomHistoryRequest::Recent,
+            )
             .await
             .unwrap();
         assert_eq!(page.source, MatrixDataSource::DeviceCache);
         assert_eq!(page.timeline.messages[0].body(), "Synthetic saved text");
         assert_eq!(page.previous, None);
         let page = restored
-            .load_room_history(account.clone(), "!empty:example.org".into(), None)
+            .load_room_history(
+                account.clone(),
+                "!empty:example.org".into(),
+                RoomHistoryRequest::Recent,
+            )
             .await
             .unwrap();
         assert_eq!(page.source, MatrixDataSource::DeviceCache);
@@ -1489,7 +1497,11 @@ mod tests {
             .await
             .unwrap();
         let page = restored
-            .load_room_history(account.clone(), "!offline:example.org".into(), None)
+            .load_room_history(
+                account.clone(),
+                "!offline:example.org".into(),
+                RoomHistoryRequest::Recent,
+            )
             .await
             .unwrap();
         assert_eq!(page.source, MatrixDataSource::DeviceCache);
@@ -1516,7 +1528,11 @@ mod tests {
             .mount(&server)
             .await;
         let page = restored
-            .load_room_history(account, "!offline:example.org".into(), None)
+            .load_room_history(
+                account,
+                "!offline:example.org".into(),
+                RoomHistoryRequest::Recent,
+            )
             .await
             .unwrap();
         assert_eq!(page.source, MatrixDataSource::Homeserver);
@@ -1974,6 +1990,7 @@ mod tests {
                 olm::Account,
             },
         };
+        use matrix_workspace_core::MatrixDataSource;
         use wiremock::matchers::query_param;
         use zeroize::Zeroizing;
 
@@ -2085,9 +2102,8 @@ mod tests {
         let event = group.encrypt(serde_json::json!({
             "type":"m.room.message", "room_id":room_id, "content":{"msgtype":"m.text","body":"Recovered synthetic message"}
         }).to_string());
-        Mock::given(method("GET"))
-            .and(path("/_matrix/client/v3/rooms/!room:example.org/messages"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        let history_endpoint = "/_matrix/client/v3/rooms/!room:example.org/messages";
+        let encrypted_history = ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "start":"fixture", "chunk":[{
                     "event_id":"$recover", "sender":"@alice:example.org", "origin_server_ts":1760000000000u64,
                     "room_id":room_id, "type":"m.room.encrypted", "content":{
@@ -2095,11 +2111,18 @@ mod tests {
                         "sender_key":sender_key.to_base64(), "device_id":"FIXTURE", "ciphertext":event.to_base64()
                     }
                 }]
-            })))
-            .mount(&server)
+            }));
+        let fast_history = Mock::given(method("GET"))
+            .and(path(history_endpoint))
+            .respond_with(encrypted_history.clone())
+            .mount_as_scoped(&server)
             .await;
         let before = session
-            .load_room_history(account.clone(), room_id.to_string(), None)
+            .load_room_history(
+                account.clone(),
+                room_id.to_string(),
+                RoomHistoryRequest::Recent,
+            )
             .await
             .unwrap();
         assert!(before.timeline.has_unavailable_encrypted_events);
@@ -2143,10 +2166,29 @@ mod tests {
             )
             .await
             .unwrap();
-        let after = session
-            .load_room_history(account, room_id.to_string(), None)
+        drop(fast_history);
+        Mock::given(method("GET"))
+            .and(path(history_endpoint))
+            .respond_with(
+                encrypted_history
+                    .set_delay(CACHE_FALLBACK_DEADLINE + std::time::Duration::from_millis(150)),
+            )
+            .mount(&server)
+            .await;
+        let cached = session
+            .load_room_history(
+                account.clone(),
+                room_id.to_string(),
+                RoomHistoryRequest::Recent,
+            )
             .await
             .unwrap();
+        assert_eq!(cached.source, MatrixDataSource::DeviceCache);
+        let after = session
+            .load_room_history(account, room_id.to_string(), RoomHistoryRequest::Refresh)
+            .await
+            .unwrap();
+        assert_eq!(after.source, MatrixDataSource::Homeserver);
         assert!(!after.timeline.has_unavailable_encrypted_events);
         assert_eq!(
             after.timeline.messages[0].body(),
@@ -2706,7 +2748,11 @@ mod tests {
             .mount(&server)
             .await;
         let direct_history = session
-            .load_room_history(account.clone(), "!direct:example.org".into(), None)
+            .load_room_history(
+                account.clone(),
+                "!direct:example.org".into(),
+                RoomHistoryRequest::Recent,
+            )
             .await
             .unwrap();
         assert_eq!(&direct_history.timeline.public_receipts, latest);
@@ -2731,7 +2777,11 @@ mod tests {
 
         assert!(matches!(
             session
-                .load_room_history(account.clone(), "!space:example.org".into(), None)
+                .load_room_history(
+                    account.clone(),
+                    "!space:example.org".into(),
+                    RoomHistoryRequest::Recent
+                )
                 .await,
             Err(RoomHistoryError::RoomUnavailable),
         ));
@@ -2756,7 +2806,11 @@ mod tests {
             .mount(&server)
             .await;
         let history = session
-            .load_room_history(account.clone(), "!zebra:example.org".into(), None)
+            .load_room_history(
+                account.clone(),
+                "!zebra:example.org".into(),
+                RoomHistoryRequest::Recent,
+            )
             .await
             .expect("SDK should return recent text");
         assert_eq!(history.previous.as_deref(), Some("older-position"));
@@ -2793,7 +2847,7 @@ mod tests {
             .load_room_history(
                 account.clone(),
                 "!zebra:example.org".into(),
-                Some("older-position".into()),
+                RoomHistoryRequest::Before("older-position".into()),
             )
             .await
             .expect("SDK should continue from the previous token");

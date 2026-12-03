@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     AuthenticatedAccount, EncryptionRecovery, HistoryRecoveryError, HistoryRecoveryRequest,
+    RoomHistoryRequest,
 };
 
 use super::WorkspaceScreen;
@@ -185,7 +186,7 @@ impl HistoryRecoveryDialog {
                         if let Some(live) = &mut screen.live_rooms {
                             live.history.clear_pending_encryption_warning(&form.room_id);
                         }
-                        screen.load_room_history(window, cx);
+                        screen.load_room_history(RoomHistoryRequest::Refresh, window, cx);
                         cx.notify();
                     }
                 });

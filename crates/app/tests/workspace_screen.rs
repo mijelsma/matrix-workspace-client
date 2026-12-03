@@ -46,14 +46,14 @@ use matrix_workspace_core::{
     ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
     RetainedMatrixAccount, RetainedMatrixAccountsFuture, Room, RoomAccess, RoomDirectory,
     RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage,
-    RoomInvitation, RoomMentionTargets, RoomMentionTargetsFuture, RoomParticipant, RoomReadState,
-    RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
-    RoomTypingUpdate, SaveDisplayNameFuture, SaveDraftFuture, SaveProfilePictureFuture,
-    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
-    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
-    SsoSignInOutcome, StartDeviceVerificationFuture, TypingNoticeFuture, VerificationEmoji,
-    WorkspaceSnapshot,
+    RoomHistoryRequest, RoomInvitation, RoomMentionTargets, RoomMentionTargetsFuture,
+    RoomParticipant, RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomSyncFuture,
+    RoomTimeline, RoomTimelineUpdate, RoomTypingUpdate, SaveDisplayNameFuture, SaveDraftFuture,
+    SaveProfilePictureFuture, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture,
+    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignInCapabilities, SignInProvider, SignOutError, SignOutFuture,
+    SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
+    StartDeviceVerificationFuture, TypingNoticeFuture, VerificationEmoji, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -4181,14 +4181,14 @@ fn earlier_history_retries_deduplicates_and_preserves_the_visible_row(cx: &mut T
     assert_eq!(
         positions
             .iter()
-            .map(|(_, position)| position.as_deref())
+            .map(|(_, request)| request.clone())
             .collect::<Vec<_>>(),
         [
-            None,
-            Some("before-30"),
-            Some("before-30"),
-            Some("before-24"),
-            Some("before-12"),
+            RoomHistoryRequest::Recent,
+            RoomHistoryRequest::Before("before-30".into()),
+            RoomHistoryRequest::Before("before-30".into()),
+            RoomHistoryRequest::Before("before-24".into()),
+            RoomHistoryRequest::Before("before-12".into()),
         ]
     );
 }
@@ -6224,6 +6224,10 @@ fn cached_rooms_remain_readable_until_history_refreshes_on_reconnect(cx: &mut Te
     reconnect.set(true);
     sync_waker.take().unwrap().wake();
     cx.run_until_parked();
+    assert_eq!(
+        adapter.requested_history.borrow().last().unwrap().1,
+        RoomHistoryRequest::Refresh
+    );
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(mounted_message_indices(window, 4), vec![0, 1]);
@@ -6248,6 +6252,93 @@ fn cached_rooms_remain_readable_until_history_refreshes_on_reconnect(cx: &mut Te
     })
     .unwrap();
     assert!(adapter.history.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn refresh_from_homeserver_keeps_the_cached_timeline_until_the_server_page_arrives(
+    cx: &mut TestAppContext,
+) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let message = Message::new("$saved", "Maya", "09:30", "Cached synthetic message");
+    let cached = RoomHistoryPage {
+        source: MatrixDataSource::DeviceCache,
+        timeline: RoomTimeline {
+            messages: vec![message],
+            ..RoomTimeline::default()
+        },
+        previous: None,
+    };
+    let ready = Rc::new(Cell::new(false));
+    let waiting = Rc::new(Cell::new(None));
+    let refresh = std::future::poll_fn({
+        let ready = ready.clone();
+        let waiting = waiting.clone();
+        move |cx| {
+            if ready.get() {
+                Poll::Ready(Ok(RoomHistoryPage {
+                    timeline: RoomTimeline {
+                        has_unavailable_encrypted_events: true,
+                        ..RoomTimeline::default()
+                    },
+                    ..RoomHistoryPage::default()
+                }))
+            } else {
+                waiting.set(Some(cx.waker().clone()));
+                Poll::Pending
+            }
+        }
+    });
+    adapter.history.borrow_mut().extend([
+        (
+            "!studio:example.org",
+            Box::pin(async { Ok(cached) }) as RoomHistoryFuture,
+        ),
+        (
+            "!studio:example.org",
+            Box::pin(refresh) as RoomHistoryFuture,
+        ),
+    ]);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("refresh-cached-history", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("cached-history-refreshing").is_some());
+        assert!(window.try_find(("message-content", 0usize)).is_some());
+    })
+    .unwrap();
+    assert_eq!(
+        adapter.requested_history.borrow().last().unwrap().1,
+        RoomHistoryRequest::Refresh
+    );
+    cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("cached-history-refreshing").is_some());
+        assert!(window.try_find(("message-content", 0usize)).is_some());
+    })
+    .unwrap();
+    ready.set(true);
+    waiting.take().unwrap().wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("cached-history-refreshing").is_none());
+        assert!(window.try_find("channel-history-encrypted").is_some());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -6982,7 +7073,7 @@ struct RoomRequests {
     rooms: RefCell<VecDeque<FixtureRoomListFuture>>,
     directory_source: Cell<MatrixDataSource>,
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
-    requested_history: RefCell<Vec<(String, Option<String>)>>,
+    requested_history: RefCell<Vec<(String, RoomHistoryRequest)>>,
     participants: RefCell<VecDeque<(&'static str, RoomMentionTargetsFuture)>>,
     sends: RefCell<VecDeque<SendTextFuture>>,
     uploads: RefCell<VecDeque<SendAttachmentFuture>>,
@@ -7040,12 +7131,12 @@ impl RoomAccess for RoomRequests {
         &self,
         account: AuthenticatedAccount,
         room_id: String,
-        before: Option<String>,
+        request: RoomHistoryRequest,
     ) -> RoomHistoryFuture {
         assert!(self.expected_accounts.borrow().contains(&account));
         self.requested_history
             .borrow_mut()
-            .push((room_id.clone(), before));
+            .push((room_id.clone(), request));
         match self.history.borrow_mut().pop_front() {
             Some((expected_room, result)) => {
                 assert_eq!(room_id, expected_room);
