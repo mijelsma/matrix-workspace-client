@@ -165,6 +165,24 @@ fn switches_channels_with_tab_enter_and_space(cx: &mut TestAppContext) {
 
         window.press("tab", cx);
         window.render_frame(cx);
+        assert_eq!(
+            window.find("top-bar-conversation-search").focused(),
+            Some(true)
+        );
+        let bar = window.find("workspace-top-bar").bounds();
+        let search = window.find("top-bar-conversation-search").bounds();
+        assert!(search.top() >= bar.top() && search.bottom() <= bar.bottom());
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("workspace-conversation-finder").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("top-bar-conversation-search").focused(),
+            Some(true)
+        );
+        window.press("tab", cx);
+        window.render_frame(cx);
         assert_eq!(window.find("rail-home").focused(), Some(true));
         window.press("tab", cx);
         window.render_frame(cx);
@@ -433,8 +451,11 @@ fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
         window.render_frame(cx);
         let last = window.find(("room", 4usize));
         assert_eq!(last.focused(), Some(true));
+        let row_bottom = last.bounds().bottom();
+        let viewport_bottom = window.find("conversation-sidebar-list").bounds().bottom();
         assert!(
-            last.bounds().bottom() <= window.find("conversation-sidebar-list").bounds().bottom()
+            row_bottom <= viewport_bottom,
+            "{row_bottom:?} > {viewport_bottom:?}"
         );
         for _ in 0..8 {
             window.press("shift-tab", cx);
@@ -449,6 +470,11 @@ fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
         assert_eq!(window.find_all("conversation-sidebar").len(), 1);
         assert_eq!(window.find_all("message-composer").len(), 1);
         assert!(window.find_all("back-to-conversation").is_empty());
+        window.press("tab", cx);
+        assert_eq!(
+            window.find("top-bar-conversation-search").focused(),
+            Some(true)
+        );
         window.press("tab", cx);
         assert_eq!(window.find("rail-home").focused(), Some(true));
         window.press("tab", cx);
@@ -4661,6 +4687,8 @@ fn conversation_finder_uses_local_results_and_preserves_a_draft(cx: &mut TestApp
     cx.simulate_window_resize(window, size(px(360.), px(760.)));
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find("workspace-top-bar").is_some());
+        assert!(window.try_find("top-bar-conversation-search").is_none());
         window.click("header-conversation-search", cx);
     })
     .unwrap();

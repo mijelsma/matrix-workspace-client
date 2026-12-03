@@ -123,6 +123,8 @@ pub mod dimension {
     pub(crate) const READ_STATUS_HEIGHT: f32 = 34.;
     pub const WORKSPACE_RAIL: f32 = 64.;
     pub(crate) const WORKSPACE_MARK: f32 = 42.;
+    pub(crate) const WORKSPACE_SEARCH_MAX_WIDTH: f32 = 560.;
+    pub(crate) const WORKSPACE_TOP_BAR_ACTION: f32 = 26.;
     pub const RAIL_ICON: f32 = 20.;
     pub const SIDEBAR: f32 = 248.;
     pub const HEADER: f32 = 68.;
@@ -190,6 +192,9 @@ mod tests {
     fn rail_text_badges_and_channel_focus_keep_contrast_in_both_modes() {
         for palette in [color::LIGHT, color::DARK] {
             assert!(contrast(palette.nav_sidebar, palette.nav_text) >= 4.5);
+            assert!(contrast(palette.nav_rail, palette.nav_text) >= 4.5);
+            assert!(contrast(palette.nav_rail, palette.nav_muted) >= 4.5);
+            assert!(contrast(palette.nav_hover, palette.nav_text) >= 4.5);
             assert!(contrast(palette.danger, palette.danger_soft) >= 4.5);
             assert!(contrast(palette.focus, palette.nav_sidebar) >= 3.);
             assert!(contrast(palette.focus, palette.nav_active) >= 3.);

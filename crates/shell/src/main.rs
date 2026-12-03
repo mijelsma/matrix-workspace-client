@@ -222,12 +222,25 @@ impl LaunchOptions {
             (_, true) => size(px(620.), px(780.)),
         };
 
+        #[cfg(target_os = "macos")]
+        let options = if self.mode != RunMode::Gallery {
+            let mut options = gpui_kit::component::TitleBar::window_options();
+            if let Some(titlebar) = &mut options.titlebar {
+                titlebar.title = Some("Summit".into());
+            }
+            options
+        } else {
+            WindowOptions::default()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let options = WindowOptions::default();
+
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Point::default(),
                 size: viewport,
             })),
-            ..Default::default()
+            ..options
         }
     }
 }

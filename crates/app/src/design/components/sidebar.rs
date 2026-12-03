@@ -79,7 +79,8 @@ pub(crate) fn conversation_sidebar(
         ),
         None => (Vec::new(), None),
     };
-    let channel_row_count = channels.len();
+    let channel_header_count = usize::from(show_channels);
+    let channel_row_count = channel_header_count + channels.len();
     let channel_count = channels
         .iter()
         .filter(|row| matches!(row, SidebarChannelRow::Channel { .. }))
@@ -198,23 +199,6 @@ pub(crate) fn conversation_sidebar(
                     .children(invitations),
             )
         })
-        .when(show_channels, |sidebar| {
-            sidebar.child(
-                div()
-                    .px(px(space::LG))
-                    .pt(px(space::XL))
-                    .pb(px(space::SM))
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(typography::SECTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(palette.nav_muted))
-                    .child("Channels")
-                    .children(channel_actions),
-            )
-        })
         .child(
             div()
                 .id("conversation-sidebar-list")
@@ -225,64 +209,78 @@ pub(crate) fn conversation_sidebar(
                 .flex_col()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
+                .when(show_channels, |list| {
+                    list.child(
+                        conversation_section_heading(
+                            "channels-section",
+                            "Channels",
+                            palette,
+                            channel_actions,
+                        )
+                        .mt(px(space::MD)),
+                    )
+                })
                 .children({
                     let mut room_index = 0;
                     channels
                         .into_iter()
                         .enumerate()
-                        .filter_map(|(index, item)| match item {
-                            SidebarChannelRow::Channel {
-                                room,
-                                depth,
-                                focus_scope,
-                            } => {
-                                let channel = row(room_index, index, room, depth, focus_scope);
-                                room_index += 1;
-                                Some(channel.into_any_element())
-                            }
-                            SidebarChannelRow::Space {
-                                id,
-                                name,
-                                depth,
-                                expanded,
-                            } => on_toggle.as_ref().map(|on_toggle| {
-                                SidebarSpaceRow {
+                        .filter_map(|(index, item)| {
+                            let index = index + channel_header_count;
+                            match item {
+                                SidebarChannelRow::Channel {
+                                    room,
+                                    depth,
+                                    focus_scope,
+                                } => {
+                                    let channel = row(room_index, index, room, depth, focus_scope);
+                                    room_index += 1;
+                                    Some(channel.into_any_element())
+                                }
+                                SidebarChannelRow::Space {
                                     id,
                                     name,
                                     depth,
                                     expanded,
-                                    index,
-                                    on_toggle: on_toggle.clone(),
-                                    palette,
-                                    scroll: scroll.clone(),
-                                    height: row_height,
-                                }
-                                .into_any_element()
-                            }),
-                            SidebarChannelRow::EmptySpace { depth } => Some(
-                                div()
-                                    .pl(px(space::LG + dimension::space_indent(depth)))
-                                    .py(px(space::SM))
-                                    .flex_shrink_0()
-                                    .text_size(px(typography::META))
-                                    .text_color(rgb(palette.nav_muted))
-                                    .child("No joined channels")
-                                    .into_any_element(),
-                            ),
-                            SidebarChannelRow::UngroupedHeading => Some(
-                                div()
-                                    .id("ungrouped-channel-heading")
-                                    .test_support()
-                                    .px(px(space::LG))
-                                    .pt(px(space::SM))
-                                    .pb(px(space::XS))
-                                    .flex_shrink_0()
-                                    .text_size(px(typography::SECTION))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(palette.nav_muted))
-                                    .child("Ungrouped")
-                                    .into_any_element(),
-                            ),
+                                } => on_toggle.as_ref().map(|on_toggle| {
+                                    SidebarSpaceRow {
+                                        id,
+                                        name,
+                                        depth,
+                                        expanded,
+                                        index,
+                                        on_toggle: on_toggle.clone(),
+                                        palette,
+                                        scroll: scroll.clone(),
+                                        height: row_height,
+                                    }
+                                    .into_any_element()
+                                }),
+                                SidebarChannelRow::EmptySpace { depth } => Some(
+                                    div()
+                                        .pl(px(space::LG + dimension::space_indent(depth)))
+                                        .py(px(space::SM))
+                                        .flex_shrink_0()
+                                        .text_size(px(typography::META))
+                                        .text_color(rgb(palette.nav_muted))
+                                        .child("No joined channels")
+                                        .into_any_element(),
+                                ),
+                                SidebarChannelRow::UngroupedHeading => Some(
+                                    div()
+                                        .id("ungrouped-channel-heading")
+                                        .test_support()
+                                        .px(px(space::LG))
+                                        .pt(px(space::SM))
+                                        .pb(px(space::XS))
+                                        .flex_shrink_0()
+                                        .text_size(px(typography::SECTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(palette.nav_muted))
+                                        .child("Ungrouped")
+                                        .into_any_element(),
+                                ),
+                            }
                         })
                         .collect::<Vec<_>>()
                 })

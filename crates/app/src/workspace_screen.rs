@@ -50,7 +50,7 @@ use crate::{
             SidebarDestination, SidebarLayout, SidebarNavigation, WorkspaceEmptyState,
             WorkspaceHeading, composer, conversation_sidebar, message_body_width, message_row,
             status_banner, timeline_date, unread_divider, workspace_empty_state, workspace_header,
-            workspace_mark, workspace_rail,
+            workspace_mark, workspace_rail, workspace_top_bar,
         },
         tokens::{breakpoint, color, dimension, typography},
     },
@@ -58,6 +58,7 @@ use crate::{
     presentation::{conversation_label, message_prompt},
     workspace_connection::WorkspaceConnection,
 };
+use conversation_finder::ConversationFinderTrigger;
 use live_rooms::LiveRooms;
 use space_navigation::SpaceNavigation;
 use timeline_layout::TimelineRowLayout;
@@ -78,6 +79,7 @@ pub struct WorkspaceScreen {
     sidebar_destination: SidebarDestination,
     space_navigation: SpaceNavigation,
     conversation_finder_focus: FocusHandle,
+    top_bar_search_focus: FocusHandle,
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
     timeline_focus: FocusHandle,
     composer: Entity<TextareaState>,
@@ -210,6 +212,7 @@ impl WorkspaceScreen {
             sidebar_destination: SidebarDestination::Home,
             space_navigation: SpaceNavigation::default(),
             conversation_finder_focus: cx.focus_handle(),
+            top_bar_search_focus: cx.focus_handle(),
             composer,
             composer_reply_to: None,
             drafts: ConversationDrafts::default(),
@@ -670,32 +673,25 @@ impl Render for WorkspaceScreen {
             entity.update(cx, |screen, cx| screen.select_room(room_id, window, cx));
         });
         let sidebar_search = has_conversations.then(|| {
-            let style = ButtonCustomVariant::new(cx)
-                .color(rgb(palette.nav_hover).into())
-                .foreground(rgb(palette.nav_text).into())
-                .hover(rgb(palette.nav_active).into())
-                .active(rgb(palette.nav_active).into());
-            self.conversation_finder_trigger(Some(style), cx)
+            self.conversation_finder_trigger(ConversationFinderTrigger::Sidebar, palette, cx)
         });
-        let compact_search =
-            (is_narrow && has_conversations).then(|| self.conversation_finder_trigger(None, cx));
+        let compact_search = (is_narrow && has_conversations).then(|| {
+            self.conversation_finder_trigger(
+                ConversationFinderTrigger::ConversationHeader,
+                palette,
+                cx,
+            )
+        });
+        let global_search = (!is_narrow && has_conversations).then(|| {
+            self.conversation_finder_trigger(ConversationFinderTrigger::TopBar, palette, cx)
+        });
 
-        div()
-            .id("workspace-shell")
-            .on_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
-                if screen.narrow_navigation.is_open && event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    screen.set_narrow_navigation(false, window, cx);
-                }
-                screen.open_finder_from_key(event, window, cx);
-            }))
-            .size_full()
-            .min_w(px(0.))
+        let content = div()
             .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
             .overflow_hidden()
-            .bg(rgb(palette.surface))
-            .text_color(rgb(palette.text))
             .when_some(rail_workspace, |shell, workspace| {
                 shell.child(workspace_rail(
                     palette,
@@ -787,7 +783,31 @@ impl Render for WorkspaceScreen {
                         )
                         .into_any_element(),
                     })
+            }));
+
+        div()
+            .id("workspace-shell")
+            .on_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
+                if screen.narrow_navigation.is_open && event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    screen.set_narrow_navigation(false, window, cx);
+                }
+                screen.open_finder_from_key(event, window, cx);
             }))
+            .size_full()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(palette.surface))
+            .text_color(rgb(palette.text))
+            .child(workspace_top_bar(
+                global_search,
+                window.is_window_active(),
+                palette,
+            ))
+            .child(content)
     }
 }
 

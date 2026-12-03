@@ -3,19 +3,19 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     assets::IconName,
     component::{
-        ActiveTheme as _, IndexPath, WindowExt as _,
+        ActiveTheme as _, Icon, IndexPath, WindowExt as _,
         button::{Button, ButtonCustomVariant, ButtonVariants as _},
         list::{List, ListDelegate, ListEvent, ListItem, ListState},
     },
     div,
     prelude::*,
-    px,
+    px, rgb,
 };
 use matrix_workspace_core::{AuthenticatedAccount, Room, RoomKind};
 
 use super::WorkspaceScreen;
 use crate::{
-    design::tokens::{dimension, space, typography},
+    design::tokens::{color::Palette, dimension, space, typography},
     presentation::conversation_label,
 };
 
@@ -39,42 +39,73 @@ struct ConversationResults {
     matching: Vec<usize>,
 }
 
+pub(super) enum ConversationFinderTrigger {
+    Sidebar,
+    ConversationHeader,
+    TopBar,
+}
+
 impl WorkspaceScreen {
     pub(super) fn conversation_finder_trigger(
         &self,
-        sidebar_style: Option<ButtonCustomVariant>,
+        placement: ConversationFinderTrigger,
+        palette: Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        Button::new(if sidebar_style.is_some() {
-            "workspace-conversation-search"
-        } else {
-            "header-conversation-search"
-        })
-        .compact()
-        .accessibility_label("Find a conversation")
-        .track_focus(&self.conversation_finder_focus)
-        .map(|button| match sidebar_style {
-            Some(style) => button
-                .custom(style)
-                .h(px(dimension::HEADER_ACTION))
-                .w_full()
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(space::SM))
-                        .text_size(px(typography::META))
-                        .child(gpui_kit::component::Icon::new(IconName::Search))
-                        .child("Find a conversation"),
-                ),
-            None => button.icon(IconName::Search),
-        })
-        .on_click(cx.listener(|screen, _, window, cx| {
-            screen.conversation_finder_focus.focus(window, cx);
-            screen.open_conversation_finder(window, cx);
-        }))
-        .into_any_element()
+        use ConversationFinderTrigger::*;
+        let (id, label, focus) = match placement {
+            Sidebar => (
+                "workspace-conversation-search",
+                "Find a conversation",
+                &self.conversation_finder_focus,
+            ),
+            ConversationHeader => (
+                "header-conversation-search",
+                "Find a conversation",
+                &self.conversation_finder_focus,
+            ),
+            TopBar => (
+                "top-bar-conversation-search",
+                "Search conversations",
+                &self.top_bar_search_focus,
+            ),
+        };
+        let action_focus = focus.clone();
+        Button::new(id)
+            .compact()
+            .accessibility_label(label)
+            .track_focus(focus)
+            .map(|button| match placement {
+                ConversationHeader => button.icon(IconName::Search),
+                Sidebar | TopBar => button
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(rgb(palette.nav_hover).into())
+                            .foreground(rgb(palette.nav_text).into())
+                            .hover(rgb(palette.nav_active).into())
+                            .active(rgb(palette.nav_active).into()),
+                    )
+                    .h(px(match placement {
+                        TopBar => dimension::WORKSPACE_TOP_BAR_ACTION,
+                        _ => dimension::HEADER_ACTION,
+                    }))
+                    .w_full()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::SM))
+                            .text_size(px(typography::META))
+                            .child(Icon::new(IconName::Search).size(px(typography::BODY)))
+                            .child(label),
+                    ),
+            })
+            .on_click(cx.listener(move |screen, _, window, cx| {
+                action_focus.focus(window, cx);
+                screen.open_conversation_finder(window, cx);
+            }))
+            .into_any_element()
     }
 
     pub(super) fn open_finder_from_key(

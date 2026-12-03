@@ -19,6 +19,7 @@ mod unread_divider;
 mod workspace_empty_state;
 mod workspace_header;
 mod workspace_rail;
+mod workspace_top_bar;
 
 pub(crate) use account_session_panel::{AccountSessionActions, AccountSessionPanelConfig};
 pub use account_session_panel::{
@@ -42,3 +43,4 @@ pub(crate) use unread_divider::unread_divider;
 pub(crate) use workspace_empty_state::{WorkspaceEmptyState, workspace_empty_state};
 pub(crate) use workspace_header::{WorkspaceHeading, workspace_header};
 pub(crate) use workspace_rail::{workspace_mark, workspace_rail};
+pub(crate) use workspace_top_bar::workspace_top_bar;
