@@ -13,7 +13,10 @@ use matrix_workspace_core::{
     AuthenticatedAccount, FormattedMessageBody, Message, OutgoingText, SendTextError,
 };
 
-use crate::{room_directory::joined_room, room_history::message_timestamp};
+use crate::{
+    message_authors::cached_message_author, room_directory::joined_room,
+    room_history::message_timestamp,
+};
 
 pub(crate) async fn send_text(
     client: Client,
@@ -55,14 +58,17 @@ pub(crate) async fn send_text(
             }
         })?;
     let draft = request.into_draft();
-    Ok(Message::new(
+    let mut message = Message::new(
         result.response.event_id.to_string(),
         account.user_id(),
         message_timestamp(MilliSecondsSinceUnixEpoch::now()),
         draft.text,
     )
     .with_formatted_body(formatted)
-    .replying_to(draft.reply_to))
+    .replying_to(draft.reply_to);
+    let name = cached_message_author(&room, account.user_id()).await;
+    message.set_display_name(name.as_deref());
+    Ok(message)
 }
 
 pub(crate) fn outgoing_message_content(

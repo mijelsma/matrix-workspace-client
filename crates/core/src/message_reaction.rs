@@ -1,3 +1,5 @@
+use crate::display_label::is_visible_label_character;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MessageReaction {
     pub event_id: String,
@@ -20,9 +22,7 @@ impl MessageReaction {
 pub(crate) fn is_reaction_key(key: &str) -> bool {
     !key.is_empty()
         && key.chars().count() <= 16
-        && !key.chars().any(|character| {
-            character.is_whitespace()
-                || character.is_control()
-                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
+        && !key
+            .chars()
+            .any(|character| character.is_whitespace() || !is_visible_label_character(character))
 }

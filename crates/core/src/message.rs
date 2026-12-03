@@ -1,10 +1,11 @@
-use crate::{FormattedMessageBody, MessageEdit};
+use crate::{FormattedMessageBody, MessageEdit, MessageTimestamp, display_label::bounded_label};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Message {
     pub id: String,
     pub sender: String,
-    pub timestamp: String,
+    pub timestamp: MessageTimestamp,
+    display_name: Option<String>,
     body: String,
     formatted: Option<FormattedMessageBody>,
     reply_to: Option<String>,
@@ -16,13 +17,14 @@ impl Message {
     pub fn new(
         id: impl Into<String>,
         sender: impl Into<String>,
-        timestamp: impl Into<String>,
+        timestamp: impl Into<MessageTimestamp>,
         body: impl Into<String>,
     ) -> Self {
         Self {
             id: id.into(),
             sender: sender.into(),
             timestamp: timestamp.into(),
+            display_name: None,
             body: body.into(),
             formatted: None,
             reply_to: None,
@@ -39,6 +41,22 @@ impl Message {
         self.edits
             .last()
             .map_or(self.body.as_str(), |edit| edit.body.as_str())
+    }
+
+    pub fn set_display_name(&mut self, display_name: Option<&str>) {
+        self.display_name = display_name.and_then(|name| bounded_label(name, 80));
+    }
+
+    pub fn author_label(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .or_else(|| {
+                self.sender
+                    .strip_prefix('@')?
+                    .split_once(':')
+                    .map(|(localpart, _)| localpart)
+            })
+            .unwrap_or(&self.sender)
     }
 
     pub fn formatted_body(&self) -> Option<&FormattedMessageBody> {
@@ -101,5 +119,21 @@ impl Message {
         };
         self.edits.remove(index);
         index == self.edits.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_names_preserve_matrix_identity_and_have_a_readable_fallback() {
+        let mut message = Message::new("$one", "@someone:example.org", "09:12", "Synthetic");
+        assert_eq!(message.author_label(), "someone");
+        message.set_display_name(Some("  Alex\u{202e}\n Chen "));
+        assert_eq!(message.author_label(), "Alex Chen");
+        assert_eq!(message.sender, "@someone:example.org");
+        message.set_display_name(Some("\u{202e}\n"));
+        assert_eq!(message.author_label(), "someone");
     }
 }

@@ -4,6 +4,7 @@ use matrix_sdk::{Client, Error, config::SyncSettings, ruma::serde::Raw, sync::St
 use matrix_workspace_core::{RoomSyncBatch, RoomSyncError, RoomTimelineUpdate};
 
 use crate::{
+    message_authors::apply_message_authors,
     room_directory::{project_directory, visible_memberships},
     room_history::{project_timeline, redaction_rules},
     session_refresh::session_was_rejected,
@@ -53,24 +54,25 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
     } else {
         Some(project_directory(&client).await)
     };
-    let timelines = update
-        .rooms
-        .joined
-        .into_iter()
-        .filter_map(|(room, update)| {
-            let rules = redaction_rules(&client.get_room(&room)?);
-            let timeline = project_timeline(update.timeline.events, &rules);
-            (!timeline.messages.is_empty()
-                || !timeline.edits.is_empty()
-                || !timeline.reactions.is_empty()
-                || !timeline.redactions.is_empty()
-                || timeline.has_unavailable_encrypted_events)
-                .then(|| RoomTimelineUpdate {
-                    room_id: room.into(),
-                    timeline,
-                })
-        })
-        .collect();
+    let mut timelines = Vec::new();
+    for (room_id, update) in update.rooms.joined {
+        let Some(room) = client.get_room(&room_id) else {
+            continue;
+        };
+        let mut timeline = project_timeline(update.timeline.events, &redaction_rules(&room));
+        if !timeline.messages.is_empty()
+            || !timeline.edits.is_empty()
+            || !timeline.reactions.is_empty()
+            || !timeline.redactions.is_empty()
+            || timeline.has_unavailable_encrypted_events
+        {
+            apply_message_authors(&room, &mut timeline.messages).await;
+            timelines.push(RoomTimelineUpdate {
+                room_id: room_id.into(),
+                timeline,
+            });
+        }
+    }
     Ok(RoomSyncBatch {
         directory,
         timelines,

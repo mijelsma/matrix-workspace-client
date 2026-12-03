@@ -16,11 +16,7 @@ impl ReplyContext {
                 excerpt: None,
             },
             Some(message) => {
-                let author = message
-                    .sender
-                    .strip_prefix('@')
-                    .and_then(|id| id.split_once(':').map(|(localpart, _)| localpart))
-                    .unwrap_or(&message.sender);
+                let author = message.author_label();
                 Self {
                     title: format!("Reply to {author}"),
                     excerpt: Some(

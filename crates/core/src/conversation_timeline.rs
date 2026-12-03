@@ -234,7 +234,7 @@ mod tests {
         );
         let messages = timeline.messages();
         assert_eq!(messages[0].id, "$original");
-        assert_eq!(messages[0].timestamp, "09:12");
+        assert_eq!(messages[0].timestamp.full(), "09:12");
         assert_eq!(messages[0].body(), "Revision $xyz");
         assert!(messages[0].is_edited());
         assert_eq!(messages[1].id, "$later");

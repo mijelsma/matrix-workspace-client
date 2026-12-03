@@ -1,8 +1,13 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    menu::{DropdownMenu as _, PopupMenuItem},
+    text::TextView,
+};
 use gpui_kit::{
-    AnyElement, App, FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*, px, rgb,
+    Anchor, AnyElement, App, FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*,
+    px, rgb,
 };
 use matrix_workspace_core::{Message, is_message_link};
 
@@ -12,6 +17,8 @@ use crate::{
     MessageExtras,
     design::tokens::{color::Palette, dimension, radius, space, typography},
 };
+
+pub(crate) const MESSAGE_ROW_HOVER_GROUP: &str = "message-row";
 
 pub(crate) enum MessageBodyFormat {
     Matrix,
@@ -43,7 +50,7 @@ pub(crate) fn message_row(
     let edited = message.is_edited();
     let redacted = message.is_redacted();
     let (avatar_background, avatar_text) = avatar_colors(&message.sender, palette);
-    let sender_initials = initials(&message.sender);
+    let sender_initials = initials(message.author_label());
     let available_body_width = available_body_width(narrow, row_width);
     let body_width = message_body_width(narrow, row_width);
     let body_id = "message-body";
@@ -83,15 +90,9 @@ pub(crate) fn message_row(
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(typography::BODY))
-                        .child(message.sender),
+                        .child(message.author_label().to_owned()),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(typography::META))
-                        .text_color(rgb(palette.text_muted))
-                        .child(message.timestamp),
-                )
+                .child(message_details(&message, palette))
                 .children(edited.then(|| {
                     div()
                         .flex_shrink_0()
@@ -155,6 +156,7 @@ pub(crate) fn message_row(
 
     div()
         .id(gpui_kit::SharedString::from(message.id))
+        .group(MESSAGE_ROW_HOVER_GROUP)
         .relative()
         .h_full()
         .min_w(px(0.))
@@ -185,6 +187,38 @@ pub(crate) fn message_row(
                 .top(px(space::XS))
                 .child(action)
         }))
+}
+
+fn message_details(message: &Message, palette: Palette) -> AnyElement {
+    let full = message.timestamp.full();
+    let compact = message.timestamp.compact();
+    if full == compact {
+        return div()
+            .flex_shrink_0()
+            .text_size(px(typography::META))
+            .text_color(rgb(palette.text_muted))
+            .child(full.to_owned())
+            .into_any_element();
+    }
+    let full = full.to_owned();
+    let sender = message.sender.clone();
+    Button::new("message-details")
+        .ghost()
+        .compact()
+        .flex_shrink_0()
+        .h(px(space::XL))
+        .px(px(space::XS))
+        .text_size(px(typography::META))
+        .text_color(rgb(palette.text_muted))
+        .label(compact.to_owned())
+        .accessibility_label(format!("Message details · {full}"))
+        .tooltip(format!("{full} · {sender}"))
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            menu.accessibility_label("Message details")
+                .item(PopupMenuItem::label(full.clone()))
+                .item(PopupMenuItem::label(sender.clone()))
+        })
+        .into_any_element()
 }
 
 pub(crate) fn message_body_width(narrow: bool, row_width: Pixels) -> Pixels {

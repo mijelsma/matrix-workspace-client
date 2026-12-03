@@ -9,6 +9,7 @@ mod homeserver_probe;
 mod join_channel;
 mod matrix_account_session;
 mod matrix_homeserver_discovery;
+mod message_authors;
 #[cfg(not(target_family = "wasm"))]
 mod native_session_persistence;
 mod persistent_client;

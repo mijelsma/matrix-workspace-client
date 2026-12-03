@@ -1,3 +1,5 @@
+use crate::display_label::bounded_label;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SignInProvider {
     id: String,
@@ -8,7 +10,7 @@ impl SignInProvider {
     pub fn new(id: String, name: String) -> Self {
         Self {
             id,
-            name: safe_display_name(&name),
+            name: bounded_label(&name, 80).unwrap_or_else(|| "Single sign-on".to_owned()),
         }
     }
 
@@ -18,20 +20,6 @@ impl SignInProvider {
 
     pub fn name(&self) -> &str {
         &self.name
-    }
-}
-
-fn safe_display_name(name: &str) -> String {
-    let bounded = name
-        .chars()
-        .filter(|character| !character.is_control())
-        .take(80)
-        .collect::<String>();
-    let bounded = bounded.trim();
-    if bounded.is_empty() {
-        "Single sign-on".to_owned()
-    } else {
-        bounded.to_owned()
     }
 }
 

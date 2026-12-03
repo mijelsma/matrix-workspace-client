@@ -11,7 +11,7 @@ use gpui_kit::{
 use matrix_workspace_core::{AuthenticatedAccount, Message};
 
 use super::WorkspaceScreen;
-use crate::design::tokens::dimension;
+use crate::design::{components::MESSAGE_ROW_HOVER_GROUP, tokens::dimension};
 
 #[derive(Clone)]
 pub(super) struct MessageActionTarget {
@@ -84,7 +84,10 @@ impl WorkspaceScreen {
         let button = if narrow {
             button.size(px(dimension::MESSAGE_ACTION))
         } else {
-            button.compact()
+            button
+                .compact()
+                .opacity(0.65)
+                .group_hover(MESSAGE_ROW_HOVER_GROUP, |style| style.opacity(1.))
         };
         Some(
             button

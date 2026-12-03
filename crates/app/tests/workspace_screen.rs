@@ -2279,6 +2279,67 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
 }
 
 #[gpui_kit::test]
+fn detailed_message_metadata_remains_available_with_a_compact_header(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let timestamp =
+        matrix_workspace_core::MessageTimestamp::new("2026-12-03 09:12 UTC".into(), "09:12".into());
+    let mut message = Message::new("$metadata", "@bob:example.org", timestamp, "Peer message");
+    message.set_display_name(Some("Bob from Design"));
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async move {
+            Ok(RoomHistoryPage {
+                timeline: RoomTimeline {
+                    messages: vec![message],
+                    ..RoomTimeline::default()
+                },
+                previous: None,
+            })
+        }),
+    ));
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let details = window.find("message-details");
+        assert_eq!(
+            details.label(),
+            Some("Message details · 2026-12-03 09:12 UTC")
+        );
+        assert!(details.bounds().size.width < px(60.));
+        window.click("message-details", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Message details").len(), 1);
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        for _ in 0..24 {
+            if window.find("message-details").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(window.find("message-details").focused(), Some(true));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Message details").len(), 1);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn emoji_reactions_group_peers_retry_and_remove_only_the_active_accounts_event(
     cx: &mut TestAppContext,
 ) {

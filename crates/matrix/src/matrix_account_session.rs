@@ -1385,7 +1385,8 @@ mod tests {
                         "!zebra:example.org":{
                             "state":{"events":[
                                 {"type":"m.room.name","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$zebra","content":{"name":"Zebra"}},
-                                {"type":"m.room.topic","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$topic","content":{"topic":"Planning"}}
+                                {"type":"m.room.topic","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$topic","content":{"topic":"Planning"}},
+                                {"type":"m.room.member","state_key":"@alice:example.org","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$zebra-member","content":{"membership":"join","displayname":"Alice Chen"}}
                             ]},
                             "unread_notifications":{"notification_count":3}
                         },
@@ -1574,7 +1575,9 @@ mod tests {
         assert_eq!(history.messages.len(), 2);
         assert_eq!(history.messages[0].body(), "First synthetic message");
         assert_eq!(history.messages[0].sender, "@alice:example.org");
-        assert_eq!(history.messages[0].timestamp, "1970-01-01 00:01 UTC");
+        assert_eq!(history.messages[0].author_label(), "Alice Chen");
+        assert_eq!(history.messages[0].timestamp.full(), "1970-01-01 00:01 UTC");
+        assert_eq!(history.messages[0].timestamp.compact(), "00:01");
         assert_eq!(history.messages[1].body(), "Newer synthetic message");
         assert_eq!(
             history.messages[1].formatted_body().map(|body| body.html()),

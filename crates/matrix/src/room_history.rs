@@ -17,11 +17,11 @@ use matrix_sdk::{
     },
 };
 use matrix_workspace_core::{
-    FormattedMessageBody, Message, MessageEdit, MessageReaction, RoomHistoryError, RoomHistoryPage,
-    RoomTimeline,
+    FormattedMessageBody, Message, MessageEdit, MessageReaction, MessageTimestamp,
+    RoomHistoryError, RoomHistoryPage, RoomTimeline,
 };
 
-use crate::room_directory::joined_room;
+use crate::{message_authors::apply_message_authors, room_directory::joined_room};
 
 const HISTORY_PAGE_SIZE: u32 = 30;
 
@@ -45,8 +45,10 @@ pub(crate) async fn load_room_history(
         .await
         .map_err(|_| RoomHistoryError::RequestFailed)?;
 
+    let mut timeline = project_timeline(page.chunk.into_iter().rev(), &redaction_rules(&room));
+    apply_message_authors(&room, &mut timeline.messages).await;
     Ok(RoomHistoryPage {
-        timeline: project_timeline(page.chunk.into_iter().rev(), &redaction_rules(&room)),
+        timeline,
         previous: page.end,
     })
 }
@@ -183,12 +185,17 @@ fn formatted_text(text: &TextMessageEventContent) -> Option<FormattedMessageBody
         .and_then(|formatted| FormattedMessageBody::from_html(&formatted.body))
 }
 
-pub(crate) fn message_timestamp(timestamp: MilliSecondsSinceUnixEpoch) -> String {
+pub(crate) fn message_timestamp(timestamp: MilliSecondsSinceUnixEpoch) -> MessageTimestamp {
     let millis = u64::from(timestamp.0);
     i64::try_from(millis)
         .ok()
         .and_then(chrono::DateTime::from_timestamp_millis)
-        .map(|time| time.format("%Y-%m-%d %H:%M UTC").to_string())
+        .map(|time| {
+            MessageTimestamp::new(
+                time.format("%Y-%m-%d %H:%M UTC").to_string(),
+                time.format("%H:%M").to_string(),
+            )
+        })
         .unwrap_or_default()
 }
 
