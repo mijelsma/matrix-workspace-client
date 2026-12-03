@@ -13,14 +13,14 @@ use std::sync::Mutex;
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AuthenticatedAccount, ChannelCreationError,
-    ChannelCreationFuture, DirectChatError, DirectChatFuture, InvitationError, InvitationFuture,
-    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, PasswordSignInRequest, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
-    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomSyncError, RoomSyncFuture, SavedAccountsFuture, SendTextError, SendTextFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError,
-    SignOutFuture, SignOutOutcome,
+    ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture, DirectChatError, DirectChatFuture,
+    InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
+    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingText, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
+    RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SavedAccountsFuture,
+    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -32,6 +32,7 @@ use crate::{
     create_channel::create_channel,
     direct_chat::open_direct_chat,
     homeserver_input::validate_homeserver_input,
+    join_channel::join_channel,
     open_persistent_client,
     room_directory::load_room_directory,
     room_history::load_recent_messages,
@@ -323,6 +324,16 @@ impl RoomAccess for MatrixAccountSession {
             create_channel(client, name).await
         };
         run_sdk_operation(operation, ChannelCreationError::RequestFailed)
+    }
+
+    fn join_channel(&self, account: AuthenticatedAccount, address: String) -> ChannelJoinFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(ChannelJoinError::SessionChanged)?;
+            join_channel(client, address).await
+        };
+        run_sdk_operation(operation, ChannelJoinError::RequestFailed)
     }
 }
 
@@ -967,6 +978,82 @@ mod tests {
         assert_eq!(channel.id, "!planning:example.org");
         assert_eq!(channel.name, "Project planning");
         assert_eq!(channel.kind, matrix_workspace_core::RoomKind::Channel);
+    }
+
+    #[tokio::test]
+    async fn resolves_the_alias_joins_by_id_and_reuses_the_membership() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+        let account = session.authenticate(request).await.expect("mock login");
+        assert_eq!(
+            session
+                .join_channel(account.clone(), "https://example.org".into())
+                .await,
+            Err(ChannelJoinError::InvalidAddress),
+        );
+
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(
+                r"/_matrix/client/v3/directory/room/.*support.*",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "room_id": "!support:example.org",
+                "servers": ["example.org"],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path_regex(
+                r"/_matrix/client/v3/join/.*support.*",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "room_id": "!support:example.org"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(
+                r"/_matrix/client/v3/rooms/.*support.*/state/m\.room\.create/?$",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "room_version": "11"
+            })))
+            .mount(&server)
+            .await;
+
+        let channel = session
+            .join_channel(account.clone(), " #support:example.org ".into())
+            .await
+            .expect("join the result of resolving the address");
+        assert_eq!(channel.id, "!support:example.org");
+        assert_eq!(
+            session
+                .join_channel(account, channel.id.clone())
+                .await
+                .expect("reuse joined room")
+                .id,
+            channel.id,
+        );
+        let requests = server.received_requests().await.expect("record requests");
+        let join = requests
+            .iter()
+            .find(|request| request.url.path().contains("/join/"))
+            .unwrap();
+        assert!(join.url.path().contains("support"));
+        assert!(join.url.query_pairs().any(|(key, value)| {
+            matches!(key.as_ref(), "via" | "server_name") && value == "example.org"
+        }));
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@ mod appearance_preference;
 mod appearance_preference_store;
 mod authenticated_account;
 mod channel_creation_error;
+mod channel_join_error;
 mod conversation_drafts;
 mod direct_chat_error;
 mod homeserver_discovery;
@@ -47,6 +48,7 @@ pub use appearance_preference_store::{
 };
 pub use authenticated_account::AuthenticatedAccount;
 pub use channel_creation_error::ChannelCreationError;
+pub use channel_join_error::ChannelJoinError;
 pub use conversation_drafts::ConversationDrafts;
 pub use direct_chat_error::DirectChatError;
 pub use homeserver_discovery::{HomeserverDiscovery, HomeserverDiscoveryFuture};
@@ -66,8 +68,8 @@ pub use password_sign_in_error::PasswordSignInError;
 pub use password_sign_in_request::PasswordSignInRequest;
 pub use room::Room;
 pub use room_access::{
-    ChannelCreationFuture, DirectChatFuture, InvitationFuture, RoomAccess, RoomDirectoryFuture,
-    RoomHistoryFuture, RoomSyncFuture, SendTextFuture,
+    ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, InvitationFuture, RoomAccess,
+    RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture, SendTextFuture,
 };
 pub use room_directory::RoomDirectory;
 pub use room_directory_error::RoomDirectoryError;

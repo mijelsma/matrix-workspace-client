@@ -1,33 +1,34 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement,
+    Render, Role, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
         button::{Button, ButtonCustomVariant, ButtonVariants as _},
         input::{Input, InputEvent, InputState},
+        menu::{DropdownMenu as _, PopupMenuItem},
     },
     div,
     prelude::*,
     px, rgb,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, ChannelCreationError, DirectChatError, Room, RoomAccess,
+    AuthenticatedAccount, ChannelCreationError, ChannelJoinError, DirectChatError, Room, RoomAccess,
 };
 
 use super::WorkspaceScreen;
 use crate::design::tokens::{color, space, typography};
 
 #[derive(Clone, Copy)]
-pub(super) enum ConversationOperation {
+enum ConversationOperation {
     DirectMessage,
     CreateChannel,
+    JoinChannel,
 }
 
 struct DialogCopy {
-    trigger: &'static str,
     title: &'static str,
     description: Option<&'static str>,
     input: &'static str,
@@ -47,7 +48,6 @@ impl ConversationOperation {
     fn copy(self) -> DialogCopy {
         match self {
             Self::DirectMessage => DialogCopy {
-                trigger: "new-direct-message",
                 title: "New direct message",
                 description: None,
                 input: "direct-message-user-id",
@@ -61,7 +61,6 @@ impl ConversationOperation {
                 pending: "Opening…",
             },
             Self::CreateChannel => DialogCopy {
-                trigger: "new-channel",
                 title: "Create channel",
                 description: Some("Only invited members can join this encrypted channel."),
                 input: "channel-name",
@@ -73,6 +72,19 @@ impl ConversationOperation {
                 submit: "create-channel",
                 action: "Create channel",
                 pending: "Creating…",
+            },
+            Self::JoinChannel => DialogCopy {
+                title: "Join channel",
+                description: None,
+                input: "channel-address",
+                label: "Matrix room alias or room ID",
+                placeholder: "#project:example.org",
+                required: "Enter a Matrix room alias or room ID.",
+                error: "join-channel-error",
+                cancel: "cancel-join-channel",
+                submit: "join-channel",
+                action: "Join channel",
+                pending: "Joining…",
             },
         }
     }
@@ -107,6 +119,21 @@ impl ConversationOperation {
                         "Could not create the channel. Check the channel list before retrying."
                     }
                 }),
+            Self::JoinChannel => {
+                source
+                    .join_channel(account, input)
+                    .await
+                    .map_err(|error| match error {
+                        ChannelJoinError::InvalidAddress => self.copy().required,
+                        ChannelJoinError::SessionChanged => SESSION_CHANGED,
+                        ChannelJoinError::PermissionDenied => {
+                            "The homeserver denied access. Ask a room member for an invitation."
+                        }
+                        ChannelJoinError::NotFound => "Room not found. Check the Matrix address.",
+                        ChannelJoinError::Space => "This address belongs to a Matrix Space.",
+                        ChannelJoinError::RequestFailed => "Could not open the channel. Try again.",
+                    })
+            }
         }
     }
 }
@@ -123,24 +150,51 @@ struct ConversationDialog {
 }
 
 impl WorkspaceScreen {
-    pub(super) fn conversation_action_button(
+    pub(super) fn conversation_actions(
         &self,
-        operation: ConversationOperation,
         style: ButtonCustomVariant,
         cx: &mut Context<Self>,
-    ) -> Option<Button> {
-        let live = self.current_live_rooms(cx)?;
-        Some(
-            Button::new(operation.copy().trigger)
+    ) -> (Option<AnyElement>, Option<AnyElement>) {
+        let Some(live) = self.current_live_rooms(cx) else {
+            return (None, None);
+        };
+        let trigger = |id, label| {
+            Button::new(id)
                 .compact()
                 .custom(style)
                 .icon(IconName::Plus)
                 .disabled(!live.is_loaded())
-                .accessibility_label(operation.copy().title)
-                .on_click(cx.listener(move |screen, _: &ClickEvent, window, cx| {
-                    screen.open_conversation_dialog(operation, window, cx);
-                })),
-        )
+                .accessibility_label(label)
+        };
+        let screen = cx.weak_entity();
+        let channels = trigger("new-channel", "Channel actions")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                for operation in [
+                    ConversationOperation::CreateChannel,
+                    ConversationOperation::JoinChannel,
+                ] {
+                    let screen = screen.clone();
+                    menu = menu.item(PopupMenuItem::new(operation.copy().title).on_click(
+                        move |_, window, cx| {
+                            let screen = screen.clone();
+                            // Dismiss the menu before the dialog takes focus.
+                            window.defer(cx, move |window, cx| {
+                                let _ = screen.update(cx, |screen, cx| {
+                                    screen.open_conversation_dialog(operation, window, cx);
+                                });
+                            });
+                        },
+                    ));
+                }
+                menu.accessibility_label("Channel actions")
+            })
+            .into_any_element();
+        let direct_messages = trigger("new-direct-message", "New direct message")
+            .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
+                screen.open_conversation_dialog(ConversationOperation::DirectMessage, window, cx);
+            }))
+            .into_any_element();
+        (Some(channels), Some(direct_messages))
     }
 
     fn open_conversation_dialog(

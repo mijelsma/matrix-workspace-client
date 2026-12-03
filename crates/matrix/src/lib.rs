@@ -4,6 +4,7 @@ mod create_channel;
 mod direct_chat;
 mod homeserver_input;
 mod homeserver_probe;
+mod join_channel;
 mod matrix_account_session;
 mod matrix_homeserver_discovery;
 #[cfg(not(target_family = "wasm"))]

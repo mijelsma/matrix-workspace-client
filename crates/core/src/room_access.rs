@@ -1,7 +1,7 @@
 use std::{future::Future, pin::Pin};
 
 use crate::{
-    AuthenticatedAccount, ChannelCreationError, DirectChatError, InvitationError,
+    AuthenticatedAccount, ChannelCreationError, ChannelJoinError, DirectChatError, InvitationError,
     InvitationResponse, Message, OutgoingText, Room, RoomDirectory, RoomDirectoryError,
     RoomHistoryError, RoomHistoryPage, RoomSyncBatch, RoomSyncError, SendTextError,
 };
@@ -16,6 +16,8 @@ pub type RoomSyncFuture = Pin<Box<dyn Future<Output = Result<RoomSyncBatch, Room
 pub type InvitationFuture = Pin<Box<dyn Future<Output = Result<Option<Room>, InvitationError>>>>;
 pub type DirectChatFuture = Pin<Box<dyn Future<Output = Result<Room, DirectChatError>>>>;
 pub type ChannelCreationFuture = Pin<Box<dyn Future<Output = Result<Room, ChannelCreationError>>>>;
+
+pub type ChannelJoinFuture = Pin<Box<dyn Future<Output = Result<Room, ChannelJoinError>>>>;
 
 /// Provides conversation operations under the active account.
 pub trait RoomAccess {
@@ -41,4 +43,6 @@ pub trait RoomAccess {
     fn open_direct_chat(&self, account: AuthenticatedAccount, peer: String) -> DirectChatFuture;
 
     fn create_channel(&self, account: AuthenticatedAccount, name: String) -> ChannelCreationFuture;
+
+    fn join_channel(&self, account: AuthenticatedAccount, address: String) -> ChannelJoinFuture;
 }

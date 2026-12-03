@@ -228,7 +228,7 @@ impl Render for ComponentGallery {
                             workspace_control: None,
                             invitations: Vec::new(),
                             start_direct_message: None,
-                            create_channel: None,
+                            channel_actions: None,
                             palette,
                             scroll: self.sidebar_scroll.clone(),
                         },

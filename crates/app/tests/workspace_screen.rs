@@ -24,18 +24,18 @@ use matrix_workspace_client::{
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
     AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount,
-    ChannelCreationError, ChannelCreationFuture, DirectChatError, DirectChatFuture,
-    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
-    HomeserverDiscoveryResult, InvitationError, InvitationFuture, InvitationResponse,
-    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
-    Message, OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory,
-    RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage,
-    RoomInvitation, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimelineUpdate,
-    SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
-    SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
-    WorkspaceSnapshot,
+    ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
+    DirectChatError, DirectChatFuture, HomeserverDiscovery, HomeserverDiscoveryError,
+    HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
+    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    LocalMatrixDataStatusFuture, Message, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
+    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomHistoryPage, RoomInvitation, RoomSyncBatch, RoomSyncError, RoomSyncFuture,
+    RoomTimelineUpdate, SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError,
+    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
+    SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
+    SsoSignInOutcome, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -2912,6 +2912,13 @@ fn creates_a_channel_with_enter_and_keeps_the_name_when_the_homeserver_denies_it
         window.render_frame(cx);
         window.click("new-channel", cx);
         window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
         assert_eq!(window.find_by_label("Channel name").focused(), Some(true));
         window.press("enter", cx);
     })
@@ -2958,6 +2965,81 @@ fn creates_a_channel_with_enter_and_keeps_the_name_when_the_homeserver_denies_it
     );
 }
 
+#[gpui_kit::test]
+fn joins_by_alias_from_the_keyboard_and_preserves_input_after_a_refusal(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!support:example.org",
+        Box::pin(async { Ok(RoomHistoryPage::default()) }),
+    ));
+    let requests: [ChannelJoinFuture; 2] = [
+        Box::pin(async { Err(ChannelJoinError::PermissionDenied) }),
+        Box::pin(async {
+            Ok(Room::new(
+                "!support:example.org",
+                "support",
+                "",
+                0,
+                Vec::new(),
+            ))
+        }),
+    ];
+    adapter.channel_joins.borrow_mut().extend(requests);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-channel", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find_by_label("Matrix room alias or room ID")
+                .focused(),
+            Some(true)
+        );
+        window.input("#support:example.org", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("join-channel-error").label(),
+            Some("The homeserver denied access. Ask a room member for an invitation."),
+        );
+        assert_eq!(
+            window.find_by_label("Matrix room alias or room ID").value(),
+            Some("#support:example.org")
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("channel-address").is_none());
+        assert_eq!(
+            window.find_by_label("Message #support").focused(),
+            Some(true)
+        );
+        assert_eq!(window.find_all_by_label("Open #support").len(), 1);
+    })
+    .unwrap();
+    assert_eq!(
+        adapter.joined_addresses.borrow().as_slice(),
+        &["#support:example.org", "#support:example.org"],
+    );
+}
+
 type FixtureRoomListFuture = Pin<Box<dyn Future<Output = Result<Vec<Room>, RoomDirectoryError>>>>;
 
 struct RoomRequests {
@@ -2973,6 +3055,8 @@ struct RoomRequests {
     direct_peers: RefCell<Vec<String>>,
     channel_requests: RefCell<VecDeque<ChannelCreationFuture>>,
     channel_names: RefCell<Vec<String>>,
+    channel_joins: RefCell<VecDeque<ChannelJoinFuture>>,
+    joined_addresses: RefCell<Vec<String>>,
     expected_accounts: RefCell<Vec<AuthenticatedAccount>>,
 }
 
@@ -3054,6 +3138,15 @@ impl RoomAccess for RoomRequests {
             .pop_front()
             .expect("expected a channel creation")
     }
+
+    fn join_channel(&self, account: AuthenticatedAccount, address: String) -> ChannelJoinFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.joined_addresses.borrow_mut().push(address);
+        self.channel_joins
+            .borrow_mut()
+            .pop_front()
+            .expect("expected a channel join")
+    }
 }
 
 fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> Rc<RoomRequests> {
@@ -3070,6 +3163,8 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         direct_peers: RefCell::default(),
         channel_requests: RefCell::default(),
         channel_names: RefCell::default(),
+        channel_joins: RefCell::default(),
+        joined_addresses: RefCell::default(),
         expected_accounts: RefCell::new(vec![authenticated_account()]),
     })
 }
