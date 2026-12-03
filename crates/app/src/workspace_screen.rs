@@ -3,6 +3,7 @@ mod live_rooms;
 mod message_delivery;
 mod room_history;
 mod room_invitations;
+mod space_navigation;
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -346,6 +347,7 @@ impl Render for WorkspaceScreen {
         });
         let has_accounts = account_menu.is_some();
         let invitations = self.invitation_rows(palette, cx);
+        let space_scope = self.space_controls(nav_button, cx);
         let (channel_actions, start_direct_message) = self.conversation_actions(nav_button, cx);
         let can_navigate = has_conversations
             || has_accounts
@@ -458,6 +460,7 @@ impl Render for WorkspaceScreen {
                         invitations,
                         start_direct_message,
                         channel_actions,
+                        space_scope,
                         palette,
                         scroll: self.sidebar_scroll.clone(),
                     },

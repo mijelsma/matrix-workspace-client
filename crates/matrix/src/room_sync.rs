@@ -67,6 +67,13 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
 fn updates_room_metadata<T>(event: &Raw<T>) -> bool {
     matches!(
         event.get_field::<String>("type").ok().flatten().as_deref(),
-        Some("m.room.name" | "m.room.canonical_alias" | "m.room.topic")
+        Some(
+            "m.room.create"
+                | "m.room.name"
+                | "m.room.canonical_alias"
+                | "m.room.topic"
+                | "m.room.redaction"
+                | "m.space.child"
+        )
     )
 }

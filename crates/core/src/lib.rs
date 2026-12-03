@@ -14,6 +14,7 @@ mod invitation_response;
 mod local_matrix_data;
 mod local_matrix_data_error;
 mod local_matrix_data_status;
+mod matrix_space;
 mod message;
 mod outgoing_text;
 mod password_authenticator;
@@ -61,6 +62,7 @@ pub use local_matrix_data::{
 };
 pub use local_matrix_data_error::LocalMatrixDataError;
 pub use local_matrix_data_status::LocalMatrixDataStatus;
+pub use matrix_space::MatrixSpace;
 pub use message::Message;
 pub use outgoing_text::OutgoingText;
 pub use password_authenticator::{PasswordAuthenticator, PasswordSignInFuture};

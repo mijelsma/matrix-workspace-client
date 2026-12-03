@@ -1,7 +1,7 @@
 // Desktop and browser use the same local GPUI Kit icon bundle.
 gpui_kit::assets::icon_assets!(
     pub(crate) WorkspaceAssets,
-    [ArrowLeft, Check, CircleDot, Eye, EyeOff, House, Menu, MessageSquare, Plus, Search, Users]
+    [ArrowLeft, Check, ChevronDown, CircleDot, Eye, EyeOff, Folder, House, Menu, MessageSquare, Plus, Search, Users]
 );
 
 #[cfg(test)]
@@ -15,9 +15,11 @@ mod tests {
         for path in [
             "icons/arrow-left.svg",
             "icons/check.svg",
+            "icons/chevron-down.svg",
             "icons/circle-dot.svg",
             "icons/eye.svg",
             "icons/eye-off.svg",
+            "icons/folder.svg",
             "icons/house.svg",
             "icons/menu.svg",
             "icons/message-square.svg",

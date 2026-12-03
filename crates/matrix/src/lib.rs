@@ -23,6 +23,7 @@ mod session_persistence_error;
 mod session_record;
 mod session_refresh;
 mod session_store_identity;
+mod space_directory;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod test_secret_store;
 

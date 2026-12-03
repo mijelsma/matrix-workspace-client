@@ -10,7 +10,9 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{Room, RoomKind};
 
-use super::{avatar::sidebar_avatar, sidebar_room_row::SidebarRoomRow};
+use super::{
+    SidebarSpaceChild, SidebarSpaceScope, avatar::sidebar_avatar, sidebar_room_row::SidebarRoomRow,
+};
 use crate::{
     DirectMessageItem,
     design::tokens::{color::Palette, dimension, radius, space, typography},
@@ -24,6 +26,7 @@ pub(crate) struct SidebarLayout {
     pub(crate) invitations: Vec<AnyElement>,
     pub(crate) start_direct_message: Option<AnyElement>,
     pub(crate) channel_actions: Option<AnyElement>,
+    pub(crate) space_scope: Option<SidebarSpaceScope>,
     pub(crate) palette: Palette,
     pub(crate) scroll: ScrollHandle,
 }
@@ -43,6 +46,7 @@ pub(crate) fn conversation_sidebar(
         invitations,
         start_direct_message,
         channel_actions,
+        space_scope,
         palette,
         scroll,
     } = layout;
@@ -55,7 +59,16 @@ pub(crate) fn conversation_sidebar(
     let (channels, direct_rooms): (Vec<_>, Vec<_>) = rooms
         .into_iter()
         .partition(|room| room.kind == RoomKind::Channel);
-    let channel_count = channels.len();
+    let (space_picker, space_children) =
+        space_scope.map_or((None, None), |scope| (Some(scope.picker), scope.children));
+    let space_empty = space_children.as_ref().is_some_and(Vec::is_empty);
+    let channels = space_children.unwrap_or_else(|| {
+        channels
+            .into_iter()
+            .map(SidebarSpaceChild::Channel)
+            .collect()
+    });
+    let channel_count = channels.len() + usize::from(space_empty);
     let has_direct_messages =
         !direct_rooms.is_empty() || !direct_messages.is_empty() || start_direct_message.is_some();
     let row = |index, scroll_index, room: Room| SidebarRoomRow {
@@ -129,6 +142,14 @@ pub(crate) fn conversation_sidebar(
                 .child(Icon::new(IconName::Search).small())
                 .child("Search workspace"),
         )
+        .children(space_picker.map(|picker| {
+            div()
+                .mx(px(space::SM))
+                .mt(px(space::MD))
+                .flex()
+                .flex_shrink_0()
+                .child(picker)
+        }))
         .when(!invitations.is_empty(), |sidebar| {
             sidebar.child(
                 div()
@@ -177,11 +198,26 @@ pub(crate) fn conversation_sidebar(
                 .flex_col()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
+                .when(space_empty, |sidebar| {
+                    sidebar.child(
+                        div()
+                            .px(px(space::LG))
+                            .py(px(space::SM))
+                            .text_size(px(typography::META))
+                            .text_color(rgb(palette.nav_muted))
+                            .child("No joined channels in this Space"),
+                    )
+                })
                 .children(
                     channels
                         .into_iter()
                         .enumerate()
-                        .map(|(index, room)| row(index, index, room)),
+                        .map(|(index, item)| match item {
+                            SidebarSpaceChild::Channel(room) => {
+                                row(index, index, room).into_any_element()
+                            }
+                            SidebarSpaceChild::Space(space) => space,
+                        }),
                 )
                 .when(has_direct_messages, |sidebar| {
                     sidebar

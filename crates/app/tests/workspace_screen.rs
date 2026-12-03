@@ -28,13 +28,13 @@ use matrix_workspace_core::{
     DirectChatError, DirectChatFuture, HomeserverDiscovery, HomeserverDiscoveryError,
     HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
     InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, Message, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
-    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomHistoryPage, RoomInvitation, RoomSyncBatch, RoomSyncError, RoomSyncFuture,
-    RoomTimelineUpdate, SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError,
-    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
-    SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
+    LocalMatrixDataStatusFuture, MatrixSpace, Message, OutgoingText, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
+    Room, RoomAccess, RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError,
+    RoomHistoryFuture, RoomHistoryPage, RoomInvitation, RoomSyncBatch, RoomSyncError,
+    RoomSyncFuture, RoomTimelineUpdate, SavedAccountsFuture, SendTextError, SendTextFuture,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
+    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
     SsoSignInOutcome, WorkspaceSnapshot,
 };
 
@@ -2640,6 +2640,7 @@ fn newly_received_invitation_retries_then_adds_the_room(cx: &mut TestAppContext)
                     Poll::Ready(Ok(RoomSyncBatch {
                         directory: Some(RoomDirectory {
                             joined: vec![joined_channel()],
+                            spaces: Vec::new(),
                             invitations: vec![launch_invitation()],
                         }),
                         timelines: Vec::new(),
@@ -3040,6 +3041,100 @@ fn joins_by_alias_from_the_keyboard_and_preserves_input_after_a_refusal(cx: &mut
     );
 }
 
+#[gpui_kit::test]
+fn browses_joined_spaces_without_changing_the_open_conversation(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!support:example.org", "support", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    adapter.spaces.borrow_mut().extend([
+        MatrixSpace {
+            id: "!operations:example.org".into(),
+            name: "Operations".into(),
+            child_ids: vec![
+                "!studio:example.org".into(),
+                "!nested:example.org".into(),
+                "!hidden:example.org".into(),
+            ],
+        },
+        MatrixSpace {
+            id: "!nested:example.org".into(),
+            name: "Nested".into(),
+            child_ids: vec![
+                "!operations:example.org".into(),
+                "!support:example.org".into(),
+            ],
+        },
+    ]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async { Ok(RoomHistoryPage::default()) }),
+    ));
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(composer, cx);
+        window.input("Keep the open draft", cx);
+        window.click("workspace-space-picker", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find_by_label("Matrix Spaces. Showing Operations")
+                .focused()
+                .unwrap()
+        );
+        assert!(window.find_all_by_label("Open #support").is_empty());
+        let nested = window
+            .find_by_label("Browse Space Nested")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(nested, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find_by_label("Matrix Spaces. Showing Nested")
+                .focused()
+                .unwrap()
+        );
+        assert!(window.find_all_by_label("Open #studio").is_empty());
+        assert_eq!(window.find_all_by_label("Open #support").len(), 1);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Keep the open draft")
+        );
+    })
+    .unwrap();
+}
+
 type FixtureRoomListFuture = Pin<Box<dyn Future<Output = Result<Vec<Room>, RoomDirectoryError>>>>;
 
 struct RoomRequests {
@@ -3049,6 +3144,7 @@ struct RoomRequests {
     sent: RefCell<Vec<OutgoingText>>,
     updates: RefCell<VecDeque<RoomSyncFuture>>,
     invitations: RefCell<Vec<RoomInvitation>>,
+    spaces: RefCell<Vec<MatrixSpace>>,
     invitation_actions: RefCell<VecDeque<InvitationFuture>>,
     responded: RefCell<Vec<(String, InvitationResponse)>>,
     direct_chats: RefCell<VecDeque<DirectChatFuture>>,
@@ -3069,9 +3165,11 @@ impl RoomAccess for RoomRequests {
             .pop_front()
             .expect("expected room request");
         let invitations = self.invitations.borrow().clone();
+        let spaces = self.spaces.borrow().clone();
         Box::pin(async move {
             Ok(RoomDirectory {
                 joined: rooms.await?,
+                spaces,
                 invitations,
             })
         })
@@ -3157,6 +3255,7 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         sent: RefCell::default(),
         updates: RefCell::default(),
         invitations: RefCell::default(),
+        spaces: RefCell::default(),
         invitation_actions: RefCell::default(),
         responded: RefCell::default(),
         direct_chats: RefCell::default(),

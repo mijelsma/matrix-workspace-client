@@ -11,7 +11,7 @@ use matrix_workspace_core::{
 
 use super::{
     WorkspaceScreen, message_delivery::MessageDelivery, room_history::RoomHistory,
-    room_invitations::RoomInvitations,
+    room_invitations::RoomInvitations, space_navigation::SpaceNavigation,
 };
 use crate::{
     WorkspaceStatus, design::components::WorkspaceEmptyState, presentation::message_prompt,
@@ -23,6 +23,7 @@ pub(super) struct LiveRooms {
     pub(super) history: RoomHistory,
     pub(super) delivery: MessageDelivery,
     pub(super) invitations: RoomInvitations,
+    pub(super) spaces: SpaceNavigation,
     account: Option<AuthenticatedAccount>,
     phase: LoadPhase,
     request_id: u64,
@@ -67,6 +68,7 @@ impl LiveRooms {
             history: RoomHistory::default(),
             delivery: MessageDelivery::default(),
             invitations: RoomInvitations::default(),
+            spaces: SpaceNavigation::new(cx),
             account: None,
             phase: LoadPhase::Idle,
             request_id: 0,
@@ -138,6 +140,7 @@ impl WorkspaceScreen {
         live.history.clear();
         live.delivery = MessageDelivery::default();
         live.invitations = RoomInvitations::default();
+        live.spaces.reconcile(Vec::new());
         live.resume_room = None;
         self.workspace.replace_rooms(Vec::new());
         self.drafts = ConversationDrafts::default();
@@ -182,6 +185,7 @@ impl WorkspaceScreen {
                     Ok(directory) => {
                         screen.workspace.replace_rooms(directory.joined);
                         live.invitations.reconcile(directory.invitations);
+                        live.spaces.reconcile(directory.spaces);
                         LoadPhase::Ready
                     }
                     Err(error) => LoadPhase::Failed(error),
@@ -264,6 +268,7 @@ impl WorkspaceScreen {
             let previous_prompt = self.workspace.selected_room().map(message_prompt);
             self.workspace.reconcile_rooms(directory.joined);
             live.invitations.reconcile(directory.invitations);
+            live.spaces.reconcile(directory.spaces);
             let prompt = self.workspace.selected_room().map(message_prompt);
             if prompt != previous_prompt {
                 if let Some(prompt) = prompt {

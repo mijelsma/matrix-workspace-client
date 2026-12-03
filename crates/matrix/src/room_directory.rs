@@ -11,6 +11,8 @@ use matrix_sdk::{
 };
 use matrix_workspace_core::{Room, RoomDirectory, RoomDirectoryError, RoomInvitation, RoomKind};
 
+use crate::space_directory::project_spaces;
+
 pub(crate) fn joined_room(client: &Client, room_id: &str) -> Option<matrix_sdk::Room> {
     let room_id = matrix_sdk::ruma::RoomId::parse(room_id).ok()?;
     client
@@ -37,14 +39,14 @@ pub(crate) async fn load_room_directory(
 
 pub(crate) async fn project_directory(client: &Client) -> RoomDirectory {
     let mut directory = RoomDirectory::default();
-    for room in client
+    let joined = client
         .joined_rooms()
         .into_iter()
-        .filter(|room| !room.is_space())
-    {
-        directory
-            .joined
-            .push(project_joined_room(&room, None).await);
+        .map(|room| (room.room_id().to_owned(), room))
+        .collect();
+    directory.spaces = project_spaces(&joined).await;
+    for room in joined.values().filter(|room| !room.is_space()) {
+        directory.joined.push(project_joined_room(room, None).await);
     }
     directory.joined.sort_by(|left, right| {
         left.name
@@ -80,7 +82,7 @@ pub(crate) fn visible_memberships(client: &Client) -> BTreeMap<OwnedRoomId, Room
         .into_iter()
         .filter_map(|room| {
             let state = room.state();
-            (!room.is_space() && matches!(state, RoomState::Joined | RoomState::Invited))
+            (state == RoomState::Joined || (state == RoomState::Invited && !room.is_space()))
                 .then(|| (room.room_id().to_owned(), state))
         })
         .collect()
@@ -115,7 +117,7 @@ pub(crate) async fn project_joined_room(
     .with_kind(kind)
 }
 
-async fn room_name(room: &matrix_sdk::Room, fallback: Option<&str>) -> String {
+pub(crate) async fn room_name(room: &matrix_sdk::Room, fallback: Option<&str>) -> String {
     match (room.display_name().await, fallback) {
         (Ok(RoomDisplayName::Empty), Some(peer)) => peer.to_owned(),
         (Ok(name), _) => name.to_string(),

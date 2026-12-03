@@ -1113,7 +1113,12 @@ mod tests {
                         },
                         "!space:example.org":{
                             "state":{"events":[
-                                {"type":"m.room.create","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$space","content":{"creator":"@alice:example.org","room_version":"10","type":"m.space"}}
+                                {"type":"m.room.create","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$space","content":{"creator":"@alice:example.org","room_version":"10","type":"m.space"}},
+                                {"type":"m.room.name","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$space-name","content":{"name":"Engineering"}},
+                                {"type":"m.space.child","state_key":"!apple:example.org","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$child-apple","content":{"via":["example.org"],"order":"B"}},
+                                {"type":"m.space.child","state_key":"!zebra:example.org","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$child-zebra","content":{"via":["example.org"],"order":"A"}},
+                                {"type":"m.space.child","state_key":"!direct:example.org","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$cleared","content":{}},
+                                {"type":"m.space.child","state_key":"!missing:example.org","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$unjoined","content":{"via":["example.org"]}}
                             ]}
                         }
                     },"invite":{
@@ -1138,6 +1143,14 @@ mod tests {
                 room_id: "!invite:example.org".into(),
                 name: "Launch invite".into(),
                 inviter: Some("@bob:example.org".into()),
+            }],
+        );
+        assert_eq!(
+            directory.spaces,
+            vec![matrix_workspace_core::MatrixSpace {
+                id: "!space:example.org".into(),
+                name: "Engineering".into(),
+                child_ids: vec!["!zebra:example.org".into(), "!apple:example.org".into()],
             }],
         );
         let rooms = directory.joined;

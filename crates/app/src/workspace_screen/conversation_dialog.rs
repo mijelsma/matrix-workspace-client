@@ -308,6 +308,9 @@ impl ConversationDialog {
                 if workspace.active_account(cx) != Some(&self.account) {
                     return None;
                 }
+                if let Some(live) = &mut workspace.live_rooms {
+                    live.spaces.reveal_room(&room);
+                }
                 let room_id = room.id.clone();
                 workspace.workspace.upsert_room(room);
                 workspace.select_room(room_id, window, cx);
