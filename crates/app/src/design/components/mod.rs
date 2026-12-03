@@ -1,4 +1,5 @@
 mod account_session_panel;
+mod avatar;
 mod composer;
 mod homeserver_connection;
 mod message_row;

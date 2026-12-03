@@ -2,14 +2,21 @@ use gpui_kit::{
     App, FocusHandle, FontWeight, IntoElement, Pixels, RenderOnce, ScrollHandle, Subscription,
     Window, base::Button, div, prelude::*, px, rgb,
 };
-use matrix_workspace_core::Room;
+use matrix_workspace_core::{Room, RoomKind};
 
-use super::sidebar::SelectRoom;
-use crate::design::tokens::{color::Palette, radius, space, typography};
+use super::{
+    avatar::{initials, sidebar_avatar},
+    sidebar::SelectRoom,
+};
+use crate::{
+    design::tokens::{color::Palette, radius, space, typography},
+    presentation::conversation_label,
+};
 
 #[derive(IntoElement)]
 pub(super) struct SidebarRoomRow {
     pub(super) index: usize,
+    pub(super) scroll_index: usize,
     pub(super) room: Room,
     pub(super) is_selected: bool,
     pub(super) on_select: SelectRoom,
@@ -27,6 +34,7 @@ impl RenderOnce for SidebarRoomRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             index,
+            scroll_index,
             room,
             is_selected,
             on_select,
@@ -37,7 +45,7 @@ impl RenderOnce for SidebarRoomRow {
         let focus = window.use_keyed_state(("sidebar-room-focus", index), cx, |window, cx| {
             let handle = cx.focus_handle();
             let reveal = window.on_focus_in(&handle, cx, move |window, cx| {
-                scroll.scroll_to_item(index);
+                scroll.scroll_to_item(scroll_index);
                 // Focus listeners run during drawing. Schedule the reveal
                 // after this frame so the scroll range can be recomputed.
                 window.defer(cx, |window, _| window.refresh());
@@ -50,7 +58,7 @@ impl RenderOnce for SidebarRoomRow {
         let focus = &focus.read(cx).handle;
         Button::new(("room", index))
             .track_focus(focus)
-            .accessibility_label(format!("Open #{}", room.name))
+            .accessibility_label(format!("Open {}", conversation_label(&room)))
             .mx(px(space::SM))
             .h(height)
             .flex_shrink_0()
@@ -77,12 +85,16 @@ impl RenderOnce for SidebarRoomRow {
                     } else {
                         FontWeight::NORMAL
                     })
-                    .child(
-                        div()
+                    .child(match room.kind {
+                        RoomKind::Channel => div()
                             .flex_shrink_0()
                             .text_color(rgb(palette.nav_muted))
-                            .child("#"),
-                    )
+                            .child("#")
+                            .into_any_element(),
+                        RoomKind::Direct => {
+                            sidebar_avatar(initials(&room.name), false, palette).into_any_element()
+                        }
+                    })
                     .child(div().min_w(px(0.)).truncate().child(room.name)),
             )
             .when(room.unread_count > 0, |row| {

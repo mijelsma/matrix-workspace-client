@@ -8,9 +8,9 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use matrix_workspace_core::Room;
+use matrix_workspace_core::{Room, RoomKind};
 
-use super::sidebar_room_row::SidebarRoomRow;
+use super::{avatar::sidebar_avatar, sidebar_room_row::SidebarRoomRow};
 use crate::{
     DirectMessageItem,
     design::tokens::{color::Palette, dimension, radius, space, typography},
@@ -46,7 +46,21 @@ pub(crate) fn conversation_sidebar(
     } else {
         dimension::CONVERSATION_ROW
     });
-    let has_direct_messages = !direct_messages.is_empty();
+    let (channels, direct_rooms): (Vec<_>, Vec<_>) = rooms
+        .into_iter()
+        .partition(|room| room.kind == RoomKind::Channel);
+    let channel_count = channels.len();
+    let has_direct_messages = !direct_rooms.is_empty() || !direct_messages.is_empty();
+    let row = |index, scroll_index, room: Room| SidebarRoomRow {
+        index,
+        scroll_index,
+        is_selected: selected_room_id.as_deref() == Some(room.id.as_str()),
+        room,
+        on_select: on_select.clone(),
+        palette,
+        scroll: scroll.clone(),
+        height: row_height,
+    };
 
     div()
         .id("conversation-sidebar")
@@ -134,23 +148,17 @@ pub(crate) fn conversation_sidebar(
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
                 .children(
-                    rooms
+                    channels
                         .into_iter()
                         .enumerate()
-                        .map(|(index, room)| SidebarRoomRow {
-                            index,
-                            is_selected: selected_room_id.as_deref() == Some(room.id.as_str()),
-                            room,
-                            on_select: on_select.clone(),
-                            palette,
-                            scroll: scroll.clone(),
-                            height: row_height,
-                        }),
+                        .map(|(index, room)| row(index, index, room)),
                 )
                 .when(has_direct_messages, |sidebar| {
                     sidebar
                         .child(
                             div()
+                                .id("direct-messages-section")
+                                .test_support()
                                 .mt(px(space::XL))
                                 .px(px(space::LG))
                                 .pb(px(space::SM))
@@ -159,6 +167,11 @@ pub(crate) fn conversation_sidebar(
                                 .text_color(rgb(palette.nav_muted))
                                 .child("Direct messages"),
                         )
+                        .children(direct_rooms.into_iter().enumerate().map(|(index, room)| {
+                            let index = channel_count + index;
+                            // The section heading is also a child of the scroll container.
+                            row(index, index + 1, room)
+                        }))
                         .children(
                             direct_messages
                                 .into_iter()
@@ -179,32 +192,6 @@ fn direct_message(item: DirectMessageItem, height: Pixels, palette: Palette) -> 
         .gap(px(space::SM))
         .rounded(px(radius::SM))
         .hover(|style| style.bg(rgb(palette.nav_hover)))
-        .child(
-            div()
-                .relative()
-                .size(px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(radius::SM))
-                .bg(rgb(palette.accent_soft))
-                .text_color(rgb(palette.accent))
-                .text_size(px(typography::SECTION))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(item.initial)
-                .when(item.online, |avatar| {
-                    avatar.child(
-                        div()
-                            .absolute()
-                            .right(px(-2.))
-                            .bottom(px(-2.))
-                            .size(px(7.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(rgb(palette.nav_sidebar))
-                            .bg(rgb(palette.success)),
-                    )
-                }),
-        )
+        .child(sidebar_avatar(item.initial, item.online, palette))
         .child(item.name)
 }

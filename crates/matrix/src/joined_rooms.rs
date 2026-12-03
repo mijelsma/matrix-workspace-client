@@ -8,7 +8,7 @@ use matrix_sdk::{
         sync::sync_events::v3::Filter,
     },
 };
-use matrix_workspace_core::{JoinedRoomsError, Room};
+use matrix_workspace_core::{JoinedRoomsError, Room, RoomKind};
 
 pub(crate) fn joined_room(client: &Client, room_id: &str) -> Option<matrix_sdk::Room> {
     let room_id = matrix_sdk::ruma::RoomId::parse(room_id).ok()?;
@@ -43,13 +43,21 @@ pub(crate) async fn load_joined_rooms(client: Client) -> Result<Vec<Room>, Joine
             .map_or_else(|_| id.clone(), |name| name.to_string());
         let unread =
             u32::try_from(room.unread_notification_counts().notification_count).unwrap_or(u32::MAX);
-        rooms.push(Room::new(
-            id,
-            name,
-            room.topic().unwrap_or_default(),
-            unread,
-            Vec::new(),
-        ));
+        let kind = if room.active_members_count() <= 2 && room.is_direct().await.unwrap_or(false) {
+            RoomKind::Direct
+        } else {
+            RoomKind::Channel
+        };
+        rooms.push(
+            Room::new(
+                id,
+                name,
+                room.topic().unwrap_or_default(),
+                unread,
+                Vec::new(),
+            )
+            .with_kind(kind),
+        );
     }
     rooms.sort_by(|left, right| {
         left.name

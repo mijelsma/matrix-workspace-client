@@ -887,7 +887,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reads_joined_channels_and_recent_text_for_the_authenticated_account() {
+    async fn reads_joined_channels_direct_messages_and_recent_text_for_the_account() {
         let server = matrix_homeserver().await;
         mock_login(&server, 200, successful_login()).await;
         let directory = TempDir::new().expect("create isolated app data");
@@ -919,6 +919,9 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_raw(
                 r#"{
                     "next_batch":"channels",
+                    "account_data":{"events":[
+                        {"type":"m.direct","content":{"@bob:example.org":["!direct:example.org"]}}
+                    ]},
                     "rooms":{"join":{
                         "!zebra:example.org":{
                             "state":{"events":[
@@ -930,6 +933,12 @@ mod tests {
                         "!apple:example.org":{
                             "state":{"events":[
                                 {"type":"m.room.name","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$apple","content":{"name":"Apple"}}
+                            ]}
+                        },
+                        "!direct:example.org":{
+                            "summary":{"m.joined_member_count":2,"m.invited_member_count":0},
+                            "state":{"events":[
+                                {"type":"m.room.name","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$direct","content":{"name":"Sam"}}
                             ]}
                         },
                         "!space:example.org":{
@@ -948,12 +957,15 @@ mod tests {
             .load_joined_rooms(account.clone())
             .await
             .expect("SDK should project the joined channels");
-        assert_eq!(rooms.len(), 2);
+        assert_eq!(rooms.len(), 3);
         assert_eq!(rooms[0].name, "Apple");
-        assert_eq!(rooms[1].id, "!zebra:example.org");
-        assert_eq!(rooms[1].name, "Zebra");
-        assert_eq!(rooms[1].topic, "Planning");
-        assert_eq!(rooms[1].unread_count, 3);
+        assert_eq!(rooms[0].kind, matrix_workspace_core::RoomKind::Channel);
+        assert_eq!(rooms[1].id, "!direct:example.org");
+        assert_eq!(rooms[1].kind, matrix_workspace_core::RoomKind::Direct);
+        assert_eq!(rooms[2].id, "!zebra:example.org");
+        assert_eq!(rooms[2].name, "Zebra");
+        assert_eq!(rooms[2].topic, "Planning");
+        assert_eq!(rooms[2].unread_count, 3);
         assert!(rooms.iter().all(|room| room.messages.is_empty()));
         let requests = server.received_requests().await.expect("record requests");
         let filter = requests

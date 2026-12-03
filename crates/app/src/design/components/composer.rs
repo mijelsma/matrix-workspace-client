@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::component::{
     Disableable as _,
     button::{Button, ButtonVariants as _},
@@ -27,7 +29,7 @@ pub(crate) struct ComposerSubmission {
 
 pub(crate) fn composer(
     state: Entity<TextareaState>,
-    room_name: String,
+    prompt: String,
     narrow: bool,
     palette: Palette,
     submission: Option<ComposerSubmission>,
@@ -38,7 +40,9 @@ pub(crate) fn composer(
     let preview = submission.is_none();
     let failure = match delivery {
         ComposerDelivery::Failed(error) => Some(match error {
-            SendTextError::RoomUnavailable => "This channel is unavailable in the active session.",
+            SendTextError::RoomUnavailable => {
+                "This conversation is unavailable in the active session."
+            }
             SendTextError::PermissionDenied => {
                 "The homeserver denied this send. Your draft is still here."
             }
@@ -97,7 +101,7 @@ pub(crate) fn composer(
                     Textarea::new(&state)
                         .appearance(false)
                         .bordered(false)
-                        .aria_label(format!("Message #{room_name}"))
+                        .aria_label(prompt)
                         .w_full()
                         .h(px(48.)),
                 )
@@ -135,4 +139,3 @@ pub(crate) fn composer(
                 ),
         )
 }
-use std::rc::Rc;

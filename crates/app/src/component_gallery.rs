@@ -240,8 +240,8 @@ impl Render for ComponentGallery {
                     .border_color(rgb(palette.border))
                     .bg(rgb(palette.surface))
                     .child(workspace_header(
-                        WorkspaceHeading::Channel {
-                            name: selected_room.name.clone(),
+                        WorkspaceHeading::Conversation {
+                            name: crate::presentation::conversation_label(selected_room),
                             topic: selected_room.topic.clone(),
                             member_count: presentation.room_member_count(&selected_room.id),
                         },
@@ -266,7 +266,7 @@ impl Render for ComponentGallery {
                     )
                     .child(composer(
                         self.composer.clone(),
-                        selected_room.name.clone(),
+                        crate::presentation::message_prompt(selected_room),
                         is_narrow,
                         palette,
                         None,

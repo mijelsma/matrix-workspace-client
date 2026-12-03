@@ -4,6 +4,8 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::{FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*, px, rgb};
 use matrix_workspace_core::Message;
 
+use super::avatar::initials;
+
 use crate::{
     MessageExtras,
     design::tokens::{color::Palette, dimension, radius, space, typography},
@@ -120,15 +122,6 @@ pub(crate) fn message_row(
                 .child(sender_initials),
         )
         .child(content)
-}
-
-pub fn initials(name: &str) -> String {
-    name.trim_start_matches('@')
-        .split_whitespace()
-        .filter_map(|part| part.chars().next())
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect()
 }
 
 fn plain_text_document(text: &str) -> String {

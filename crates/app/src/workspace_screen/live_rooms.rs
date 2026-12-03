@@ -82,7 +82,7 @@ impl WorkspaceScreen {
             .filter(|live| live.account.as_ref() == Some(account))
     }
 
-    pub(super) fn can_show_channels(&self, cx: &App) -> bool {
+    pub(super) fn can_show_conversations(&self, cx: &App) -> bool {
         // A frame can render before the account observer clears the old projection.
         self.live_rooms.is_none() || self.current_live_rooms(cx).is_some()
     }
@@ -268,7 +268,7 @@ impl WorkspaceScreen {
 
     pub(super) fn channel_empty_state(
         &self,
-        has_channels: bool,
+        has_conversations: bool,
         cx: &Context<Self>,
     ) -> WorkspaceEmptyState {
         match self.current_live_rooms(cx).map(|live| &live.phase) {
@@ -289,7 +289,7 @@ impl WorkspaceScreen {
                     }))
                     .into_any_element(),
             },
-            _ if has_channels => WorkspaceEmptyState::Unselected,
+            _ if has_conversations => WorkspaceEmptyState::Unselected,
             _ => WorkspaceEmptyState::Workspace,
         }
     }

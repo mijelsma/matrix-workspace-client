@@ -19,6 +19,7 @@ mod room;
 mod room_access;
 mod room_history_error;
 mod room_history_page;
+mod room_kind;
 mod room_sync_error;
 mod room_timeline_update;
 mod send_text_error;
@@ -59,6 +60,7 @@ pub use room_access::{
 };
 pub use room_history_error::RoomHistoryError;
 pub use room_history_page::RoomHistoryPage;
+pub use room_kind::RoomKind;
 pub use room_sync_error::RoomSyncError;
 pub use room_timeline_update::RoomTimelineUpdate;
 pub use send_text_error::SendTextError;

@@ -14,7 +14,7 @@ pub(crate) enum WorkspaceHeading {
         name: String,
         subtitle: Option<String>,
     },
-    Channel {
+    Conversation {
         name: String,
         topic: String,
         member_count: Option<u32>,
@@ -28,14 +28,14 @@ pub(crate) fn workspace_header(
     appearance_control: Option<AnyElement>,
     palette: Palette,
 ) -> impl IntoElement {
-    let (title, subtitle, member_count, has_channel) = match heading {
+    let (title, subtitle, member_count, has_conversation) = match heading {
         WorkspaceHeading::Workspace { name, subtitle } => (name, subtitle, None, false),
-        WorkspaceHeading::Channel {
+        WorkspaceHeading::Conversation {
             name,
             topic,
             member_count,
         } => (
-            format!("# {name}"),
+            name,
             (!topic.is_empty()).then_some(topic),
             member_count,
             true,
@@ -95,7 +95,7 @@ pub(crate) fn workspace_header(
                 .children(
                     member_action.map(|label| header_action(IconName::Users, Some(label), palette)),
                 )
-                .when(has_channel, |header| {
+                .when(has_conversation, |header| {
                     header.child(header_action(IconName::Search, None, palette))
                 })
                 .children(appearance_control),

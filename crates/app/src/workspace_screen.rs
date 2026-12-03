@@ -32,6 +32,7 @@ use crate::{
         tokens::{breakpoint, color, dimension},
     },
     narrow_navigation::NarrowNavigation,
+    presentation::{conversation_label, message_prompt},
     workspace_connection::WorkspaceConnection,
 };
 use live_rooms::LiveRooms;
@@ -164,7 +165,7 @@ impl WorkspaceScreen {
     }
 
     fn select_room(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_show_channels(cx) {
+        if !self.can_show_conversations(cx) {
             return;
         }
         let previous_room = self.workspace.selected_room().map(|room| room.id.clone());
@@ -220,7 +221,7 @@ impl WorkspaceScreen {
             .child(timeline)
             .child(composer(
                 self.composer.clone(),
-                room.name,
+                message_prompt(&room),
                 narrow,
                 palette,
                 None,
@@ -307,8 +308,8 @@ impl Render for WorkspaceScreen {
             .active(rgb(palette.nav_hover).into());
         let is_narrow = width < px(breakpoint::NARROW);
         let is_wide = width >= px(breakpoint::WIDE);
-        let show_channels = self.can_show_channels(cx);
-        let has_channels = show_channels && !self.workspace.rooms().is_empty();
+        let show_conversations = self.can_show_conversations(cx);
+        let has_conversations = show_conversations && !self.workspace.rooms().is_empty();
         let workspace_name = self.active_account(cx).map_or_else(
             || self.workspace.name.clone(),
             |account| {
@@ -343,7 +344,7 @@ impl Render for WorkspaceScreen {
         });
         let has_accounts = account_menu.is_some();
         let navigation_open =
-            is_narrow && (has_channels || has_accounts) && self.narrow_navigation.is_open;
+            is_narrow && (has_conversations || has_accounts) && self.narrow_navigation.is_open;
         let back = navigation_open.then(|| {
             Button::new("back-to-conversation")
                 .compact()
@@ -356,8 +357,8 @@ impl Render for WorkspaceScreen {
                 }))
                 .into_any_element()
         });
-        let navigation_control = (is_narrow && !navigation_open && (has_channels || has_accounts))
-            .then(|| {
+        let navigation_control =
+            (is_narrow && !navigation_open && (has_conversations || has_accounts)).then(|| {
                 Button::new("open-channel-navigation")
                     .compact()
                     .icon(IconName::Menu)
@@ -380,12 +381,12 @@ impl Render for WorkspaceScreen {
         let selected_room = self
             .workspace
             .selected_room()
-            .filter(|_| show_channels)
+            .filter(|_| show_conversations)
             .cloned();
         let selected_room_id = selected_room.as_ref().map(|room| room.id.clone());
         let heading = match selected_room.as_ref() {
-            Some(room) => WorkspaceHeading::Channel {
-                name: room.name.clone(),
+            Some(room) => WorkspaceHeading::Conversation {
+                name: conversation_label(room),
                 topic: room.topic.clone(),
                 member_count: self.room_member_counts.get(&room.id).copied(),
             },
@@ -394,7 +395,7 @@ impl Render for WorkspaceScreen {
                 subtitle: self.workspace_subtitle.clone(),
             },
         };
-        let (rooms, unread_count) = if show_channels {
+        let (rooms, unread_count) = if show_conversations {
             (
                 self.workspace.rooms().to_vec(),
                 self.workspace.total_unread_count(),
@@ -491,7 +492,7 @@ impl Render for WorkspaceScreen {
                                 ))
                                 .child(composer(
                                     self.composer.clone(),
-                                    room.name,
+                                    message_prompt(&room),
                                     is_narrow,
                                     palette,
                                     submission,
@@ -502,7 +503,7 @@ impl Render for WorkspaceScreen {
                             .render_channel(room, is_narrow, timeline_width, palette, cx)
                             .into_any_element(),
                         None => workspace_empty_state(
-                            self.channel_empty_state(has_channels, cx),
+                            self.channel_empty_state(has_conversations, cx),
                             palette,
                         )
                         .into_any_element(),
@@ -514,7 +515,7 @@ impl Render for WorkspaceScreen {
 fn selected_room_placeholder(workspace: &WorkspaceSnapshot) -> String {
     workspace
         .selected_room()
-        .map(|room| format!("Message #{}", room.name))
+        .map(message_prompt)
         .unwrap_or_else(|| "Write a message".into())
 }
 

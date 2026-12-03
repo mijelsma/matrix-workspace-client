@@ -265,7 +265,7 @@ fn distinguishes_no_selected_channel_from_an_empty_channel(cx: &mut TestAppConte
         );
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.find_all_by_label("No channel selected").len(), 1);
+            assert_eq!(window.find_all_by_label("Choose a conversation").len(), 1);
             assert!(window.find_all("message-composer").is_empty());
             if width == 620. {
                 window.click("open-channel-navigation", cx);
@@ -1891,7 +1891,7 @@ fn renders_the_component_gallery(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find_all("component-gallery").len(), 1);
         assert_eq!(window.find_all_by_label("No channels to show").len(), 1);
-        assert_eq!(window.find_all_by_label("No channel selected").len(), 1);
+        assert_eq!(window.find_all_by_label("Choose a conversation").len(), 1);
         assert_eq!(window.find_all_by_label("No messages yet").len(), 1);
         assert_eq!(window.find_all(("status-banner", 0usize)).len(), 1);
         assert_eq!(window.find_all(("status-banner", 1usize)).len(), 1);
@@ -2389,6 +2389,46 @@ fn reconnects_with_the_draft_and_cancels_live_sync_on_sign_out(cx: &mut TestAppC
     .expect("show connectivity again and keep the draft until sign-out");
     cx.run_until_parked();
     assert!(cancelled.get());
+}
+
+#[gpui_kit::test]
+fn keyboard_opens_a_joined_direct_conversation_without_a_channel_prefix(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            Room::new("!maya:example.org", "Maya Chen", "", 0, Vec::new())
+                .with_kind(matrix_workspace_core::RoomKind::Direct),
+            joined_channel(),
+        ])
+    }) as JoinedRoomsFuture]);
+    for room in ["!studio:example.org", "!maya:example.org"] {
+        adapter
+            .history
+            .borrow_mut()
+            .push_back((room, Box::pin(async { Ok(RoomHistoryPage::default()) })));
+    }
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("direct-messages-section").is_some());
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+        assert_eq!(window.find_by_label("Open Maya Chen").focused(), Some(true));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Message Maya Chen").value(), Some(""));
+        assert!(window.find_all_by_label("Message #Maya Chen").is_empty());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

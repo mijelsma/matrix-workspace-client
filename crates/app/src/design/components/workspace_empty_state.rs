@@ -42,8 +42,8 @@ pub(crate) fn workspace_empty_state(
         WorkspaceEmptyState::Unselected => (
             "workspace-without-selection",
             IconName::Menu,
-            "No channel selected",
-            Some("Choose a channel to see its messages."),
+            "Choose a conversation",
+            None,
             None,
         ),
         WorkspaceEmptyState::Channel => (
