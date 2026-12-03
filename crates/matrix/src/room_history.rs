@@ -17,7 +17,7 @@ use matrix_sdk::{
     },
 };
 use matrix_workspace_core::{
-    FormattedMessageBody, Message, MessageEdit, MessageReaction, MessageTimestamp,
+    AttachmentInfo, FormattedMessageBody, Message, MessageEdit, MessageReaction, MessageTimestamp,
     RoomHistoryError, RoomHistoryPage, RoomTimeline,
 };
 
@@ -113,29 +113,38 @@ pub(crate) fn project_timeline(
             timeline.edits.extend(read_text_edit(message));
             continue;
         }
-        let MessageType::Text(text) = &message.content.msgtype else {
-            continue;
-        };
         let reply_target = match &message.content.relates_to {
             Some(Relation::Reply(reply)) => Some(reply.in_reply_to.event_id.to_string()),
             _ => None,
         };
-        let body = if reply_target.is_some() {
-            remove_plain_reply_fallback(&text.body)
-        } else {
-            &text.body
-        };
         let timestamp = event.timestamp.map(message_timestamp).unwrap_or_default();
-        timeline.messages.push(
+        let msgtype = &message.content.msgtype;
+        let row = |body: &str| {
             Message::new(
                 message.event_id.to_string(),
                 message.sender.to_string(),
                 timestamp,
                 body,
             )
-            .with_formatted_body(formatted_text(text))
-            .replying_to(reply_target),
-        );
+            .replying_to(reply_target.clone())
+        };
+        if let Some(attachment) = read_attachment(msgtype) {
+            timeline
+                .messages
+                .push(row(attachment.name()).with_attachment(attachment));
+            continue;
+        }
+        let MessageType::Text(text) = msgtype else {
+            continue;
+        };
+        let body = if reply_target.is_some() {
+            remove_plain_reply_fallback(&text.body)
+        } else {
+            &text.body
+        };
+        timeline
+            .messages
+            .push(row(body).with_formatted_body(formatted_text(text)));
         timeline.edits.extend(
             message
                 .unsigned
@@ -150,6 +159,29 @@ pub(crate) fn project_timeline(
         );
     }
     timeline
+}
+
+fn read_attachment(msgtype: &MessageType) -> Option<AttachmentInfo> {
+    let (name, size) = match msgtype {
+        MessageType::File(file) => (
+            file.filename(),
+            file.info.as_ref().and_then(|info| info.size),
+        ),
+        MessageType::Image(image) => (
+            image.filename(),
+            image.info.as_ref().and_then(|info| info.size),
+        ),
+        MessageType::Audio(audio) => (
+            audio.filename(),
+            audio.info.as_ref().and_then(|info| info.size),
+        ),
+        MessageType::Video(video) => (
+            video.filename(),
+            video.info.as_ref().and_then(|info| info.size),
+        ),
+        _ => return None,
+    };
+    Some(AttachmentInfo::new(name, size.map(u64::from)))
 }
 
 pub(crate) fn project_message_edit(event: &TimelineEvent) -> Option<MessageEdit> {
@@ -207,6 +239,45 @@ mod tests {
 
     fn timeline_event(value: &serde_json::Value) -> TimelineEvent {
         TimelineEvent::from_plaintext(Raw::from_json_string(value.to_string()).unwrap())
+    }
+
+    #[test]
+    fn projects_an_encrypted_attachment_as_plain_filename_and_size() {
+        let event = timeline_event(&json!({
+            "type": "m.room.message",
+            "event_id": "$synthetic-file",
+            "sender": "@alice:example.org",
+            "origin_server_ts": 1720000000000_u64,
+            "content": {
+                "msgtype": "m.file",
+                "body": "Some unrelated caption",
+                "filename": "../Reports/<draft>\u{202e}.txt",
+                "file": {
+                    "url": "mxc://example.org/synthetic-ciphertext",
+                    "key": {
+                        "kty": "oct", "key_ops": ["encrypt", "decrypt"], "alg": "A256CTR",
+                        "k": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "ext": true
+                    },
+                    "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+                    "hashes": { "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+                    "v": "v2"
+                },
+                "info": { "size": 28 }
+            }
+        }));
+        assert!(
+            event.raw().deserialize().is_ok(),
+            "{:?}",
+            event.raw().deserialize().err()
+        );
+        let timeline = project_timeline([event], &RedactionRules::V11);
+        assert_eq!(timeline.messages.len(), 1);
+        let message = &timeline.messages[0];
+        let file = message.attachment().unwrap();
+        assert_eq!(file.name(), ".._Reports_<draft>.txt");
+        assert_eq!(file.size(), Some(28));
+        assert_eq!(message.body(), file.name());
+        assert!(message.formatted_body().is_none());
     }
 
     #[test]

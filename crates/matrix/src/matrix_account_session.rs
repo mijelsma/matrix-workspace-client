@@ -17,14 +17,15 @@ use matrix_workspace_core::{
     EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
     GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
     InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingMessageEdit,
+    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingAttachment, OutgoingMessageEdit,
     OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
     PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest, ReactionError,
     ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
     RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
     RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SavedAccountsFuture,
-    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
+    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError, SignOutFuture,
+    SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -47,6 +48,7 @@ use crate::{
     room_invitations::respond_to_invitation,
     room_sync::sync_room_updates,
     sdk_operation::run_sdk_operation,
+    send_attachment::send_attachment,
     send_reaction::send_reaction,
     send_text::send_text,
     session_persistence_error::SessionPersistenceError,
@@ -292,6 +294,20 @@ impl RoomAccess for MatrixAccountSession {
             send_text(client, &account, request).await
         };
         run_sdk_operation(operation, SendTextError::RequestFailed)
+    }
+
+    fn send_attachment(
+        &self,
+        account: AuthenticatedAccount,
+        request: OutgoingAttachment,
+    ) -> SendAttachmentFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(SendAttachmentError::RoomUnavailable)?;
+            send_attachment(client, &account, request).await
+        };
+        run_sdk_operation(operation, SendAttachmentError::RequestFailed)
     }
 
     fn edit_message(

@@ -23,7 +23,7 @@ use matrix_workspace_client::{
 };
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
-    AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount,
+    AppearanceStorageFuture, AppearanceStorageUnavailable, AttachmentInfo, AuthenticatedAccount,
     ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
     DirectChatError, DirectChatFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
     GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
@@ -31,16 +31,16 @@ use matrix_workspace_core::{
     HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
     InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
     LocalMatrixDataStatusFuture, MatrixSpace, Message, MessageEdit, MessageReaction,
-    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ReactionError,
+    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
+    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ReactionError,
     ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
     RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
     RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
     RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
-    SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
-    SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
-    WorkspaceSnapshot,
+    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
+    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
+    SsoSignInOutcome, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -2135,6 +2135,144 @@ fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
 }
 
 #[gpui_kit::test]
+fn attaches_a_file_only_after_confirmation_and_retries_without_losing_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!other:example.org", "other", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().extend([
+        (
+            "!studio:example.org",
+            Box::pin(async { Ok(RoomHistoryPage::default()) }) as RoomHistoryFuture,
+        ),
+        (
+            "!other:example.org",
+            Box::pin(async { Ok(RoomHistoryPage::default()) }) as RoomHistoryFuture,
+        ),
+    ]);
+    let file = tempfile::tempdir().unwrap();
+    let path = file.path().join("turnover.txt");
+    let contents = b"Synthetic handoff";
+    std::fs::write(&path, contents).unwrap();
+    let results: [SendAttachmentFuture; 2] = [
+        Box::pin(async { Err(SendAttachmentError::RequestFailed) }),
+        Box::pin(async {
+            Ok(
+                Message::new("$receipt", "@alice:example.org", "09:12", "turnover.txt")
+                    .with_attachment(AttachmentInfo::new("turnover.txt", Some(17))),
+            )
+        }),
+    ];
+    adapter.uploads.borrow_mut().extend(results);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for _ in 0..24 {
+        let reached = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                if window.find("composer-attach").focused() == Some(true) {
+                    window.press("enter", cx);
+                    true
+                } else {
+                    window.press("tab", cx);
+                    false
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+        if reached {
+            break;
+        }
+    }
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("composer-remove-attachment").is_none());
+        let input = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(input, cx);
+        window.input("A separate draft", cx);
+        window.click("composer-attach", cx);
+    })
+    .unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("attachment-card").is_some());
+        assert!(adapter.uploaded.borrow().is_empty());
+        window.click("composer-remove-attachment", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("attachment-card").is_none());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("A separate draft")
+        );
+        window.click("composer-attach", cx);
+    })
+    .unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("composer-send", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("composer-send-failed").is_some());
+        window.click("composer-send", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("composer-send-failed").is_none());
+        assert!(window.try_find("composer-remove-attachment").is_none());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("A separate draft")
+        );
+        assert!(window.try_find("attachment-card").is_some());
+        window.click("composer-attach", cx);
+        window.click(("room", 1usize), cx);
+    })
+    .unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("composer-remove-attachment").is_none());
+    })
+    .unwrap();
+    let uploaded = adapter.uploaded.borrow();
+    assert_eq!(uploaded.len(), 2);
+    assert_eq!(uploaded[0].transaction_id(), uploaded[1].transaction_id());
+    assert!(
+        uploaded.iter().all(
+            |request| request.room_id() == "!studio:example.org" && request.bytes() == contents
+        )
+    );
+}
+
+#[gpui_kit::test]
 fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
     cx: &mut TestAppContext,
 ) {
@@ -4185,6 +4323,8 @@ struct RoomRequests {
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
     requested_history: RefCell<Vec<(String, Option<String>)>>,
     sends: RefCell<VecDeque<SendTextFuture>>,
+    uploads: RefCell<VecDeque<SendAttachmentFuture>>,
+    uploaded: RefCell<Vec<OutgoingAttachment>>,
     edits: RefCell<VecDeque<EditMessageFuture>>,
     edited: RefCell<Vec<OutgoingMessageEdit>>,
     deletions: RefCell<VecDeque<RedactMessageFuture>>,
@@ -4253,6 +4393,19 @@ impl RoomAccess for RoomRequests {
             .borrow_mut()
             .pop_front()
             .expect("expected text submission")
+    }
+
+    fn send_attachment(
+        &self,
+        account: AuthenticatedAccount,
+        request: OutgoingAttachment,
+    ) -> SendAttachmentFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.uploaded.borrow_mut().push(request);
+        self.uploads
+            .borrow_mut()
+            .pop_front()
+            .expect("expected attachment")
     }
 
     fn edit_message(
@@ -4361,6 +4514,8 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         history: RefCell::default(),
         requested_history: RefCell::default(),
         sends: RefCell::default(),
+        uploads: RefCell::default(),
+        uploaded: RefCell::default(),
         edits: RefCell::default(),
         edited: RefCell::default(),
         deletions: RefCell::default(),

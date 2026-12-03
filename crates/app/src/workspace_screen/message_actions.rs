@@ -72,6 +72,7 @@ impl WorkspaceScreen {
     ) -> Option<AnyElement> {
         let target = self.message_action_target(message, cx)?;
         let owned = target.account.user_id() == message.sender;
+        let editable = owned && message.attachment().is_none();
         let screen = cx.weak_entity();
         let label = "Message actions";
         let button = Button::new(SharedString::from(format!(
@@ -98,7 +99,9 @@ impl WorkspaceScreen {
                         ("Reply to message", MessageAction::Reply),
                         ("React with emoji", MessageAction::React),
                     ] {
-                        if !owned && matches!(action, MessageAction::Edit | MessageAction::Delete) {
+                        if matches!(action, MessageAction::Edit) && !editable
+                            || matches!(action, MessageAction::Delete) && !owned
+                        {
                             continue;
                         }
                         let target = target.clone();

@@ -1,4 +1,7 @@
-use crate::{FormattedMessageBody, MessageEdit, MessageTimestamp, display_label::bounded_label};
+use crate::{
+    AttachmentInfo, FormattedMessageBody, MessageEdit, MessageTimestamp,
+    display_label::bounded_label,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Message {
@@ -9,6 +12,7 @@ pub struct Message {
     body: String,
     formatted: Option<FormattedMessageBody>,
     reply_to: Option<String>,
+    attachment: Option<AttachmentInfo>,
     edits: Vec<MessageEdit>,
     redacted: bool,
 }
@@ -28,9 +32,20 @@ impl Message {
             body: body.into(),
             formatted: None,
             reply_to: None,
+            attachment: None,
             edits: Vec::new(),
             redacted: false,
         }
+    }
+
+    pub fn with_attachment(mut self, attachment: AttachmentInfo) -> Self {
+        self.body = attachment.name().to_owned();
+        self.attachment = Some(attachment);
+        self
+    }
+
+    pub fn attachment(&self) -> Option<&AttachmentInfo> {
+        self.attachment.as_ref()
     }
     pub fn with_formatted_body(mut self, body: Option<FormattedMessageBody>) -> Self {
         self.formatted = body;
@@ -84,6 +99,7 @@ impl Message {
 
     pub(crate) fn apply_edit(&mut self, edit: MessageEdit) -> bool {
         if self.redacted
+            || self.attachment.is_some()
             || self.id != edit.target_id
             || self.sender != edit.sender
             || self
@@ -108,6 +124,7 @@ impl Message {
         self.body.clear();
         self.formatted = None;
         self.reply_to = None;
+        self.attachment = None;
         self.edits.clear();
         self.redacted = true;
         true

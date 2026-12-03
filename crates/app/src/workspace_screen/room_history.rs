@@ -315,6 +315,15 @@ impl WorkspaceScreen {
         self.timeline_scroll.max_offset().y + self.timeline_scroll.offset().y <= px(2.)
     }
 
+    pub(super) fn retain_timeline_bottom(&self, cx: &Context<Self>) {
+        if self.timeline_is_at_latest()
+            && let Some(live) = self.current_live_rooms(cx)
+            && let Some(last) = live.history.messages().len().checked_sub(1)
+        {
+            self.scroll_to_message(last);
+        }
+    }
+
     pub(super) fn render_earlier_history(
         &self,
         palette: Palette,

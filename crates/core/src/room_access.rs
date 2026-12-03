@@ -3,9 +3,10 @@ use std::{future::Future, pin::Pin};
 use crate::{
     AuthenticatedAccount, ChannelCreationError, ChannelJoinError, DirectChatError,
     EditMessageError, GroupCreationError, InvitationError, InvitationResponse, Message,
-    MessageEdit, MessageReaction, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
-    OutgoingText, ReactionError, RedactMessageError, Room, RoomDirectory, RoomDirectoryError,
-    RoomHistoryError, RoomHistoryPage, RoomSyncBatch, RoomSyncError, SendTextError,
+    MessageEdit, MessageReaction, OutgoingAttachment, OutgoingMessageEdit,
+    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, ReactionError, RedactMessageError,
+    Room, RoomDirectory, RoomDirectoryError, RoomHistoryError, RoomHistoryPage, RoomSyncBatch,
+    RoomSyncError, SendAttachmentError, SendTextError,
 };
 
 pub type RoomDirectoryFuture =
@@ -14,6 +15,7 @@ pub type RoomHistoryFuture =
     Pin<Box<dyn Future<Output = Result<RoomHistoryPage, RoomHistoryError>>>>;
 
 pub type SendTextFuture = Pin<Box<dyn Future<Output = Result<Message, SendTextError>>>>;
+pub type SendAttachmentFuture = Pin<Box<dyn Future<Output = Result<Message, SendAttachmentError>>>>;
 pub type EditMessageFuture = Pin<Box<dyn Future<Output = Result<MessageEdit, EditMessageError>>>>;
 pub type ReactionFuture = Pin<Box<dyn Future<Output = Result<MessageReaction, ReactionError>>>>;
 pub type RedactMessageFuture = Pin<Box<dyn Future<Output = Result<(), RedactMessageError>>>>;
@@ -38,6 +40,12 @@ pub trait RoomAccess {
     ) -> RoomHistoryFuture;
 
     fn send_text(&self, account: AuthenticatedAccount, request: OutgoingText) -> SendTextFuture;
+
+    fn send_attachment(
+        &self,
+        account: AuthenticatedAccount,
+        request: OutgoingAttachment,
+    ) -> SendAttachmentFuture;
 
     fn edit_message(
         &self,

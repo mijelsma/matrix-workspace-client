@@ -1,6 +1,7 @@
 mod account_directory;
 mod appearance_preference;
 mod appearance_preference_store;
+mod attachment_info;
 mod authenticated_account;
 mod channel_creation_error;
 mod channel_join_error;
@@ -28,6 +29,7 @@ mod message;
 mod message_edit;
 mod message_reaction;
 mod message_timestamp;
+mod outgoing_attachment;
 mod outgoing_message_edit;
 mod outgoing_message_redaction;
 mod outgoing_reaction;
@@ -50,6 +52,7 @@ mod room_sync_batch;
 mod room_sync_error;
 mod room_timeline;
 mod room_timeline_update;
+mod send_attachment_error;
 mod send_text_error;
 mod session_restore_error;
 mod session_restorer;
@@ -66,6 +69,7 @@ pub use appearance_preference::AppearancePreference;
 pub use appearance_preference_store::{
     AppearancePreferenceStore, AppearanceStorageFuture, AppearanceStorageUnavailable,
 };
+pub use attachment_info::AttachmentInfo;
 pub use authenticated_account::AuthenticatedAccount;
 pub use channel_creation_error::ChannelCreationError;
 pub use channel_join_error::ChannelJoinError;
@@ -94,6 +98,7 @@ pub use message::Message;
 pub use message_edit::MessageEdit;
 pub use message_reaction::MessageReaction;
 pub use message_timestamp::MessageTimestamp;
+pub use outgoing_attachment::{ATTACHMENT_BUFFER_LIMIT, OutgoingAttachment};
 pub use outgoing_message_edit::OutgoingMessageEdit;
 pub use outgoing_message_redaction::OutgoingMessageRedaction;
 pub use outgoing_reaction::OutgoingReaction;
@@ -108,7 +113,7 @@ pub use room::Room;
 pub use room_access::{
     ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, EditMessageFuture,
     GroupCreationFuture, InvitationFuture, ReactionFuture, RedactMessageFuture, RoomAccess,
-    RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture, SendTextFuture,
+    RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture, SendAttachmentFuture, SendTextFuture,
 };
 pub use room_directory::RoomDirectory;
 pub use room_directory_error::RoomDirectoryError;
@@ -120,6 +125,7 @@ pub use room_sync_batch::RoomSyncBatch;
 pub use room_sync_error::RoomSyncError;
 pub use room_timeline::RoomTimeline;
 pub use room_timeline_update::RoomTimelineUpdate;
+pub use send_attachment_error::SendAttachmentError;
 pub use send_text_error::SendTextError;
 pub use session_restore_error::SessionRestoreError;
 pub use session_restorer::{SessionRestoreFuture, SessionRestorer};

@@ -10,9 +10,9 @@ use matrix_workspace_core::{
 };
 
 use super::{
-    WorkspaceScreen, message_delivery::MessageDelivery, message_reactions::MessageReactions,
-    room_history::RoomHistory, room_invitations::RoomInvitations,
-    space_navigation::SpaceNavigation,
+    WorkspaceScreen, attachment_delivery::AttachmentDelivery, message_delivery::MessageDelivery,
+    message_reactions::MessageReactions, room_history::RoomHistory,
+    room_invitations::RoomInvitations, space_navigation::SpaceNavigation,
 };
 use crate::{
     WorkspaceStatus, design::components::WorkspaceEmptyState, presentation::message_prompt,
@@ -24,6 +24,7 @@ pub(super) struct LiveRooms {
     pub(super) recovery: Option<Rc<dyn EncryptionRecovery>>,
     pub(super) history: RoomHistory,
     pub(super) delivery: MessageDelivery,
+    pub(super) attachments: AttachmentDelivery,
     pub(super) reactions: MessageReactions,
     pub(super) invitations: RoomInvitations,
     pub(super) spaces: SpaceNavigation,
@@ -73,6 +74,7 @@ impl LiveRooms {
             recovery,
             history: RoomHistory::default(),
             delivery: MessageDelivery::default(),
+            attachments: AttachmentDelivery::Idle,
             reactions: MessageReactions::default(),
             invitations: RoomInvitations::default(),
             spaces: SpaceNavigation::new(cx),
@@ -153,6 +155,7 @@ impl WorkspaceScreen {
         live.sync_status = None;
         live.history.clear();
         live.delivery = MessageDelivery::default();
+        live.attachments = AttachmentDelivery::Idle;
         live.reactions = MessageReactions::default();
         live.invitations = RoomInvitations::default();
         live.spaces.reconcile(Vec::new());

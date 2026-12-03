@@ -42,6 +42,9 @@ impl WorkspaceScreen {
         let Some((target, message)) = self.owned_message(&target_id, cx) else {
             return;
         };
+        if message.attachment().is_some() {
+            return;
+        }
         let source = live.source.clone();
         let original = message.body().to_owned();
         let workspace = cx.entity();

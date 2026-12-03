@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{Message, is_message_link};
 
-use super::avatar::initials;
+use super::{attachment_card, avatar::initials};
 
 use crate::{
     MessageExtras,
@@ -53,19 +53,38 @@ pub(crate) fn message_row(
     let sender_initials = initials(message.author_label());
     let available_body_width = available_body_width(narrow, row_width);
     let body_width = message_body_width(narrow, row_width);
-    let body_id = "message-body";
-    let body = match (redacted, format) {
-        (true, _) => TextView::html(body_id, "<p>Message deleted</p>"),
-        (false, MessageBodyFormat::Matrix) => {
-            let html = message.formatted_body().map_or_else(
-                || plain_text_document(message.body()),
-                |formatted| formatted.html().to_owned(),
-            );
-            TextView::html(body_id, html)
-        }
-        (false, MessageBodyFormat::PreviewMarkdown) => {
-            TextView::markdown(body_id, message.body().to_owned())
-        }
+    let body = if let Some(file) = message.attachment() {
+        attachment_card(file, palette).into_any_element()
+    } else {
+        let body = match (redacted, format) {
+            (true, _) => TextView::html("message-body", "<p>Message deleted</p>"),
+            (false, MessageBodyFormat::Matrix) => {
+                let html = message.formatted_body().map_or_else(
+                    || plain_text_document(message.body()),
+                    |formatted| formatted.html().to_owned(),
+                );
+                TextView::html("message-body", html)
+            }
+            (false, MessageBodyFormat::PreviewMarkdown) => {
+                TextView::markdown("message-body", message.body().to_owned())
+            }
+        };
+        body.link(|link, _| is_message_link(link.url.as_str()).then(|| link.clone()))
+            .on_link_click(|url, _, _, cx| {
+                if is_message_link(url.as_str()) {
+                    open_message_link(url.as_str(), cx);
+                }
+            })
+            .selectable(true)
+            .scrollable(false)
+            .w(body_width)
+            .max_w(body_width)
+            .min_w(px(0.))
+            .whitespace_normal()
+            .text_size(px(typography::BODY))
+            .when(redacted, |text| text.text_color(rgb(palette.text_muted)))
+            .line_height(px(dimension::MESSAGE_LINE))
+            .into_any_element()
     };
     let mut content = div()
         .id(("message-content", index))
@@ -102,23 +121,7 @@ pub(crate) fn message_row(
                 })),
         )
         .children(reply)
-        .child(
-            body.link(|link, _| is_message_link(link.url.as_str()).then(|| link.clone()))
-                .on_link_click(|url, _, _, cx| {
-                    if is_message_link(url.as_str()) {
-                        open_message_link(url.as_str(), cx);
-                    }
-                })
-                .selectable(true)
-                .scrollable(false)
-                .w(body_width)
-                .max_w(body_width)
-                .min_w(px(0.))
-                .whitespace_normal()
-                .text_size(px(typography::BODY))
-                .when(redacted, |text| text.text_color(rgb(palette.text_muted)))
-                .line_height(px(dimension::MESSAGE_LINE)),
-        );
+        .child(body);
 
     let reactions = if reaction_chips.is_empty() {
         extras

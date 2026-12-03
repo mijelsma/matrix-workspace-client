@@ -5564,8 +5564,13 @@ dependencies = [
 name = "matrix-workspace-client"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
  "gpui-kit",
+ "js-sys",
  "matrix-workspace-core",
+ "tempfile",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
@@ -5592,6 +5597,7 @@ dependencies = [
  "keyring",
  "matrix-sdk",
  "matrix-workspace-core",
+ "mime_guess",
  "open",
  "serde",
  "serde_json",

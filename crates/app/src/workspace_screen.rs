@@ -1,3 +1,4 @@
+mod attachment_delivery;
 mod conversation_dialog;
 mod history_recovery_dialog;
 mod live_rooms;
@@ -190,6 +191,10 @@ impl WorkspaceScreen {
         }
         if self.workspace.select_room(&room_id).is_err() {
             return;
+        }
+        if let Some(live) = &mut self.live_rooms {
+            // A file selection belongs to this visit to the conversation.
+            live.attachments = attachment_delivery::AttachmentDelivery::Idle;
         }
 
         let previous_draft = self.composer_draft(cx);
@@ -628,6 +633,16 @@ fn timeline_row_height(
     width: Pixels,
     has_accessories: bool,
 ) -> f32 {
+    let decoration = if has_accessories {
+        dimension::MESSAGE_ACCESSORIES
+    } else {
+        0.
+    };
+    if message.attachment().is_some() {
+        return dimension::MESSAGE_ROW_MIN - dimension::MESSAGE_LINE
+            + dimension::ATTACHMENT_CARD_HEIGHT
+            + decoration;
+    }
     let body_width = f32::from(message_body_width(narrow, width));
     let body_capacity = (body_width / (typography::BODY * 0.53)).floor().max(1.) as usize;
     let wrapped_lines = |length: usize| length.div_ceil(body_capacity).max(1);
@@ -658,11 +673,6 @@ fn timeline_row_height(
             text + code
         },
     );
-    let decoration = if has_accessories {
-        dimension::MESSAGE_ACCESSORIES
-    } else {
-        0.
-    };
     let height = dimension::MESSAGE_ROW_MIN
         + (lines.saturating_sub(1) as f32 * dimension::MESSAGE_LINE)
         + decoration;

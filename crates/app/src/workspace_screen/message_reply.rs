@@ -31,11 +31,7 @@ impl WorkspaceScreen {
         {
             return;
         }
-        if self.timeline_is_at_latest()
-            && let Some(last) = live.history.messages().len().checked_sub(1)
-        {
-            self.scroll_to_message(last);
-        }
+        self.retain_timeline_bottom(cx);
         self.composer_reply_to = Some(target);
         self.focus_composer(window, cx);
     }
@@ -69,6 +65,7 @@ impl WorkspaceScreen {
                         .icon(IconName::X)
                         .accessibility_label("Remove reply reference")
                         .on_click(cx.listener(|screen, _, window, cx| {
+                            screen.retain_timeline_bottom(cx);
                             screen.composer_reply_to = None;
                             screen.focus_composer(window, cx);
                         })),
@@ -116,7 +113,7 @@ impl WorkspaceScreen {
         )
     }
 
-    fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }

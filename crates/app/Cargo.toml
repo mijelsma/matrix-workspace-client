@@ -11,10 +11,15 @@ gpui-kit = { workspace = true, features = ["syntect"] }
 matrix-workspace-core.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-web-sys.workspace = true
+futures-channel.workspace = true
+js-sys = "=0.3.107"
+wasm-bindgen.workspace = true
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { workspace = true, features = ["Blob", "Document", "Event", "File", "FileList", "HtmlInputElement"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::component::{
     Disableable as _,
     button::{Button, ButtonVariants as _},
-    input::{Textarea, TextareaState},
+    input::{IndentInline, OutdentInline, Textarea, TextareaState},
 };
 use gpui_kit::{
     AnyElement, App, Entity, IntoElement, Role, TestSupportExt as _, Window, div, prelude::*, px,
@@ -25,6 +25,10 @@ type SubmitMessage = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) struct ComposerSubmission {
     pub(crate) state: ComposerDelivery,
     pub(crate) can_send: bool,
+    pub(crate) file_button: Option<&'static str>,
+    pub(crate) file_error: Option<&'static str>,
+    pub(crate) attach: AnyElement,
+    pub(crate) attachment: Option<AnyElement>,
     pub(crate) reply: Option<AnyElement>,
     pub(crate) submit: SubmitMessage,
 }
@@ -36,14 +40,28 @@ pub(crate) fn composer(
     palette: Palette,
     submission: Option<ComposerSubmission>,
 ) -> impl IntoElement {
-    let mut submission = submission;
-    let reply = submission
-        .as_mut()
-        .and_then(|submission| submission.reply.take());
+    let preview = submission.is_none();
     let delivery = submission
         .as_ref()
         .map_or(ComposerDelivery::Idle, |submission| submission.state);
-    let preview = submission.is_none();
+    let file_error = submission
+        .as_ref()
+        .and_then(|submission| submission.file_error);
+    let file_button = submission
+        .as_ref()
+        .and_then(|submission| submission.file_button);
+    let can_send = submission
+        .as_ref()
+        .is_some_and(|submission| submission.can_send);
+    let (attach, attachment, reply, submit) =
+        submission.map_or((None, None, None, None), |submission| {
+            (
+                Some(submission.attach),
+                submission.attachment,
+                submission.reply,
+                Some(submission.submit),
+            )
+        });
     let failure = match delivery {
         ComposerDelivery::Failed(error) => Some(match error {
             SendTextError::RoomUnavailable => {
@@ -61,22 +79,19 @@ pub(crate) fn composer(
         }),
         _ => None,
     };
+    let label = file_button.unwrap_or(if matches!(delivery, ComposerDelivery::Sending) {
+        "Sending…"
+    } else {
+        "Send"
+    });
     let send = Button::new("composer-send")
         .primary()
         .compact()
-        .disabled(
-            submission
-                .as_ref()
-                .is_none_or(|submission| !submission.can_send),
-        )
-        .label(if matches!(delivery, ComposerDelivery::Sending) {
-            "Sending…"
-        } else {
-            "Send"
-        })
+        .disabled(!can_send)
+        .label(label)
         .on_click(move |_, window, cx| {
-            if let Some(submission) = &submission {
-                (submission.submit)(window, cx);
+            if let Some(submit) = &submit {
+                submit(window, cx);
             }
         });
     div()
@@ -86,7 +101,7 @@ pub(crate) fn composer(
         .pt(px(space::SM))
         .pb(px(if narrow { space::MD } else { space::XL }))
         .bg(rgb(palette.surface))
-        .children(failure.map(|text| {
+        .children(file_error.or(failure).map(|text| {
             div()
                 .id("composer-send-failed")
                 .test_support()
@@ -101,6 +116,16 @@ pub(crate) fn composer(
             div()
                 .id("message-composer")
                 .test_support()
+                // Plain GPUI textareas use these actions for indentation. The
+                // message editor belongs to the workspace's tab order.
+                .capture_action(|_: &IndentInline, window, cx| {
+                    window.focus_next(cx);
+                    cx.stop_propagation();
+                })
+                .capture_action(|_: &OutdentInline, window, cx| {
+                    window.focus_prev(cx);
+                    cx.stop_propagation();
+                })
                 .overflow_hidden()
                 .rounded(px(radius::MD))
                 .border_1()
@@ -115,6 +140,7 @@ pub(crate) fn composer(
                         .w_full()
                         .h(px(48.)),
                 )
+                .children(attachment)
                 .child(
                     div()
                         .h(px(40.))
@@ -124,15 +150,19 @@ pub(crate) fn composer(
                         .justify_between()
                         .border_t_1()
                         .border_color(rgb(palette.border))
-                        .child(div().flex().items_center().gap(px(space::XS)).when(
-                            preview,
-                            |actions| {
-                                actions
-                                    .child(Button::new("composer-add").compact().label("+"))
-                                    .child(Button::new("composer-format").compact().label("Aa"))
-                                    .child(Button::new("composer-emoji").compact().label("☺"))
-                            },
-                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(space::XS))
+                                .children(attach)
+                                .when(preview, |actions| {
+                                    actions
+                                        .child(Button::new("composer-add").compact().label("+"))
+                                        .child(Button::new("composer-format").compact().label("Aa"))
+                                        .child(Button::new("composer-emoji").compact().label("☺"))
+                                }),
+                        )
                         .child(
                             div()
                                 .flex()

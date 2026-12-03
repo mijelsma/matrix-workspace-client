@@ -21,6 +21,10 @@ struct PendingSend {
 }
 
 impl MessageDelivery {
+    pub(super) fn is_sending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn interrupt(&mut self) {
         if let Some(pending) = self.pending.take() {
             // The server might have accepted a send whose reply was cancelled.
@@ -47,7 +51,8 @@ impl WorkspaceScreen {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Option<ComposerSubmission> {
-        let delivery = &self.current_live_rooms(cx)?.delivery;
+        let live = self.current_live_rooms(cx)?;
+        let delivery = &live.delivery;
         let state = match &delivery.pending {
             Some(pending) if pending.request.room_id() == room_id => ComposerDelivery::Sending,
             _ => delivery
@@ -57,15 +62,31 @@ impl WorkspaceScreen {
                     ComposerDelivery::Failed(*error)
                 }),
         };
-        let can_send =
-            delivery.pending.is_none() && !self.composer.read(cx).value().trim().is_empty();
+        let file_button = live.attachments.button_label();
+        let can_send = !delivery.is_sending()
+            && if file_button.is_some() {
+                live.attachments.can_send()
+            } else {
+                !live.attachments.blocks_text() && !self.composer.read(cx).value().trim().is_empty()
+            };
+        let (attach, attachment) = self.attachment_control(&live.attachments, palette, cx);
         let screen = cx.entity();
         Some(ComposerSubmission {
             state,
             can_send,
+            file_button,
+            file_error: live.attachments.error(),
+            attach,
+            attachment,
             reply: self.composer_reply_reference(palette, cx),
             submit: Rc::new(move |window, cx| {
-                screen.update(cx, |screen, cx| screen.send_composer(window, cx))
+                screen.update(cx, |screen, cx| {
+                    if file_button.is_some() {
+                        screen.submit_attachment(window, cx);
+                    } else {
+                        screen.send_composer(window, cx);
+                    }
+                })
             }),
         })
     }
@@ -84,7 +105,7 @@ impl WorkspaceScreen {
         let Some(live) = &mut self.live_rooms else {
             return;
         };
-        if live.delivery.pending.is_some() {
+        if live.delivery.is_sending() || live.attachments.blocks_text() {
             return;
         }
         let request = live

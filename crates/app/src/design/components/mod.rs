@@ -1,5 +1,7 @@
 mod account_session_panel;
+mod attachment_card;
 mod avatar;
+pub(crate) use attachment_card::attachment_card;
 mod composer;
 mod homeserver_connection;
 mod message_row;
