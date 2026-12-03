@@ -13,12 +13,18 @@ use super::{
     CheckError, cargo, mac_release_configuration::MacReleaseConfiguration, repository_root,
 };
 
-const PACKAGE: &str = "matrix-workspace-shell";
-const EXECUTABLE: &str = "matrix-workspace-client";
+pub(super) const PACKAGE: &str = "matrix-workspace-shell";
+pub(super) const EXECUTABLE: &str = "matrix-workspace-client";
 const DISPLAY_NAME: &str = "Matrix Workspace Client";
 const BUNDLE_ID: &str = "com.jelsmadevelopment.matrix-workspace-client";
 const SPARKLE_SHA256: &str = "c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c";
 const PACKAGE_USAGE: &str = "usage: cargo xtask package [--release-config <file>]";
+
+pub(super) enum MacBundleSigning<'a> {
+    AdHoc,
+    Development(&'a str),
+    Release(&'a MacReleaseConfiguration),
+}
 
 pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let release = match (args.next().as_deref(), args.next(), args.next()) {
@@ -54,7 +60,10 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let payload = staging.path().join(&name);
     let bundle = payload.join(format!("{DISPLAY_NAME}.app"));
     build_mac_executable(source.path(), &build, &target, &bundle)?;
-    assemble_mac_bundle(&bundle, &version, release.as_ref())?;
+    let signing = release
+        .as_ref()
+        .map_or(MacBundleSigning::AdHoc, MacBundleSigning::Release);
+    assemble_mac_bundle(&bundle, &version, signing)?;
     fs::copy(source.path().join("LICENSE"), payload.join("LICENSE"))?;
     fs::copy(
         source
@@ -176,9 +185,9 @@ fn extract_source(repository: &Path, revision: &str, source: &Path) -> Result<()
     extracted
 }
 
-fn package_version(source: &Path) -> Result<String, Box<dyn Error>> {
+pub(super) fn package_version(source: &Path) -> Result<String, Box<dyn Error>> {
     let metadata = output(
-        "read committed package metadata",
+        "read package metadata",
         Command::new(cargo())
             .args(["metadata", "--no-deps", "--locked", "--format-version", "1"])
             .current_dir(source),
@@ -197,23 +206,28 @@ fn package_version(source: &Path) -> Result<String, Box<dyn Error>> {
         .ok_or_else(|| "workspace client version not found".into())
 }
 
-fn assemble_mac_bundle(
+pub(super) fn assemble_mac_bundle(
     bundle: &Path,
     version: &str,
-    release: Option<&MacReleaseConfiguration>,
+    signing: MacBundleSigning<'_>,
 ) -> Result<(), Box<dyn Error>> {
     let contents = bundle.join("Contents");
+    let display_name = if matches!(signing, MacBundleSigning::Development(_)) {
+        "Summit"
+    } else {
+        DISPLAY_NAME
+    };
     let mut info = json!({
         "CFBundleExecutable": EXECUTABLE,
         "CFBundleIdentifier": BUNDLE_ID,
-        "CFBundleName": DISPLAY_NAME,
-        "CFBundleDisplayName": DISPLAY_NAME,
+        "CFBundleName": display_name,
+        "CFBundleDisplayName": display_name,
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version.split(['-', '+']).next().unwrap_or(version),
         "CFBundleVersion": version,
         "NSHighResolutionCapable": true,
     });
-    if let Some(release) = release {
+    if let MacBundleSigning::Release(release) = &signing {
         info["CFBundleVersion"] = json!(release.build_number.to_string());
         info["SUFeedURL"] = json!(release.update_feed);
         info["SUPublicEDKey"] = json!(release.update_public_key);
@@ -229,16 +243,23 @@ fn assemble_mac_bundle(
         "write the bundle property list",
         Command::new("plutil").args(["-convert", "xml1"]).arg(plist),
     )?;
-    if let Some(release) = release {
-        embed_sparkle(&contents, release)?;
-        sign_for_distribution(bundle, &release.developer_id)?;
-    } else {
-        run_command(
+    match signing {
+        MacBundleSigning::Release(release) => {
+            embed_sparkle(&contents, release)?;
+            sign_for_distribution(bundle, &release.developer_id)?;
+        }
+        MacBundleSigning::Development(identity) => run_command(
+            "sign macOS development bundle",
+            Command::new("codesign")
+                .args(["--force", "--timestamp=none", "--sign", identity])
+                .arg(bundle),
+        )?,
+        MacBundleSigning::AdHoc => run_command(
             "sign local macOS bundle",
             Command::new("codesign")
                 .args(["--force", "--sign", "-"])
                 .arg(bundle),
-        )?;
+        )?,
     }
     run_command(
         "verify macOS bundle and embedded code",
