@@ -79,6 +79,7 @@ impl WorkspaceScreen {
             attach,
             attachment,
             reply: self.composer_reply_reference(palette, cx),
+            typing: live.typing.peer_label().map(str::to_owned),
             submit: Rc::new(move |window, cx| {
                 screen.update(cx, |screen, cx| {
                     if file_button.is_some() {
@@ -102,6 +103,7 @@ impl WorkspaceScreen {
             return;
         };
         let draft = self.composer_draft(cx);
+        self.stop_editor_typing();
         let Some(live) = &mut self.live_rooms else {
             return;
         };

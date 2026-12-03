@@ -57,6 +57,7 @@ mod room_sync_batch;
 mod room_sync_error;
 mod room_timeline;
 mod room_timeline_update;
+mod room_typing_update;
 mod send_attachment_error;
 mod send_text_error;
 mod session_restore_error;
@@ -67,6 +68,7 @@ mod sign_in_provider;
 mod sso_authenticator;
 mod sso_sign_in_error;
 mod sso_sign_in_outcome;
+mod typing_notice_error;
 mod workspace;
 
 pub use account_directory::{AccountActivationFuture, AccountDirectory, SavedAccountsFuture};
@@ -83,6 +85,7 @@ pub use conversation_draft::ConversationDraft;
 pub use conversation_drafts::ConversationDrafts;
 pub use conversation_timeline::ConversationTimeline;
 pub use direct_chat_error::DirectChatError;
+pub use display_label::member_label;
 pub use download_attachment_error::DownloadAttachmentError;
 pub use edit_message_error::EditMessageError;
 pub use encryption_recovery::{EncryptionRecovery, HistoryRecoveryFuture};
@@ -122,7 +125,7 @@ pub use room_access::{
     ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, DownloadAttachmentFuture,
     EditMessageFuture, GroupCreationFuture, InvitationFuture, MarkRoomReadFuture, ReactionFuture,
     RedactMessageFuture, RoomAccess, RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture,
-    SendAttachmentFuture, SendTextFuture,
+    SendAttachmentFuture, SendTextFuture, TypingNoticeFuture,
 };
 pub use room_directory::RoomDirectory;
 pub use room_directory_error::RoomDirectoryError;
@@ -136,6 +139,7 @@ pub use room_sync_batch::RoomSyncBatch;
 pub use room_sync_error::RoomSyncError;
 pub use room_timeline::RoomTimeline;
 pub use room_timeline_update::RoomTimelineUpdate;
+pub use room_typing_update::RoomTypingUpdate;
 pub use send_attachment_error::SendAttachmentError;
 pub use send_text_error::SendTextError;
 pub use session_restore_error::SessionRestoreError;
@@ -148,4 +152,5 @@ pub use sign_in_provider::SignInProvider;
 pub use sso_authenticator::{SsoAuthenticator, SsoSignInFuture};
 pub use sso_sign_in_error::SsoSignInError;
 pub use sso_sign_in_outcome::SsoSignInOutcome;
+pub use typing_notice_error::TypingNoticeError;
 pub use workspace::{SelectRoomError, WorkspaceSnapshot};

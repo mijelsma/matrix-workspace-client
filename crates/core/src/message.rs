@@ -1,6 +1,6 @@
 use crate::{
     AttachmentInfo, FormattedMessageBody, MessageEdit, MessageTimestamp,
-    display_label::bounded_label,
+    display_label::{MEMBER_LABEL_LIMIT, bounded_label, user_local_name},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -59,19 +59,13 @@ impl Message {
     }
 
     pub fn set_display_name(&mut self, display_name: Option<&str>) {
-        self.display_name = display_name.and_then(|name| bounded_label(name, 80));
+        self.display_name = display_name.and_then(|name| bounded_label(name, MEMBER_LABEL_LIMIT));
     }
 
     pub fn author_label(&self) -> &str {
         self.display_name
             .as_deref()
-            .or_else(|| {
-                self.sender
-                    .strip_prefix('@')?
-                    .split_once(':')
-                    .map(|(localpart, _)| localpart)
-            })
-            .unwrap_or(&self.sender)
+            .unwrap_or_else(|| user_local_name(&self.sender))
     }
 
     pub fn formatted_body(&self) -> Option<&FormattedMessageBody> {

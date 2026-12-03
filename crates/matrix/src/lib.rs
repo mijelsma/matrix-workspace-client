@@ -24,6 +24,7 @@ mod room_history;
 mod room_invitations;
 mod room_read;
 mod room_sync;
+mod room_typing;
 mod sdk_operation;
 mod send_attachment;
 mod send_reaction;

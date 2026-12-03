@@ -7,7 +7,7 @@ use crate::{
     OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
     OutgoingText, ReactionError, RedactMessageError, Room, RoomDirectory, RoomDirectoryError,
     RoomHistoryError, RoomHistoryPage, RoomSyncBatch, RoomSyncError, SendAttachmentError,
-    SendTextError,
+    SendTextError, TypingNoticeError,
 };
 
 pub type RoomDirectoryFuture =
@@ -24,6 +24,7 @@ pub type ReactionFuture = Pin<Box<dyn Future<Output = Result<MessageReaction, Re
 pub type RedactMessageFuture = Pin<Box<dyn Future<Output = Result<(), RedactMessageError>>>>;
 pub type RoomSyncFuture = Pin<Box<dyn Future<Output = Result<RoomSyncBatch, RoomSyncError>>>>;
 pub type MarkRoomReadFuture = Pin<Box<dyn Future<Output = Result<(), MarkRoomReadError>>>>;
+pub type TypingNoticeFuture = Pin<Box<dyn Future<Output = Result<(), TypingNoticeError>>>>;
 pub type InvitationFuture = Pin<Box<dyn Future<Output = Result<Option<Room>, InvitationError>>>>;
 pub type DirectChatFuture = Pin<Box<dyn Future<Output = Result<Room, DirectChatError>>>>;
 pub type ChannelCreationFuture = Pin<Box<dyn Future<Output = Result<Room, ChannelCreationError>>>>;
@@ -84,6 +85,13 @@ pub trait RoomAccess {
         room_id: String,
         event_id: String,
     ) -> MarkRoomReadFuture;
+
+    fn set_typing(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        typing: bool,
+    ) -> TypingNoticeFuture;
 
     fn respond_to_invitation(
         &self,

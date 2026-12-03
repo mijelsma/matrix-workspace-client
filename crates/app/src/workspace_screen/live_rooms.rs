@@ -14,6 +14,7 @@ use super::{
     attachment_download::AttachmentDownload, message_delivery::MessageDelivery,
     message_reactions::MessageReactions, read_progress::ReadProgress, room_history::RoomHistory,
     room_invitations::RoomInvitations, space_navigation::SpaceNavigation,
+    typing_presence::TypingPresence,
 };
 use crate::{
     WorkspaceStatus, design::components::WorkspaceEmptyState, presentation::message_prompt,
@@ -28,6 +29,7 @@ pub(super) struct LiveRooms {
     pub(super) attachments: AttachmentDelivery,
     pub(super) download: AttachmentDownload,
     pub(super) read_progress: ReadProgress,
+    pub(super) typing: TypingPresence,
     pub(super) reactions: MessageReactions,
     pub(super) invitations: RoomInvitations,
     pub(super) spaces: SpaceNavigation,
@@ -85,6 +87,7 @@ impl LiveRooms {
             attachments: AttachmentDelivery::Idle,
             download: AttachmentDownload::Idle,
             read_progress: ReadProgress::Idle,
+            typing: TypingPresence::default(),
             reactions: MessageReactions::default(),
             invitations: RoomInvitations::default(),
             spaces: SpaceNavigation::new(cx),
@@ -167,6 +170,7 @@ impl WorkspaceScreen {
         live.delivery = MessageDelivery::default();
         live.clear_attachment_transfers();
         live.read_progress = ReadProgress::Idle;
+        live.typing = TypingPresence::default();
         live.reactions = MessageReactions::default();
         live.invitations = RoomInvitations::default();
         live.spaces.reconcile(Vec::new());
@@ -291,10 +295,14 @@ impl WorkspaceScreen {
         };
         let mut changed = live.sync_status != status;
         live.sync_status = status;
+        if changed && status.is_some() {
+            live.typing = TypingPresence::default();
+        }
         let RoomSyncBatch {
             directory,
             timelines,
             read_updates,
+            typing_updates,
         } = updates.unwrap_or_default();
         if let Some(directory) = directory {
             let previous_prompt = self.workspace.selected_room().map(message_prompt);
@@ -311,6 +319,7 @@ impl WorkspaceScreen {
                     live.history.clear();
                     live.clear_attachment_transfers();
                     live.read_progress = ReadProgress::Idle;
+                    live.typing = TypingPresence::default();
                     if let Some(room_id) = previous_room {
                         self.drafts.remember(
                             room_id,
@@ -327,6 +336,13 @@ impl WorkspaceScreen {
             changed = true;
         }
         changed |= self.workspace.update_room_read_states(read_updates);
+        if let Some(room) = self.workspace.selected_room()
+            && let Some(update) = typing_updates
+                .into_iter()
+                .find(|update| update.room_id == room.id)
+        {
+            changed |= live.typing.update_peers(update, account, window, cx);
+        }
         if let Some(room) = self.workspace.selected_room()
             && let Some(update) = timelines
                 .into_iter()

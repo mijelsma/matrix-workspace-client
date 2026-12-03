@@ -38,11 +38,11 @@ use matrix_workspace_core::{
     RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
     RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
     RoomHistoryPage, RoomInvitation, RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError,
-    RoomSyncFuture, RoomTimeline, RoomTimelineUpdate, SavedAccountsFuture, SendAttachmentError,
-    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
-    SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
-    WorkspaceSnapshot,
+    RoomSyncFuture, RoomTimeline, RoomTimelineUpdate, RoomTypingUpdate, SavedAccountsFuture,
+    SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
+    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
+    SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
+    SsoSignInOutcome, TypingNoticeFuture, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -2272,6 +2272,114 @@ fn attaches_a_file_only_after_confirmation_and_retries_without_losing_the_draft(
             |request| request.room_id() == "!studio:example.org" && request.bytes() == contents
         )
     );
+}
+
+#[gpui_kit::test]
+fn typing_is_ephemeral_and_scoped_to_the_focused_conversation(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!other:example.org", "other", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async { Ok(RoomHistoryPage::default()) }),
+    ));
+    let release = Rc::new(Cell::new(false));
+    let waker = Rc::new(Cell::new(None));
+    adapter
+        .updates
+        .borrow_mut()
+        .push_back(Box::pin(std::future::poll_fn({
+            let release = release.clone();
+            let waker = waker.clone();
+            move |cx| {
+                if !release.get() {
+                    waker.set(Some(cx.waker().clone()));
+                    return Poll::Pending;
+                }
+                Poll::Ready(Ok(RoomSyncBatch {
+                    typing_updates: vec![
+                        RoomTypingUpdate {
+                            room_id: "!other:example.org".into(),
+                            participant_count: 1,
+                            participant_labels: vec!["Charlie".into()],
+                        },
+                        RoomTypingUpdate {
+                            room_id: "!studio:example.org".into(),
+                            participant_count: 1,
+                            participant_labels: vec!["Bob Chen".into()],
+                        },
+                    ],
+                    ..RoomSyncBatch::default()
+                }))
+            }
+        })));
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(adapter.typing_notices.borrow().is_empty());
+    release.set(true);
+    waker.take().unwrap().wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("composer-typing-status").label(),
+            Some("Bob Chen is typing…")
+        );
+        let input = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(input, cx);
+        window.input("A synthetic draft", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        adapter.typing_notices.borrow().as_slice(),
+        [("!studio:example.org".into(), true)]
+    );
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    assert_eq!(
+        adapter.typing_notices.borrow().as_slice(),
+        [
+            ("!studio:example.org".into(), true),
+            ("!studio:example.org".into(), false)
+        ]
+    );
+    cx.executor().advance_clock(Duration::from_secs(32));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("composer-typing-status").is_none());
+        window.click(("room", 1usize), cx);
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("A synthetic draft")
+        );
+    })
+    .unwrap();
+    assert_eq!(adapter.typing_notices.borrow().len(), 2);
 }
 
 #[gpui_kit::test]
@@ -4747,6 +4855,7 @@ struct RoomRequests {
     updates: RefCell<VecDeque<RoomSyncFuture>>,
     read_receipts: RefCell<VecDeque<MarkRoomReadFuture>>,
     marked_read: RefCell<Vec<(String, String)>>,
+    typing_notices: RefCell<Vec<(String, bool)>>,
     invitations: RefCell<Vec<RoomInvitation>>,
     spaces: RefCell<Vec<MatrixSpace>>,
     invitation_actions: RefCell<VecDeque<InvitationFuture>>,
@@ -4897,6 +5006,17 @@ impl RoomAccess for RoomRequests {
             .unwrap_or_else(|| Box::pin(async { Ok(()) }))
     }
 
+    fn set_typing(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        typing: bool,
+    ) -> TypingNoticeFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.typing_notices.borrow_mut().push((room_id, typing));
+        Box::pin(async { Ok(()) })
+    }
+
     fn respond_to_invitation(
         &self,
         account: AuthenticatedAccount,
@@ -4971,6 +5091,7 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         updates: RefCell::default(),
         read_receipts: RefCell::default(),
         marked_read: RefCell::default(),
+        typing_notices: RefCell::default(),
         invitations: RefCell::default(),
         spaces: RefCell::default(),
         invitation_actions: RefCell::default(),

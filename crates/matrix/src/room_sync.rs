@@ -8,6 +8,7 @@ use crate::{
     room_directory::{project_directory, visible_memberships},
     room_history::{project_timeline, redaction_rules},
     room_read::project_room_read_state,
+    room_typing::project_room_typing,
     session_refresh::session_was_rejected,
 };
 
@@ -57,6 +58,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
     };
     let mut timelines = Vec::new();
     let mut read_updates = Vec::new();
+    let mut typing_updates = Vec::new();
     for (room_id, update) in update.rooms.joined {
         let Some(room) = client.get_room(&room_id) else {
             continue;
@@ -66,6 +68,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
                 room_id: room_id.to_string(),
                 state: project_room_read_state(&room).await,
             });
+            typing_updates.extend(project_room_typing(&room, update.ephemeral).await);
         }
         let mut timeline = project_timeline(update.timeline.events, &redaction_rules(&room));
         if !timeline.messages.is_empty()
@@ -85,6 +88,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
         directory,
         timelines,
         read_updates,
+        typing_updates,
     })
 }
 

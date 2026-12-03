@@ -30,6 +30,7 @@ pub(crate) struct ComposerSubmission {
     pub(crate) attach: AnyElement,
     pub(crate) attachment: Option<AnyElement>,
     pub(crate) reply: Option<AnyElement>,
+    pub(crate) typing: Option<String>,
     pub(crate) submit: SubmitMessage,
 }
 
@@ -53,12 +54,13 @@ pub(crate) fn composer(
     let can_send = submission
         .as_ref()
         .is_some_and(|submission| submission.can_send);
-    let (attach, attachment, reply, submit) =
-        submission.map_or((None, None, None, None), |submission| {
+    let (attach, attachment, reply, typing, submit) =
+        submission.map_or((None, None, None, None, None), |submission| {
             (
                 Some(submission.attach),
                 submission.attachment,
                 submission.reply,
+                submission.typing,
                 Some(submission.submit),
             )
         });
@@ -152,10 +154,24 @@ pub(crate) fn composer(
                         .border_color(rgb(palette.border))
                         .child(
                             div()
+                                .min_w(px(0.))
+                                .flex_1()
                                 .flex()
                                 .items_center()
                                 .gap(px(space::XS))
                                 .children(attach)
+                                .children(typing.map(|label| {
+                                    div()
+                                        .id("composer-typing-status")
+                                        .test_support()
+                                        .role(Role::Status)
+                                        .aria_label(label.clone())
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(typography::SECTION))
+                                        .text_color(rgb(palette.text_muted))
+                                        .child(label)
+                                }))
                                 .when(preview, |actions| {
                                     actions
                                         .child(Button::new("composer-add").compact().label("+"))
@@ -165,6 +181,7 @@ pub(crate) fn composer(
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(space::SM))

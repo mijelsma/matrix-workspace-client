@@ -15,6 +15,7 @@ mod room_history;
 mod room_invitations;
 mod space_navigation;
 mod timeline_layout;
+mod typing_presence;
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -59,6 +60,7 @@ pub struct WorkspaceScreen {
     narrow_navigation: NarrowNavigation,
     _navigation_resize: Subscription,
     _composer_events: Option<Subscription>,
+    _typing_activation: Option<Subscription>,
     workspace: WorkspaceSnapshot,
     workspace_subtitle: Option<String>,
     direct_messages: Vec<DirectMessageItem>,
@@ -158,10 +160,21 @@ impl WorkspaceScreen {
                 window,
                 |screen, _, event, window, cx| match event {
                     InputEvent::PressEnter { shift: false, .. } => screen.send_composer(window, cx),
-                    InputEvent::Change => cx.notify(),
+                    InputEvent::Change => {
+                        screen.composer_changed(window, cx);
+                        cx.notify();
+                    }
+                    InputEvent::Blur => screen.stop_editor_typing(),
                     _ => {}
                 },
             )
+        });
+        let typing_activation = live_rooms.as_ref().map(|_| {
+            cx.observe_window_activation(window, |screen, window, _| {
+                if !window.is_window_active() {
+                    screen.stop_editor_typing();
+                }
+            })
         });
 
         Self {
@@ -169,6 +182,7 @@ impl WorkspaceScreen {
             narrow_navigation: NarrowNavigation::new(cx),
             _navigation_resize: navigation_resize,
             _composer_events: composer_events,
+            _typing_activation: typing_activation,
             workspace,
             workspace_subtitle,
             direct_messages,
@@ -202,6 +216,7 @@ impl WorkspaceScreen {
             // A file selection belongs to this visit to the conversation.
             live.clear_attachment_transfers();
             live.read_progress = read_progress::ReadProgress::Idle;
+            live.typing = typing_presence::TypingPresence::default();
         }
 
         let previous_draft = self.composer_draft(cx);

@@ -26,7 +26,7 @@ use matrix_workspace_core::{
     RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SavedAccountsFuture,
     SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
     SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError, SignOutFuture,
-    SignOutOutcome,
+    SignOutOutcome, TypingNoticeError, TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -50,6 +50,7 @@ use crate::{
     room_invitations::respond_to_invitation,
     room_read::mark_room_read,
     room_sync::sync_room_updates,
+    room_typing::set_typing,
     sdk_operation::run_sdk_operation,
     send_attachment::send_attachment,
     send_reaction::send_reaction,
@@ -393,6 +394,21 @@ impl RoomAccess for MatrixAccountSession {
             mark_room_read(client, &room_id, &event_id).await
         };
         run_sdk_operation(operation, MarkRoomReadError::RequestFailed)
+    }
+
+    fn set_typing(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        typing: bool,
+    ) -> TypingNoticeFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(TypingNoticeError::RoomUnavailable)?;
+            set_typing(client, &room_id, typing).await
+        };
+        run_sdk_operation(operation, TypingNoticeError::RequestFailed)
     }
 
     fn respond_to_invitation(
@@ -1584,10 +1600,15 @@ mod tests {
                 r#"{
                     "next_batch":"updated-name",
                     "rooms":{"join":{
-                        "!zebra:example.org":{"timeline":{"events":[
-                            {"type":"m.room.name","state_key":"","sender":"@alice:example.org",
-                             "origin_server_ts":12345,"event_id":"$new-name","content":{"name":"New name"}}
-                        ]}}
+                        "!zebra:example.org":{
+                            "timeline":{"events":[
+                                {"type":"m.room.name","state_key":"","sender":"@alice:example.org",
+                                 "origin_server_ts":12345,"event_id":"$new-name","content":{"name":"New name"}}
+                            ]},
+                            "ephemeral":{"events":[
+                                {"type":"m.typing","content":{"user_ids":["@alice:example.org","@bob:example.org","@bob:example.org"]}}
+                            ]}
+                        }
                     }}
                 }"#,
                 "application/json",
@@ -1596,10 +1617,11 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let updated_directory = session
+        let updated = session
             .sync_room_updates(account.clone())
             .await
-            .expect("sync should register the room name")
+            .expect("sync should register the room name and typing activity");
+        let updated_directory = updated
             .directory
             .expect("room state in the timeline updates the sidebar without a membership change");
         assert!(
@@ -1608,6 +1630,28 @@ mod tests {
                 .iter()
                 .any(|room| { room.id == "!zebra:example.org" && room.name == "New name" })
         );
+        assert_eq!(updated.typing_updates.len(), 1);
+        assert_eq!(updated.typing_updates[0].room_id, "!zebra:example.org");
+        assert_eq!(updated.typing_updates[0].participant_count, 1);
+        assert_eq!(updated.typing_updates[0].participant_labels, ["bob"]);
+        for (typing, content) in [
+            (true, serde_json::json!({"typing":true,"timeout":4000})),
+            (false, serde_json::json!({"typing":false})),
+        ] {
+            Mock::given(method("PUT"))
+                .and(wiremock::matchers::path_regex(
+                    r"/_matrix/client/v3/rooms/.*zebra.*/typing/.*alice.*$",
+                ))
+                .and(wiremock::matchers::body_json(content))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+                .expect(1)
+                .mount(&server)
+                .await;
+            session
+                .set_typing(account.clone(), "!zebra:example.org".into(), typing)
+                .await
+                .expect("send short-lived typing status");
+        }
 
         assert!(matches!(
             session
