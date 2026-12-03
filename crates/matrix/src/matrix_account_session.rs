@@ -3077,6 +3077,88 @@ mod tests {
         assert!(directory.path().join("matrix-sdk").is_dir());
     }
 
+    #[tokio::test]
+    async fn signs_in_again_with_a_new_device_without_replacing_the_old_crypto_store() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("isolated Matrix data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = sign_in_for_refresh_test(&server, &persistence).await;
+        let old = persistence.load().await.unwrap().unwrap();
+        let old_store = persistence.store_path(&old).unwrap();
+        let room = "!room:example.org";
+        let account = old.account();
+        session
+            .save_draft(
+                account.clone(),
+                room.into(),
+                ConversationDraft::new("Synthetic draft from the old device".into(), None),
+            )
+            .await
+            .unwrap();
+        let old_draft = persistence
+            .read_draft_bytes(old.store_id(), room)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(session);
+
+        mock_whoami(
+            &server,
+            401,
+            r#"{"errcode":"M_UNKNOWN_TOKEN","error":"synthetic revoked session"}"#,
+        )
+        .await;
+        assert_eq!(
+            MatrixAccountSession::with_native_persistence(persistence.clone())
+                .restore()
+                .await,
+            Err(SessionRestoreError::RestoreFailed),
+        );
+
+        server.reset().await;
+        let server = configure_homeserver(server).await;
+        mock_login(
+            &server,
+            200,
+            r#"{"user_id":"@alice:example.org","access_token":"synthetic-new-token","device_id":"NEWDEVICE"}"#,
+        )
+        .await;
+        mock_whoami(
+            &server,
+            200,
+            r#"{"user_id":"@alice:example.org","device_id":"NEWDEVICE","is_guest":false}"#,
+        )
+        .await;
+        let session = sign_in_for_refresh_test(&server, &persistence).await;
+        let new = persistence.load().await.unwrap().unwrap();
+        assert_eq!(new.account(), account);
+        assert_eq!(new.session().meta.device_id.as_str(), "NEWDEVICE");
+        assert_ne!(new.store_id(), old.store_id());
+        assert!(old_store.is_dir());
+        assert_eq!(
+            persistence
+                .read_draft_bytes(old.store_id(), room)
+                .await
+                .unwrap(),
+            Some(old_draft),
+        );
+        assert_eq!(
+            session.load_draft(account.clone(), room.into()).await,
+            Ok(None)
+        );
+        let retained = persistence.retained_accounts().await.unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].identity(), Some(&account));
+        drop(session);
+
+        let restarted = MatrixAccountSession::with_native_persistence(persistence);
+        assert_eq!(restarted.restore().await, Ok(Some(account)));
+    }
+
     async fn matrix_homeserver() -> MockServer {
         configure_homeserver(MockServer::start().await).await
     }

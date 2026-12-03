@@ -50,26 +50,43 @@ impl<'a> SessionCatalog<'a> {
     pub(crate) fn save_and_select(
         &self,
         record: &SessionRecord,
+        retain_previous: impl FnOnce(&SessionRecord) -> Result<(), SessionPersistenceError>,
     ) -> Result<(), SessionPersistenceError> {
         if !record.is_valid() {
             return Err(SessionPersistenceError::Corrupt);
         }
         let mut index = self.index()?;
         let id = record.account_id();
-        self.write(&record_key(id), record)?;
+        let key = record_key(id);
+        let previous = index
+            .accounts
+            .iter()
+            .any(|existing| existing == id)
+            .then(|| self.required_record(id))
+            .transpose()?;
+        if let Some(previous) = &previous
+            && previous.store_id() != record.store_id()
+        {
+            retain_previous(previous)?;
+        }
+        self.write(&key, record)?;
         if index.active.as_deref() == Some(id) {
             return Ok(());
         }
-        let is_new = !index.accounts.iter().any(|existing| existing == id);
-        if is_new {
+        if previous.is_none() {
             index.accounts.push(id.to_owned());
         }
         index.active = Some(id.to_owned());
-        let result = self.write(SESSION_INDEX_KEY, &index);
-        if result.is_err() && is_new {
-            let _ = self.storage.delete(&record_key(id));
+        if let Err(error) = self.write(SESSION_INDEX_KEY, &index) {
+            // Until the index changes, a failed activation must leave the
+            // original account record and its store available to the user.
+            match previous {
+                Some(previous) => self.write(&key, &previous)?,
+                None => self.storage.delete(&key)?,
+            }
+            return Err(error);
         }
-        result
+        Ok(())
     }
 
     pub(crate) fn select(&self, account_id: &str) -> Result<(), SessionPersistenceError> {

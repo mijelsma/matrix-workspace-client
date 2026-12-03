@@ -26,7 +26,10 @@ impl SessionRecord {
         existing: Option<Self>,
     ) -> Result<Self, getrandom::Error> {
         let account_id = account_id(&homeserver, session.meta.user_id.as_str());
-        if let Some(mut existing) = existing.filter(|record| record.account_id == account_id) {
+        // Matrix SDK crypto stores are bound to both the user and device.
+        if let Some(mut existing) = existing
+            .filter(|record| record.account_id == account_id && record.session.meta == session.meta)
+        {
             existing.replace_session(session);
             return Ok(existing);
         }

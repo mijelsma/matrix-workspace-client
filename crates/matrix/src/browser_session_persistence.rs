@@ -93,7 +93,8 @@ impl BrowserSessionPersistence {
         &self,
         record: SessionRecord,
     ) -> Result<SessionRecord, SessionPersistenceError> {
-        SessionCatalog::new(self).save_and_select(&record)?;
+        SessionCatalog::new(self)
+            .save_and_select(&record, |previous| self.retain_store(previous))?;
         Ok(record)
     }
 
@@ -466,6 +467,63 @@ mod tests {
             first.account()
         );
         assert_eq!(persistence.accounts().await.unwrap(), vec![first.account()]);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_prior_device_until_its_replacement_is_saved_and_selected() {
+        let storage = Rc::new(MemoryStorage::default());
+        let persistence = BrowserSessionPersistence::new(
+            storage.clone(),
+            Rc::new(MemoryDatabaseDeleter::default()),
+        );
+        let homeserver = "https://matrix.example.org/";
+        let original = SessionRecord::for_account(
+            homeserver.into(),
+            session("@alice:example.org", "FIRSTDEVICE"),
+            None,
+        )
+        .unwrap();
+        let replacement = || {
+            SessionRecord::for_account(
+                homeserver.into(),
+                session("@alice:example.org", "NEWDEVICE"),
+                None,
+            )
+            .unwrap()
+        };
+        let original = persistence.save(original).await.unwrap();
+        let other = SessionRecord::for_account(
+            homeserver.into(),
+            session("@bob:example.org", "OTHERDEVICE"),
+            None,
+        )
+        .unwrap();
+        let other = persistence.save(other).await.unwrap();
+
+        *storage.fail_write_at.borrow_mut() = Some(browser_key(SESSION_INDEX_KEY));
+        assert!(matches!(
+            persistence.save(replacement()).await,
+            Err(SessionPersistenceError::Unavailable)
+        ));
+        let saved = persistence
+            .load_credentials(original.account_id())
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.store_id(), original.store_id());
+        assert_eq!(
+            persistence.load().await.unwrap().unwrap().account(),
+            other.account()
+        );
+        assert!(persistence.retained_accounts().unwrap().is_empty());
+
+        let new = persistence.save(replacement()).await.unwrap();
+        assert_eq!(
+            persistence.load().await.unwrap().unwrap().store_id(),
+            new.store_id()
+        );
+        let retained = persistence.retained_accounts().unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].identity(), Some(&original.account()));
     }
 
     #[tokio::test]

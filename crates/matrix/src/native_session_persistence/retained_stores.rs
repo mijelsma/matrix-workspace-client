@@ -23,16 +23,22 @@ impl NativeSessionPersistence {
     ) -> Result<(), SessionPersistenceError> {
         let locator = RetainedStoreLocator::from_record(record)?;
         let persistence = self.clone();
-        run_blocking(move || {
-            persistence.with_catalog(|_| {
-                let directory = persistence.data_root.join(LOCATOR_DIRECTORY);
-                fs::create_dir_all(&directory).map_err(|_| SessionPersistenceError::Unavailable)?;
-                let bytes =
-                    serde_json::to_vec(&locator).map_err(|_| SessionPersistenceError::Corrupt)?;
-                write_private_file(&directory, &format!("{}.json", locator.store_id()), &bytes)
-            })
-        })
-        .await
+        run_blocking(move || persistence.with_catalog(|_| persistence.write_locator(&locator)))
+            .await
+    }
+
+    pub(super) fn write_retained_store(
+        &self,
+        record: &SessionRecord,
+    ) -> Result<(), SessionPersistenceError> {
+        self.write_locator(&RetainedStoreLocator::from_record(record)?)
+    }
+
+    fn write_locator(&self, locator: &RetainedStoreLocator) -> Result<(), SessionPersistenceError> {
+        let directory = self.data_root.join(LOCATOR_DIRECTORY);
+        fs::create_dir_all(&directory).map_err(|_| SessionPersistenceError::Unavailable)?;
+        let bytes = serde_json::to_vec(locator).map_err(|_| SessionPersistenceError::Corrupt)?;
+        write_private_file(&directory, &format!("{}.json", locator.store_id()), &bytes)
     }
 
     pub(crate) async fn retained_accounts(

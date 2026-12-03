@@ -99,7 +99,11 @@ impl NativeSessionPersistence {
     ) -> Result<SessionRecord, SessionPersistenceError> {
         let persistence = self.clone();
         run_blocking(move || {
-            persistence.with_catalog(|catalog| catalog.save_and_select(&record))?;
+            persistence.with_catalog(|catalog| {
+                catalog.save_and_select(&record, |previous| {
+                    persistence.write_retained_store(previous)
+                })
+            })?;
             Ok(record)
         })
         .await
