@@ -13,7 +13,8 @@ mod conversation_draft;
 mod conversation_draft_store;
 mod conversation_drafts;
 mod conversation_timeline;
-mod device_list_error;
+mod device_name;
+mod device_request_error;
 mod device_verification;
 mod device_verification_attempt;
 mod device_verification_decision;
@@ -97,7 +98,7 @@ mod verification_emoji;
 mod workspace;
 
 pub use account_device::AccountDevice;
-pub use account_devices::{AccountDevices, DeviceListFuture};
+pub use account_devices::{AccountDevices, DeviceChangeFuture, DeviceListFuture};
 pub use account_directory::{AccountActivationFuture, AccountDirectory, SavedAccountsFuture};
 pub use account_profile::{
     AccountProfile, LoadDisplayNameFuture, LoadProfilePictureFuture, SaveDisplayNameFuture,
@@ -116,7 +117,8 @@ pub use conversation_draft::ConversationDraft;
 pub use conversation_draft_store::{ConversationDraftStore, LoadDraftFuture, SaveDraftFuture};
 pub use conversation_drafts::ConversationDrafts;
 pub use conversation_timeline::ConversationTimeline;
-pub use device_list_error::DeviceListError;
+pub use device_name::DeviceName;
+pub use device_request_error::DeviceRequestError;
 pub use device_verification::DeviceVerification;
 pub use device_verification_attempt::DeviceVerificationAttempt;
 pub use device_verification_decision::DeviceVerificationDecision;

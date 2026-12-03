@@ -1,3 +1,4 @@
+mod rename_pane;
 mod verification_pane;
 
 use std::rc::Rc;
@@ -15,18 +16,19 @@ use gpui_kit::{
     px, rgb,
 };
 use matrix_workspace_core::{
-    AccountDevice, AccountDevices, AuthenticatedAccount, DeviceListError, DeviceVerification,
+    AccountDevice, AccountDevices, AuthenticatedAccount, DeviceRequestError, DeviceVerification,
     DeviceVerificationAttempt, DeviceVerifier, IncomingDeviceVerification,
 };
 
 use super::WorkspaceConnection;
 use crate::design::tokens::{color, space, typography};
+use rename_pane::RenamePane;
 use verification_pane::VerificationPane;
 
 enum DeviceList {
     Loading,
     Loaded(Vec<AccountDevice>),
-    Failed(DeviceListError),
+    Failed(DeviceRequestError),
 }
 
 struct DevicesDialog {
@@ -34,10 +36,12 @@ struct DevicesDialog {
     service: Rc<dyn AccountDevices>,
     verifier: Option<Rc<dyn DeviceVerifier>>,
     verification: Option<Entity<VerificationPane>>,
+    rename: Option<RenamePane>,
     state: DeviceList,
     request: Option<Task<()>>,
     account_updates: Option<Subscription>,
     list_focus: FocusHandle,
+    rename_focus: FocusHandle,
     done_focus: FocusHandle,
     scroll: ScrollHandle,
 }
@@ -81,20 +85,26 @@ impl WorkspaceConnection {
         window.open_dialog(cx, move |dialog, window, cx| {
             let closing = form.clone();
             let cancelling = form.clone();
+            let title = match form.read(cx) {
+                form if form.verification.is_some() => "Verify device",
+                form if form.rename.is_some() => "Rename this device",
+                _ => "Devices",
+            };
             dialog
-                .title(if form.read(cx).verification.is_some() {
-                    "Verify device"
-                } else {
-                    "Devices"
-                })
+                .title(title)
                 .max_w(window.viewport_size().width - px(space::XL))
                 .on_ok(|_, _, _| false)
-                .on_cancel(move |_, _, cx| {
-                    cancelling
-                        .read(cx)
-                        .verification
-                        .as_ref()
-                        .is_none_or(|pane| !pane.read(cx).starting())
+                .on_cancel(move |_, window, cx| {
+                    if cancelling.read(cx).rename.is_some() {
+                        cancelling.update(cx, |form, cx| form.finish_rename(window, cx));
+                        false
+                    } else {
+                        cancelling
+                            .read(cx)
+                            .verification
+                            .as_ref()
+                            .is_none_or(|pane| !pane.read(cx).starting())
+                    }
                 })
                 .on_close(move |_, _, cx| closing.update(cx, |form, cx| form.clear(cx)))
                 .child(form.clone())
@@ -124,10 +134,12 @@ impl DevicesDialog {
             service,
             verifier,
             verification: None,
+            rename: None,
             state: DeviceList::Loading,
             request: None,
             account_updates: Some(account_updates),
             list_focus: cx.focus_handle().tab_stop(true),
+            rename_focus: cx.focus_handle().tab_stop(true),
             done_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
         }
@@ -135,6 +147,7 @@ impl DevicesDialog {
 
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.request = None;
+        self.rename = None;
         // Detach before closing because the dialog can notify the connection.
         self.account_updates = None;
         self.cancel_verification(cx);
@@ -238,37 +251,52 @@ impl DevicesDialog {
                         cx.notify();
                     }))
                     .children(devices.iter().enumerate().map(|(index, device)| {
-                        let verify = (!device.is_current()
-                            && device.verification() == DeviceVerification::Unverified
-                            && self.verifier.is_some())
-                        .then(|| {
+                        let action = if device.is_current() {
                             let target = device.clone();
-                            Button::new(("verify-device", index))
-                                .compact()
-                                .label("Verify")
-                                .accessibility_label(format!(
-                                    "Verify device {}",
-                                    device.display_identifier()
-                                ))
-                                .on_click(cx.listener(move |form, _, window, cx| {
-                                    form.verify(target.clone(), None, window, cx)
-                                }))
-                        });
-                        device_row(index, device, palette, verify)
+                            Some(
+                                Button::new("rename-current-device")
+                                    .compact()
+                                    .label("Rename")
+                                    .accessibility_label("Rename this device")
+                                    .track_focus(&self.rename_focus)
+                                    .on_click(cx.listener(move |form, _, window, cx| {
+                                        form.start_rename(&target, window, cx);
+                                    })),
+                            )
+                        } else if device.verification() == DeviceVerification::Unverified
+                            && self.verifier.is_some()
+                        {
+                            let target = device.clone();
+                            Some(
+                                Button::new(("verify-device", index))
+                                    .compact()
+                                    .label("Verify")
+                                    .accessibility_label(format!(
+                                        "Verify device {}",
+                                        device.display_identifier()
+                                    ))
+                                    .on_click(cx.listener(move |form, _, window, cx| {
+                                        form.verify(target.clone(), None, window, cx)
+                                    })),
+                            )
+                        } else {
+                            None
+                        };
+                        device_row(index, device, palette, action)
                     }))
                     .vertical_scrollbar(&self.scroll)
                     .into_any_element();
             }
             DeviceList::Loaded(_) => "Your homeserver returned no devices.",
-            DeviceList::Failed(DeviceListError::AccountUnavailable) => {
+            DeviceList::Failed(DeviceRequestError::AccountUnavailable) => {
                 "This account is unavailable. Sign in again to see your devices."
             }
-            DeviceList::Failed(DeviceListError::PermissionDenied) => {
+            DeviceList::Failed(DeviceRequestError::PermissionDenied) => {
                 "Your homeserver did not allow access to the device list."
             }
-            DeviceList::Failed(DeviceListError::RequestFailed) => {
-                "Couldn’t load your devices. Check your connection and try again."
-            }
+            DeviceList::Failed(
+                DeviceRequestError::RequestFailed | DeviceRequestError::DeviceUnavailable,
+            ) => "Couldn’t load your devices. Check your connection and try again.",
         };
         div()
             .id("matrix-device-list-status")
@@ -302,39 +330,47 @@ impl Render for DevicesDialog {
                     .child(self.account.user_id().to_owned()),
             )
             .children(self.verification.clone())
-            .when(self.verification.is_none(), |dialog| {
-                dialog
-                    .child(self.render_list(window.viewport_size().height * 0.55, palette, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(space::SM))
-                            .child(
-                                Button::new("refresh-matrix-devices")
-                                    .label(if matches!(self.state, DeviceList::Failed(_)) {
-                                        "Retry"
-                                    } else {
-                                        "Refresh"
-                                    })
-                                    .disabled(matches!(self.state, DeviceList::Loading))
-                                    .on_click(cx.listener(|form, _, window, cx| {
-                                        form.load(window, cx);
-                                        form.done_focus.focus(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("close-matrix-devices")
-                                    .primary()
-                                    .label("Done")
-                                    .track_focus(&self.done_focus)
-                                    .on_click(cx.listener(|form, _, window, cx| {
-                                        form.clear(cx);
-                                        window.close_dialog(cx);
-                                    })),
-                            ),
-                    )
-            })
+            .children(
+                self.rename
+                    .as_ref()
+                    .map(|pane| self.render_rename(pane, palette, cx)),
+            )
+            .when(
+                self.verification.is_none() && self.rename.is_none(),
+                |dialog| {
+                    dialog
+                        .child(self.render_list(window.viewport_size().height * 0.55, palette, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(space::SM))
+                                .child(
+                                    Button::new("refresh-matrix-devices")
+                                        .label(if matches!(self.state, DeviceList::Failed(_)) {
+                                            "Retry"
+                                        } else {
+                                            "Refresh"
+                                        })
+                                        .disabled(matches!(self.state, DeviceList::Loading))
+                                        .on_click(cx.listener(|form, _, window, cx| {
+                                            form.load(window, cx);
+                                            form.done_focus.focus(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("close-matrix-devices")
+                                        .primary()
+                                        .label("Done")
+                                        .track_focus(&self.done_focus)
+                                        .on_click(cx.listener(|form, _, window, cx| {
+                                            form.clear(cx);
+                                            window.close_dialog(cx);
+                                        })),
+                                ),
+                        )
+                },
+            )
     }
 }
 
@@ -342,7 +378,7 @@ fn device_row(
     index: usize,
     device: &AccountDevice,
     palette: color::Palette,
-    verify: Option<Button>,
+    action: Option<Button>,
 ) -> impl IntoElement {
     let verification = match device.verification() {
         DeviceVerification::Verified => "Verified",
@@ -390,18 +426,23 @@ fn device_row(
                 .child(
                     div()
                         .min_w(px(0.))
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name.to_owned()),
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::XS))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name.to_owned()),
+                        )
+                        .children(device.is_current().then(|| {
+                            div()
+                                .text_size(px(typography::META))
+                                .text_color(rgb(palette.text_muted))
+                                .child("This device")
+                        })),
                 )
-                .children(device.is_current().then(|| {
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(typography::META))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("This device")
-                }))
-                .children(verify.map(|button| button.flex_shrink_0())),
+                .children(action.map(|button| button.flex_shrink_0())),
         )
         .child(
             div()

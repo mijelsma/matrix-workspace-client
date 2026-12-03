@@ -1,18 +1,18 @@
 use std::cmp::Reverse;
 
 use matrix_sdk::{Client, HttpError};
-use matrix_workspace_core::{AccountDevice, DeviceListError, DeviceVerification};
+use matrix_workspace_core::{AccountDevice, DeviceName, DeviceRequestError, DeviceVerification};
 
 use crate::matrix_timestamp::{utc_datetime, utc_minute_label};
 
-pub(crate) async fn list_devices(client: Client) -> Result<Vec<AccountDevice>, DeviceListError> {
+pub(crate) async fn list_devices(client: Client) -> Result<Vec<AccountDevice>, DeviceRequestError> {
     let user_id = client
         .user_id()
-        .ok_or(DeviceListError::AccountUnavailable)?;
+        .ok_or(DeviceRequestError::AccountUnavailable)?;
     let current = client
         .device_id()
-        .ok_or(DeviceListError::AccountUnavailable)?;
-    let mut devices = client.devices().await.map_err(list_error)?.devices;
+        .ok_or(DeviceRequestError::AccountUnavailable)?;
+    let mut devices = client.devices().await.map_err(request_error)?.devices;
     devices.sort_by_cached_key(|device| {
         (
             device.device_id != current,
@@ -56,13 +56,30 @@ pub(crate) async fn list_devices(client: Client) -> Result<Vec<AccountDevice>, D
         .collect())
 }
 
-fn list_error(error: HttpError) -> DeviceListError {
+pub(crate) async fn rename_current_device(
+    client: Client,
+    expected_device_id: &str,
+    name: DeviceName,
+) -> Result<(), DeviceRequestError> {
+    let current = client
+        .device_id()
+        .filter(|device| device.as_str() == expected_device_id)
+        .ok_or(DeviceRequestError::DeviceUnavailable)?;
+    client
+        .rename_device(current, name.as_str())
+        .await
+        .map_err(request_error)?;
+    Ok(())
+}
+
+fn request_error(error: HttpError) -> DeviceRequestError {
     match error
         .as_client_api_error()
         .map(|response| response.status_code.as_u16())
     {
-        Some(401) => DeviceListError::AccountUnavailable,
-        Some(403) => DeviceListError::PermissionDenied,
-        _ => DeviceListError::RequestFailed,
+        Some(401) => DeviceRequestError::AccountUnavailable,
+        Some(403) => DeviceRequestError::PermissionDenied,
+        Some(404) => DeviceRequestError::DeviceUnavailable,
+        _ => DeviceRequestError::RequestFailed,
     }
 }

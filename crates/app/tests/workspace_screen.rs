@@ -26,8 +26,8 @@ use matrix_workspace_core::{
     AppearancePreference, AppearancePreferenceStore, AppearanceStorageFuture,
     AppearanceStorageUnavailable, AttachmentInfo, AttachmentKind, AuthenticatedAccount,
     ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
-    ConversationDraft, ConversationDraftStore, DeviceListError, DeviceListFuture,
-    DeviceVerification, DeviceVerificationAttempt, DeviceVerificationDecision,
+    ConversationDraft, ConversationDraftStore, DeviceChangeFuture, DeviceListFuture, DeviceName,
+    DeviceRequestError, DeviceVerification, DeviceVerificationAttempt, DeviceVerificationDecision,
     DeviceVerificationDecisionFuture, DeviceVerificationNotice, DeviceVerificationNoticeFuture,
     DeviceVerificationProgress, DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError,
     DirectChatFuture, DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture,
@@ -4526,7 +4526,7 @@ fn device_list_retries_scrolls_and_isolates_accounts(cx: &mut TestAppContext) {
     let responses = VecDeque::from([
         (
             first.clone(),
-            Box::pin(async { Err(DeviceListError::RequestFailed) }) as DeviceListFuture,
+            Box::pin(async { Err(DeviceRequestError::RequestFailed) }) as DeviceListFuture,
         ),
         (first.clone(), Box::pin(async { Ok(rows) })),
         (
@@ -4538,7 +4538,7 @@ fn device_list_retries_scrolls_and_isolates_accounts(cx: &mut TestAppContext) {
         ),
         (second.clone(), Box::pin(async { Ok(Vec::new()) })),
     ]);
-    let devices = Rc::new(FixtureDevices(RefCell::new(responses)));
+    let devices = Rc::new(FixtureDevices::with_lists(responses));
     let rooms = room_requests([
         Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture,
         Box::pin(async { Ok(Vec::new()) }),
@@ -4623,16 +4623,138 @@ fn device_list_retries_scrolls_and_isolates_accounts(cx: &mut TestAppContext) {
         assert!(window.try_find("matrix-device-list").is_none());
     })
     .unwrap();
-    assert!(devices.0.borrow().is_empty());
+    assert!(devices.lists.borrow().is_empty());
 }
 
-struct FixtureDevices(RefCell<VecDeque<(AuthenticatedAccount, DeviceListFuture)>>);
+#[gpui_kit::test]
+fn current_device_rename_preserves_identity_and_lets_the_user_retry(cx: &mut TestAppContext) {
+    let rows = vec![
+        AccountDevice::new(
+            "HERE",
+            Some("Current session"),
+            true,
+            DeviceVerification::Verified,
+            Some("2025-10-09 08:53 UTC".into()),
+        ),
+        AccountDevice::new(
+            "PEER",
+            Some("Other session"),
+            false,
+            DeviceVerification::Verified,
+            None,
+        ),
+    ];
+    let devices = Rc::new(FixtureDevices::with_lists(VecDeque::from([(
+        authenticated_account(),
+        Box::pin(async { Ok(rows) }) as DeviceListFuture,
+    )])));
+    devices
+        .renames
+        .borrow_mut()
+        .extend([Err(DeviceRequestError::RequestFailed), Ok(())]);
+    let rooms = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
+    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+        services.with_devices(devices.clone())
+    });
+    cx.simulate_window_resize(window, size(px(360.), px(760.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        choose_account_action("Devices", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Rename this device").len(), 1);
+        window.click("rename-current-device", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Device name").value(),
+            Some("Current session")
+        );
+        assert_eq!(window.find_by_label("Device name").focused(), Some(true));
+        window.press("cmd-a", cx);
+        window.input("Discard this change", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Rename this device").focused(),
+            Some(true)
+        );
+        assert!(window.try_find("rename-device-pane").is_none());
+        assert_eq!(devices.renames.borrow().len(), 2);
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Device name").focused(), Some(true));
+        window.press("cmd-a", cx);
+        window.input("Synthetic Travel Laptop", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Device name").value(),
+            Some("Synthetic Travel Laptop")
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("rename-device-error").is_some());
+        assert_eq!(
+            window.find_by_label("Device name").value(),
+            Some("Synthetic Travel Laptop")
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("rename-device-pane").is_none());
+        assert_eq!(window.find_all_by_label("Synthetic Travel Laptop, HERE, this device, Verified, Last active 2025-10-09 08:53 UTC").len(), 1);
+        assert_eq!(window.find_all_by_label("Other session, PEER, Verified").len(), 1);
+    }).unwrap();
+    assert!(devices.renames.borrow().is_empty());
+}
+
+#[derive(Default)]
+struct FixtureDevices {
+    lists: RefCell<VecDeque<(AuthenticatedAccount, DeviceListFuture)>>,
+    renames: RefCell<VecDeque<Result<(), DeviceRequestError>>>,
+}
+
+impl FixtureDevices {
+    fn with_lists(lists: VecDeque<(AuthenticatedAccount, DeviceListFuture)>) -> Self {
+        Self {
+            lists: RefCell::new(lists),
+            ..Self::default()
+        }
+    }
+}
 
 impl AccountDevices for FixtureDevices {
     fn list_devices(&self, account: AuthenticatedAccount) -> DeviceListFuture {
-        let (expected, result) = self.0.borrow_mut().pop_front().unwrap();
+        let (expected, result) = self.lists.borrow_mut().pop_front().unwrap();
         assert_eq!(account, expected);
         result
+    }
+
+    fn rename_current_device(
+        &self,
+        account: AuthenticatedAccount,
+        expected_device_id: String,
+        name: DeviceName,
+    ) -> DeviceChangeFuture {
+        assert_eq!(account, authenticated_account());
+        assert_eq!(expected_device_id, "HERE");
+        assert_eq!(name.as_str(), "Synthetic Travel Laptop");
+        let result = self
+            .renames
+            .borrow_mut()
+            .pop_front()
+            .expect("expected rename");
+        Box::pin(async move { result })
     }
 }
 
@@ -4670,7 +4792,7 @@ fn device_verification_requires_a_match_and_waits_for_the_peer(cx: &mut TestAppC
     )];
     let retry_rows = rows.clone();
     let rows_after_cancel = rows.clone();
-    let fixture = Rc::new(FixtureDevices(RefCell::new(VecDeque::from([
+    let fixture = Rc::new(FixtureDevices::with_lists(VecDeque::from([
         (
             account.clone(),
             Box::pin(async { Ok(rows) }) as DeviceListFuture,
@@ -4678,7 +4800,7 @@ fn device_verification_requires_a_match_and_waits_for_the_peer(cx: &mut TestAppC
         (account.clone(), Box::pin(async { Ok(retry_rows) })),
         (account.clone(), Box::pin(async { Ok(rows_after_cancel) })),
         (account, Box::pin(async { Ok(verified) })),
-    ]))));
+    ])));
     let verifier = Rc::new(FixtureVerifier::default());
     let rooms = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
     let window = open_restored_workspace_with_services(cx, rooms, |services| {
@@ -4797,7 +4919,7 @@ fn device_verification_requires_a_match_and_waits_for_the_peer(cx: &mut TestAppC
         verifier.decisions.borrow().as_slice(),
         &[Decision::Mismatch, Decision::Cancel, Decision::Match]
     );
-    assert!(fixture.0.borrow().is_empty());
+    assert!(fixture.lists.borrow().is_empty());
 }
 
 #[derive(Default)]
@@ -4947,7 +5069,7 @@ fn incoming_device_verification_can_be_declined_and_only_opens_on_acceptance(
         accounts: vec![account.clone()],
         fail_next: Cell::new(false),
     });
-    let devices = Rc::new(FixtureDevices(RefCell::new(VecDeque::new())));
+    let devices = Rc::new(FixtureDevices::default());
     let verifier = Rc::new(FixtureVerifier::default());
     let rooms = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
     let window = open_restored_workspace_with_services(cx, rooms, |services| {

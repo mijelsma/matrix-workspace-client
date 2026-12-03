@@ -1,9 +1,9 @@
-use crate::{DeviceVerification, display_label::bounded_label};
+use crate::{DeviceName, DeviceVerification, display_label::bounded_label};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccountDevice {
     identifier: String,
-    name: Option<String>,
+    name: Option<DeviceName>,
     current: bool,
     verification: DeviceVerification,
     last_active: Option<String>,
@@ -19,7 +19,7 @@ impl AccountDevice {
     ) -> Self {
         Self {
             identifier: identifier.to_owned(),
-            name: name.and_then(|name| bounded_label(name, 80)),
+            name: name.and_then(DeviceName::from_server),
             current,
             verification,
             last_active,
@@ -35,7 +35,11 @@ impl AccountDevice {
     }
 
     pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
+        self.name.as_ref().map(DeviceName::as_str)
+    }
+
+    pub fn rename(&mut self, name: DeviceName) {
+        self.name = Some(name);
     }
 
     pub fn is_current(&self) -> bool {
