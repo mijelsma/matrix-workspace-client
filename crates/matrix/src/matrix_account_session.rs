@@ -39,7 +39,7 @@ use crate::{
     open_persistent_client,
     recover_room_history::recover_room_history,
     room_directory::load_room_directory,
-    room_history::load_recent_messages,
+    room_history::load_room_history,
     room_invitations::respond_to_invitation,
     room_sync::sync_room_updates,
     sdk_operation::run_sdk_operation,
@@ -264,16 +264,17 @@ impl RoomAccess for MatrixAccountSession {
         run_sdk_operation(operation, RoomDirectoryError::Unavailable)
     }
 
-    fn load_recent_messages(
+    fn load_room_history(
         &self,
         account: AuthenticatedAccount,
         room_id: String,
+        before: Option<String>,
     ) -> RoomHistoryFuture {
         let authenticated_client = self.authenticated_client.clone();
         let operation = async move {
             let client = active_client(&authenticated_client, &account)
                 .ok_or(RoomHistoryError::RoomUnavailable)?;
-            load_recent_messages(client, room_id).await
+            load_room_history(client, room_id, before).await
         };
         run_sdk_operation(operation, RoomHistoryError::RequestFailed)
     }
@@ -1492,7 +1493,7 @@ mod tests {
 
         assert!(matches!(
             session
-                .load_recent_messages(account.clone(), "!space:example.org".into())
+                .load_room_history(account.clone(), "!space:example.org".into(), None)
                 .await,
             Err(RoomHistoryError::RoomUnavailable),
         ));
@@ -1503,6 +1504,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_raw(
                 r#"{
                     "start":"newest",
+                    "end":"older-position",
                     "chunk":[
                         {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":120000,"room_id":"!zebra:example.org","event_id":"$new","content":{"msgtype":"m.text","body":"Newer synthetic message","format":"org.matrix.custom.html","formatted_body":"<strong>Newer synthetic message</strong><img src=\"https://example.org/tracker\">"}},
                         {"type":"m.room.encrypted","sender":"@alice:example.org","origin_server_ts":90000,"room_id":"!zebra:example.org","event_id":"$encrypted","content":{"algorithm":"m.megolm.v1.aes-sha2","ciphertext":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","session_id":"fixture-only","sender_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","device_id":"TESTDEVICE"}},
@@ -1516,9 +1518,11 @@ mod tests {
             .mount(&server)
             .await;
         let history = session
-            .load_recent_messages(account.clone(), "!zebra:example.org".into())
+            .load_room_history(account.clone(), "!zebra:example.org".into(), None)
             .await
             .expect("SDK should return recent text");
+        assert_eq!(history.previous.as_deref(), Some("older-position"));
+        let history = history.timeline;
         assert!(history.has_unavailable_encrypted_events);
         assert_eq!(history.messages.len(), 2);
         assert_eq!(history.messages[0].body, "First synthetic message");
@@ -1529,6 +1533,33 @@ mod tests {
             history.messages[1].formatted_body().map(|body| body.html()),
             Some("<strong>Newer synthetic message</strong>"),
         );
+
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(r"/_matrix/client/v3/rooms/.*zebra.*/messages$"))
+            .and(wiremock::matchers::query_param("dir", "b"))
+            .and(wiremock::matchers::query_param("from", "older-position"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"start":"older-position","chunk":[
+                    {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":60000,"room_id":"!zebra:example.org","event_id":"$old","content":{"msgtype":"m.text","body":"First synthetic message"}},
+                    {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":30000,"room_id":"!zebra:example.org","event_id":"$earlier","content":{"msgtype":"m.text","body":"Earlier synthetic message"}}
+                ]}"#,
+                "application/json",
+            ))
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let earlier = session
+            .load_room_history(
+                account.clone(),
+                "!zebra:example.org".into(),
+                Some("older-position".into()),
+            )
+            .await
+            .expect("SDK should continue from the previous token");
+        assert!(earlier.previous.is_none());
+        assert_eq!(earlier.timeline.messages[0].id, "$earlier");
+        assert_eq!(earlier.timeline.messages[1].id, "$old");
 
         let request = OutgoingText::new(
             "!zebra:example.org".into(),

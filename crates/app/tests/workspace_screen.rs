@@ -33,10 +33,11 @@ use matrix_workspace_core::{
     PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus,
     RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
     RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
-    RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimelineUpdate, SavedAccountsFuture,
-    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignInCapabilities, SignInProvider, SignOutError, SignOutFuture,
-    SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome, WorkspaceSnapshot,
+    RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
+    SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
+    SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
+    WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -1465,17 +1466,20 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
             "!engineering:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
-                    messages: (0..30)
-                        .map(|index| {
-                            Message::new(
-                                format!("$demo{index}"),
-                                "@tom:example.org",
-                                "00:00 UTC",
-                                format!("Synthetic update {index}"),
-                            )
-                        })
-                        .collect(),
-                    has_unavailable_encrypted_events: true,
+                    timeline: RoomTimeline {
+                        messages: (0..30)
+                            .map(|index| {
+                                Message::new(
+                                    format!("$demo{index}"),
+                                    "@tom:example.org",
+                                    "00:00 UTC",
+                                    format!("Synthetic update {index}"),
+                                )
+                            })
+                            .collect(),
+                        has_unavailable_encrypted_events: true,
+                    },
+                    previous: None,
                 })
             }),
         ),
@@ -1483,8 +1487,11 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
             "!studio:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
-                    messages: Vec::new(),
-                    has_unavailable_encrypted_events: false,
+                    timeline: RoomTimeline {
+                        messages: Vec::new(),
+                        has_unavailable_encrypted_events: false,
+                    },
+                    previous: None,
                 })
             }),
         ),
@@ -1492,8 +1499,11 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
             "!engineering:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
-                    messages: Vec::new(),
-                    has_unavailable_encrypted_events: true,
+                    timeline: RoomTimeline {
+                        messages: Vec::new(),
+                        has_unavailable_encrypted_events: true,
+                    },
+                    previous: None,
                 })
             }),
         ),
@@ -2044,8 +2054,11 @@ fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
         "!studio:example.org",
         Box::pin(async {
             Ok(RoomHistoryPage {
-                messages: Vec::new(),
-                has_unavailable_encrypted_events: false,
+                timeline: RoomTimeline {
+                    messages: Vec::new(),
+                    has_unavailable_encrypted_events: false,
+                },
+                previous: None,
             })
         }),
     ));
@@ -2136,8 +2149,11 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
             "!studio:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
-                    messages: Vec::new(),
-                    has_unavailable_encrypted_events: false,
+                    timeline: RoomTimeline {
+                        messages: Vec::new(),
+                        has_unavailable_encrypted_events: false,
+                    },
+                    previous: None,
                 })
             }),
         ),
@@ -2145,8 +2161,11 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
             "!other:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
-                    messages: Vec::new(),
-                    has_unavailable_encrypted_events: false,
+                    timeline: RoomTimeline {
+                        messages: Vec::new(),
+                        has_unavailable_encrypted_events: false,
+                    },
+                    previous: None,
                 })
             }),
         ),
@@ -2154,8 +2173,11 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
             "!studio:example.org",
             Box::pin(async move {
                 Ok(RoomHistoryPage {
-                    messages: vec![server_history],
-                    has_unavailable_encrypted_events: false,
+                    timeline: RoomTimeline {
+                        messages: vec![server_history],
+                        has_unavailable_encrypted_events: false,
+                    },
+                    previous: None,
                 })
             }),
         ),
@@ -2247,6 +2269,204 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
 }
 
 #[gpui_kit::test]
+fn earlier_history_retries_deduplicates_and_preserves_the_visible_row(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let room = "!studio:example.org";
+    let first = history_fixture_page(30..60, Some("before-30"));
+    let mut overlapping = history_fixture_page(24..31, Some("before-24"));
+    overlapping
+        .timeline
+        .messages
+        .insert(2, history_fixture_message(25));
+    let waiting = Rc::new(Cell::new(None));
+    let released = Rc::new(Cell::new(false));
+    let read = waiting.clone();
+    let ready = released.clone();
+    let mut page = Some(overlapping);
+    let runs: [(&str, RoomHistoryFuture); 5] = [
+        (room, Box::pin(async move { Ok(first) })),
+        (
+            room,
+            Box::pin(async { Err(RoomHistoryError::RequestFailed) }),
+        ),
+        (
+            room,
+            Box::pin(std::future::poll_fn(move |cx| {
+                if ready.get() {
+                    Poll::Ready(Ok(page.take().expect("return this page once")))
+                } else {
+                    read.set(Some(cx.waker().clone()));
+                    Poll::Pending
+                }
+            })),
+        ),
+        (
+            room,
+            Box::pin(async { Ok(history_fixture_page(24..25, Some("before-12"))) }),
+        ),
+        (
+            room,
+            Box::pin(async { Ok(history_fixture_page(0..24, None)) }),
+        ),
+    ];
+    adapter.history.borrow_mut().extend(runs);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("message-content", 29usize)).is_some());
+        window.scroll(
+            "timeline",
+            ScrollDelta::Pixels(point(px(0.), px(2500.))),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let original_top = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let top = window.find(("message-content", 0usize)).bounds().top();
+            window.click("retry-earlier-history", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("earlier-history-loading").is_some());
+            assert_eq!(window.find("timeline").focused(), Some(true));
+            window.press("pageup", cx);
+            top
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(adapter.requested_history.borrow().len(), 3);
+
+    released.set(true);
+    waiting.take().expect("retry is waiting").wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let anchored = window.find(("message-content", 6usize)).bounds().top();
+        assert_eq!(anchored, original_top);
+        assert_eq!(window.find("timeline").focused(), Some(true));
+        window.press("home", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("message-content", 0usize)).is_some());
+        window.click("load-earlier-history", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("message-content", 0usize)).is_some());
+        window.click("load-earlier-history", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("message-content", 24usize)).is_some());
+        window.press("home", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("earlier-history-end").is_some());
+        assert!(window.try_find(("message-content", 0usize)).is_some());
+    })
+    .unwrap();
+    let positions = adapter.requested_history.borrow();
+    assert_eq!(
+        positions
+            .iter()
+            .map(|(_, position)| position.as_deref())
+            .collect::<Vec<_>>(),
+        [
+            None,
+            Some("before-30"),
+            Some("before-30"),
+            Some("before-24"),
+            Some("before-12"),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn switching_rooms_and_signing_out_drop_earlier_history_requests(cx: &mut TestAppContext) {
+    let studio = "!studio:example.org";
+    let engineering = "!engineering:example.org";
+    let adapter = room_requests([Box::pin(async move {
+        Ok(vec![
+            joined_channel(),
+            Room::new(engineering, "engineering", "Build status", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    let switch_room = Rc::new(Cell::new(false));
+    let sign_out = Rc::new(Cell::new(false));
+    for (room, cancellation) in [(studio, &switch_room), (engineering, &sign_out)] {
+        let signal = DropSignal(cancellation.clone());
+        let mut requests = adapter.history.borrow_mut();
+        requests.push_back((
+            room,
+            Box::pin(async { Ok(history_fixture_page(30..60, Some("older"))) }),
+        ));
+        requests.push_back((
+            room,
+            Box::pin(async move {
+                let _signal = signal;
+                pending().await
+            }),
+        ));
+    }
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    for (index, cancelled) in [(0usize, &switch_room), (1usize, &sign_out)] {
+        cx.update_window(window, |_, window, cx| window.click(("room", index), cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.scroll(
+                "timeline",
+                ScrollDelta::Pixels(point(px(0.), px(2500.))),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.try_find("earlier-history-loading").is_some());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(!cancelled.get());
+    }
+    assert!(switch_room.get());
+    cx.update_window(window, |_, window, cx| window.click("matrix-sign-out", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(sign_out.get());
+}
+
+fn history_fixture_page(
+    indices: std::ops::Range<usize>,
+    previous: Option<&str>,
+) -> RoomHistoryPage {
+    RoomHistoryPage {
+        timeline: RoomTimeline {
+            messages: indices.map(history_fixture_message).collect(),
+            ..RoomTimeline::default()
+        },
+        previous: previous.map(str::to_owned),
+    }
+}
+
+fn history_fixture_message(index: usize) -> Message {
+    let body = if index.is_multiple_of(3) {
+        format!("History entry {index}\nMore context on the next line")
+    } else {
+        format!("History entry {index}")
+    };
+    Message::new(format!("$history-entry-{index}"), "Fixture", "09:12", body)
+}
+
+#[gpui_kit::test]
 fn live_messages_follow_the_bottom_and_preserve_earlier_reading_position(cx: &mut TestAppContext) {
     let adapter =
         room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
@@ -2255,8 +2475,11 @@ fn live_messages_follow_the_bottom_and_preserve_earlier_reading_position(cx: &mu
         "!studio:example.org",
         Box::pin(async move {
             Ok(RoomHistoryPage {
-                messages: (0..45).map(message).collect(),
-                ..RoomHistoryPage::default()
+                timeline: RoomTimeline {
+                    messages: (0..45).map(message).collect(),
+                    ..RoomTimeline::default()
+                },
+                previous: None,
             })
         }),
     ));
@@ -2268,9 +2491,9 @@ fn live_messages_follow_the_bottom_and_preserve_earlier_reading_position(cx: &mu
         let waiting = waiting.clone();
         let mut batch = Some(vec![RoomTimelineUpdate {
             room_id: "!studio:example.org".into(),
-            timeline: RoomHistoryPage {
+            timeline: RoomTimeline {
                 messages,
-                ..RoomHistoryPage::default()
+                ..RoomTimeline::default()
             },
         }]);
         adapter
@@ -3241,8 +3464,11 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
             "!studio:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
-                    messages: Vec::new(),
-                    has_unavailable_encrypted_events: true,
+                    timeline: RoomTimeline {
+                        messages: Vec::new(),
+                        has_unavailable_encrypted_events: true,
+                    },
+                    previous: None,
                 })
             }) as RoomHistoryFuture,
         ),
@@ -3250,13 +3476,16 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
             "!studio:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
-                    messages: vec![Message::new(
-                        "$old",
-                        "Maya",
-                        "09:15",
-                        "Restored synthetic message",
-                    )],
-                    has_unavailable_encrypted_events: false,
+                    timeline: RoomTimeline {
+                        messages: vec![Message::new(
+                            "$old",
+                            "Maya",
+                            "09:15",
+                            "Restored synthetic message",
+                        )],
+                        has_unavailable_encrypted_events: false,
+                    },
+                    previous: None,
                 })
             }) as RoomHistoryFuture,
         ),
@@ -3348,6 +3577,7 @@ type FixtureRoomListFuture = Pin<Box<dyn Future<Output = Result<Vec<Room>, RoomD
 struct RoomRequests {
     rooms: RefCell<VecDeque<FixtureRoomListFuture>>,
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
+    requested_history: RefCell<Vec<(String, Option<String>)>>,
     sends: RefCell<VecDeque<SendTextFuture>>,
     sent: RefCell<Vec<OutgoingText>>,
     updates: RefCell<VecDeque<RoomSyncFuture>>,
@@ -3385,12 +3615,16 @@ impl RoomAccess for RoomRequests {
         })
     }
 
-    fn load_recent_messages(
+    fn load_room_history(
         &self,
         account: AuthenticatedAccount,
         room_id: String,
+        before: Option<String>,
     ) -> RoomHistoryFuture {
         assert!(self.expected_accounts.borrow().contains(&account));
+        self.requested_history
+            .borrow_mut()
+            .push((room_id.clone(), before));
         match self.history.borrow_mut().pop_front() {
             Some((expected_room, result)) => {
                 assert_eq!(room_id, expected_room);
@@ -3474,6 +3708,7 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
     Rc::new(RoomRequests {
         rooms: RefCell::new(requests.into_iter().collect()),
         history: RefCell::default(),
+        requested_history: RefCell::default(),
         sends: RefCell::default(),
         sent: RefCell::default(),
         updates: RefCell::default(),

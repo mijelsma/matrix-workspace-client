@@ -1,7 +1,8 @@
-use crate::Message;
+use crate::RoomTimeline;
 
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct RoomHistoryPage {
-    pub messages: Vec<Message>,
-    pub has_unavailable_encrypted_events: bool,
+    pub timeline: RoomTimeline,
+    /// Opaque position for requesting earlier events in the same room and account.
+    pub previous: Option<String>,
 }

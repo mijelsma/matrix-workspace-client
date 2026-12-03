@@ -26,10 +26,11 @@ pub type GroupCreationFuture = Pin<Box<dyn Future<Output = Result<Room, GroupCre
 pub trait RoomAccess {
     fn load_room_directory(&self, account: AuthenticatedAccount) -> RoomDirectoryFuture;
 
-    fn load_recent_messages(
+    fn load_room_history(
         &self,
         account: AuthenticatedAccount,
         room_id: String,
+        before: Option<String>,
     ) -> RoomHistoryFuture;
 
     fn send_text(&self, account: AuthenticatedAccount, request: OutgoingText) -> SendTextFuture;

@@ -1,15 +1,21 @@
-use gpui_kit::{
-    AnyElement, ClickEvent, Context, IntoElement, Pixels, ScrollStrategy, Task,
-    component::button::Button, div, prelude::*, px,
-};
-use matrix_workspace_core::{Message, RoomHistoryError, RoomHistoryPage};
+use std::collections::{HashMap, HashSet};
 
-use super::WorkspaceScreen;
+use gpui_kit::{
+    AnyElement, ClickEvent, Context, IntoElement, Pixels, Role, ScrollStrategy, Task,
+    TestSupportExt as _, Window,
+    component::button::{Button, ButtonVariants as _},
+    div,
+    prelude::*,
+    px, rgb,
+};
+use matrix_workspace_core::{Message, RoomHistoryError, RoomHistoryPage, RoomTimeline};
+
+use super::{WorkspaceScreen, conversation_width};
 use crate::{
     WorkspaceStatus,
     design::{
         components::{WorkspaceEmptyState, status_banner, workspace_empty_state},
-        tokens::color::Palette,
+        tokens::{breakpoint, color::Palette, dimension, typography},
     },
 };
 
@@ -17,7 +23,7 @@ use crate::{
 pub(super) struct RoomHistory {
     request_id: u64,
     phase: HistoryPhase,
-    awaiting_history: HashMap<String, RoomHistoryPage>,
+    awaiting_history: HashMap<String, RoomTimeline>,
 }
 
 #[derive(Default)]
@@ -27,8 +33,27 @@ enum HistoryPhase {
     Loading {
         _task: Task<()>,
     },
-    Loaded(RoomHistoryPage),
+    Loaded(LoadedHistory),
     Failed(RoomHistoryError),
+}
+
+struct LoadedHistory {
+    timeline: RoomTimeline,
+    earlier: EarlierHistory,
+    fetched_positions: HashSet<String>,
+}
+
+enum EarlierHistory {
+    Available(String),
+    Loading { _task: Task<()> },
+    Failed(String),
+    Exhausted,
+}
+
+impl EarlierHistory {
+    fn with_position(position: Option<String>) -> Self {
+        position.map_or(Self::Exhausted, Self::Available)
+    }
 }
 
 impl RoomHistory {
@@ -52,7 +77,7 @@ impl RoomHistory {
         self.record_update(
             room_id,
             selected,
-            RoomHistoryPage {
+            RoomTimeline {
                 messages: vec![message],
                 has_unavailable_encrypted_events: false,
             },
@@ -64,12 +89,13 @@ impl RoomHistory {
         &mut self,
         room_id: &str,
         selected: bool,
-        incoming: RoomHistoryPage,
+        incoming: RoomTimeline,
     ) -> Option<usize> {
-        if selected && let HistoryPhase::Loaded(page) = &mut self.phase {
-            return merge_timeline(page, incoming).then_some(page.messages.len());
+        if selected && let HistoryPhase::Loaded(loaded) = &mut self.phase {
+            let timeline = &mut loaded.timeline;
+            return append_timeline(timeline, incoming).then_some(timeline.messages.len());
         }
-        merge_timeline(
+        append_timeline(
             self.awaiting_history.entry(room_id.to_owned()).or_default(),
             incoming,
         );
@@ -77,73 +103,258 @@ impl RoomHistory {
     }
 }
 
-fn merge_timeline(page: &mut RoomHistoryPage, incoming: RoomHistoryPage) -> bool {
-    let before = page.messages.len();
-    for message in incoming.messages {
-        if !page
-            .messages
-            .iter()
-            .any(|existing| existing.id == message.id)
-        {
-            page.messages.push(message);
-        }
+fn retain_new_messages(incoming: &mut Vec<Message>, existing: &[Message]) {
+    if incoming.is_empty() {
+        return;
     }
+    let existing_ids = existing
+        .iter()
+        .map(|message| &message.id)
+        .collect::<HashSet<_>>();
+    let mut incoming_ids = HashSet::new();
+    incoming.retain(|message| {
+        !existing_ids.contains(&message.id) && incoming_ids.insert(message.id.clone())
+    });
+}
+
+fn append_timeline(timeline: &mut RoomTimeline, mut incoming: RoomTimeline) -> bool {
+    retain_new_messages(&mut incoming.messages, &timeline.messages);
     let warnings_changed =
-        !page.has_unavailable_encrypted_events && incoming.has_unavailable_encrypted_events;
-    page.has_unavailable_encrypted_events |= incoming.has_unavailable_encrypted_events;
-    warnings_changed || page.messages.len() != before
+        !timeline.has_unavailable_encrypted_events && incoming.has_unavailable_encrypted_events;
+    timeline.has_unavailable_encrypted_events |= incoming.has_unavailable_encrypted_events;
+    let added = !incoming.messages.is_empty();
+    timeline.messages.extend(incoming.messages);
+    warnings_changed || added
 }
 
 impl WorkspaceScreen {
-    pub(super) fn load_room_history(&mut self, cx: &mut Context<Self>) {
-        let Some(account) = self.active_account(cx).cloned() else {
+    pub(super) fn load_room_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_history(None, window, cx);
+    }
+
+    pub(super) fn load_earlier_history(
+        &mut self,
+        automatic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(HistoryPhase::Loaded(loaded)) =
+            self.current_live_rooms(cx).map(|live| &live.history.phase)
+        else {
             return;
         };
-        let Some(live) = &mut self.live_rooms else {
+        let position = match &loaded.earlier {
+            EarlierHistory::Available(position) => position.clone(),
+            EarlierHistory::Failed(position) if !automatic => position.clone(),
+            _ => return,
+        };
+        self.request_history(Some(position), window, cx);
+    }
+
+    fn request_history(
+        &mut self,
+        before: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.active_account(cx).cloned() else {
             return;
         };
         let Some(room_id) = self.workspace.selected_room().map(|room| room.id.clone()) else {
             return;
         };
-        self.timeline_scroll = gpui_kit::base::VirtualListScrollHandle::new();
+        let Some(live) = &mut self.live_rooms else {
+            return;
+        };
+        let earlier = before.is_some();
         live.history.request_id = live.history.request_id.wrapping_add(1);
         let request_id = live.history.request_id;
         let source = live.source.clone();
-        let task = cx.spawn(async move |screen, cx| {
+        let task = cx.spawn_in(window, async move |screen, cx| {
             let result = source
-                .load_recent_messages(account.clone(), room_id.clone())
+                .load_room_history(account.clone(), room_id.clone(), before.clone())
                 .await;
-            let _ = screen.update(cx, |screen, cx| {
+            let _ = screen.update_in(cx, |screen, window, cx| {
                 if screen.active_account(cx) != Some(&account)
                     || screen.workspace.selected_room().map(|room| &room.id) != Some(&room_id)
+                    || screen
+                        .live_rooms
+                        .as_ref()
+                        .map(|live| live.history.request_id)
+                        != Some(request_id)
                 {
                     return;
                 }
-                let Some(live) = screen
-                    .live_rooms
-                    .as_mut()
-                    .filter(|live| live.history.request_id == request_id)
-                else {
-                    return;
-                };
-                live.history.phase = match result {
-                    Ok(mut page) => {
-                        if let Some(pending) = live.history.awaiting_history.remove(&room_id) {
-                            merge_timeline(&mut page, pending);
-                        }
-                        if let Some(last) = page.messages.len().checked_sub(1) {
-                            screen
-                                .timeline_scroll
-                                .scroll_to_item(last, ScrollStrategy::Top);
-                        }
-                        HistoryPhase::Loaded(page)
-                    }
-                    Err(error) => HistoryPhase::Failed(error),
-                };
+                if let Some(position) = before {
+                    screen.finish_earlier_history(position, result, window);
+                } else {
+                    screen.finish_recent_history(&room_id, result);
+                }
                 cx.notify();
             });
         });
-        live.history.phase = HistoryPhase::Loading { _task: task };
+        if earlier {
+            if let HistoryPhase::Loaded(loaded) = &mut live.history.phase {
+                loaded.earlier = EarlierHistory::Loading { _task: task };
+            }
+        } else {
+            self.timeline_scroll = gpui_kit::base::VirtualListScrollHandle::new();
+            live.history.phase = HistoryPhase::Loading { _task: task };
+        }
+        cx.notify();
+    }
+
+    fn finish_recent_history(
+        &mut self,
+        room_id: &str,
+        result: Result<RoomHistoryPage, RoomHistoryError>,
+    ) {
+        let Some(live) = &mut self.live_rooms else {
+            return;
+        };
+        let phase = match result {
+            Ok(RoomHistoryPage {
+                mut timeline,
+                previous,
+            }) => {
+                if let Some(pending) = live.history.awaiting_history.remove(room_id) {
+                    append_timeline(&mut timeline, pending);
+                }
+                HistoryPhase::Loaded(LoadedHistory {
+                    timeline,
+                    earlier: EarlierHistory::with_position(previous),
+                    fetched_positions: HashSet::new(),
+                })
+            }
+            Err(error) => HistoryPhase::Failed(error),
+        };
+        let last = match &phase {
+            HistoryPhase::Loaded(loaded) => loaded.timeline.messages.len().checked_sub(1),
+            _ => None,
+        };
+        live.history.phase = phase;
+        if let Some(last) = last {
+            self.scroll_to_latest_message(last);
+        }
+    }
+
+    fn finish_earlier_history(
+        &mut self,
+        requested: String,
+        result: Result<RoomHistoryPage, RoomHistoryError>,
+        window: &Window,
+    ) {
+        let Some(live) = &mut self.live_rooms else {
+            return;
+        };
+        let HistoryPhase::Loaded(loaded) = &mut live.history.phase else {
+            return;
+        };
+        let Ok(RoomHistoryPage {
+            timeline: mut incoming,
+            previous,
+        }) = result
+        else {
+            loaded.earlier = EarlierHistory::Failed(requested);
+            return;
+        };
+        loaded.fetched_positions.insert(requested);
+        loaded.earlier = EarlierHistory::with_position(
+            previous.filter(|position| !loaded.fetched_positions.contains(position)),
+        );
+        let timeline = &mut loaded.timeline;
+        timeline.has_unavailable_encrypted_events |= incoming.has_unavailable_encrypted_events;
+        retain_new_messages(&mut incoming.messages, &timeline.messages);
+        if incoming.messages.is_empty() {
+            return;
+        }
+        if !timeline.messages.is_empty() {
+            let width = window.viewport_size().width;
+            let narrow = width < px(breakpoint::NARROW);
+            let inserted_height = incoming.messages.iter().fold(px(0.), |total, message| {
+                total
+                    + super::timeline_message_height(
+                        message,
+                        &self.message_extras,
+                        narrow,
+                        conversation_width(width),
+                    )
+            });
+            // GPUI clamps this offset on the next layout, once the new rows exist.
+            // Keep the same pixel in the old rows under the reader's viewport.
+            let mut offset = self.timeline_scroll.offset();
+            offset.y = offset.y.min(px(0.)) - inserted_height;
+            self.timeline_scroll.set_offset(offset);
+        }
+        incoming.messages.append(&mut timeline.messages);
+        timeline.messages = incoming.messages;
+    }
+
+    pub(super) fn scroll_to_latest_message(&self, index: usize) {
+        // The live timeline reserves its first row for paging controls.
+        self.timeline_scroll
+            .scroll_to_item(index + 1, ScrollStrategy::Top);
+    }
+
+    pub(super) fn render_earlier_history(
+        &self,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let earlier = self
+            .current_live_rooms(cx)
+            .and_then(|live| match &live.history.phase {
+                HistoryPhase::Loaded(loaded) => Some(&loaded.earlier),
+                _ => None,
+            });
+        let action = |id, label| {
+            Button::new(id)
+                .compact()
+                .ghost()
+                .label(label)
+                .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
+                    if screen.timeline_scroll.bounds().size.height > px(0.) {
+                        screen.timeline_focus.focus(window, cx);
+                    }
+                    screen.load_earlier_history(false, window, cx);
+                }))
+                .into_any_element()
+        };
+        let item = match earlier {
+            Some(EarlierHistory::Available(_)) => {
+                action("load-earlier-history", "Load earlier messages")
+            }
+            Some(EarlierHistory::Loading { .. }) => div()
+                .id("earlier-history-loading")
+                .test_support()
+                .role(Role::Status)
+                .aria_label("Loading earlier messages")
+                .child("Loading earlier messages…")
+                .into_any_element(),
+            Some(EarlierHistory::Failed(_)) => action(
+                "retry-earlier-history",
+                "Couldn’t load earlier messages. Retry",
+            ),
+            _ => div()
+                .id("earlier-history-end")
+                .test_support()
+                .role(Role::Status)
+                .aria_label("No earlier messages")
+                .child("No earlier messages")
+                .into_any_element(),
+        };
+        div()
+            .id("earlier-history")
+            .test_support()
+            .h(px(dimension::HISTORY_CONTROL_ROW))
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(typography::META))
+            .text_color(rgb(palette.text_muted))
+            .child(item)
+            .into_any_element()
     }
 
     pub(super) fn render_room_history(
@@ -154,23 +365,31 @@ impl WorkspaceScreen {
         cx: &Context<Self>,
     ) -> AnyElement {
         let state = match self.current_live_rooms(cx).map(|live| &live.history.phase) {
-            Some(HistoryPhase::Loaded(page)) if !page.messages.is_empty() => {
+            Some(HistoryPhase::Loaded(loaded)) if !loaded.timeline.messages.is_empty() => {
                 return div()
                     .min_h(px(0.))
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .children(page.has_unavailable_encrypted_events.then(|| {
+                    .children(loaded.timeline.has_unavailable_encrypted_events.then(|| {
                         status_banner(
                             WorkspaceStatus::EncryptedHistory,
                             palette,
                             self.history_recovery_action(cx),
                         )
                     }))
-                    .child(self.render_timeline(&page.messages, narrow, width, palette, cx))
+                    .child(self.render_timeline(
+                        &loaded.timeline.messages,
+                        narrow,
+                        width,
+                        palette,
+                        cx,
+                    ))
                     .into_any_element();
             }
-            Some(HistoryPhase::Loaded(page)) if page.has_unavailable_encrypted_events => {
+            Some(HistoryPhase::Loaded(loaded))
+                if loaded.timeline.has_unavailable_encrypted_events =>
+            {
                 WorkspaceEmptyState::EncryptedHistory {
                     action: self.history_recovery_action(cx),
                 }
@@ -188,15 +407,23 @@ impl WorkspaceScreen {
                 retry: Button::new("retry-room-history")
                     .label("Retry")
                     .accessibility_label("Retry loading messages")
-                    .on_click(cx.listener(|screen, _: &ClickEvent, _, cx| {
-                        screen.load_room_history(cx);
-                        cx.notify();
+                    .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
+                        screen.load_room_history(window, cx);
                     }))
                     .into_any_element(),
             },
             _ => WorkspaceEmptyState::HistoryLoading,
         };
-        workspace_empty_state(state, palette).into_any_element()
+        let has_earlier = self.current_live_rooms(cx).is_some_and(|live| {
+            matches!(&live.history.phase, HistoryPhase::Loaded(loaded) if !matches!(loaded.earlier, EarlierHistory::Exhausted))
+        });
+        div()
+            .min_h(px(0.))
+            .flex_1()
+            .flex()
+            .flex_col()
+            .children(has_earlier.then(|| self.render_earlier_history(palette, cx)))
+            .child(workspace_empty_state(state, palette))
+            .into_any_element()
     }
 }
-use std::collections::HashMap;

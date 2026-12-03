@@ -1,8 +1,8 @@
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, IntoElement, ScrollHandle, ScrollStrategy, Subscription,
-    Task, Window, component::button::Button, px,
+    App, ClickEvent, Context, Entity, IntoElement, ScrollHandle, Subscription, Task, Window,
+    component::button::Button, px,
 };
 use matrix_workspace_core::{
     AuthenticatedAccount, ConversationDrafts, EncryptionRecovery, RoomAccess, RoomDirectoryError,
@@ -296,8 +296,7 @@ impl WorkspaceScreen {
             if self.timeline_scroll.max_offset().y + self.timeline_scroll.offset().y <= px(2.)
                 && let Some(last) = len.checked_sub(1)
             {
-                self.timeline_scroll
-                    .scroll_to_item(last, ScrollStrategy::Top);
+                self.scroll_to_latest_message(last);
             }
             changed = true;
         }

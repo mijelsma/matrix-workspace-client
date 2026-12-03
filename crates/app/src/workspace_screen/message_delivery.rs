@@ -1,6 +1,6 @@
 use std::{collections::HashMap, rc::Rc};
 
-use gpui_kit::{Context, ScrollStrategy, Task, Window};
+use gpui_kit::{Context, Task, Window};
 use matrix_workspace_core::{AuthenticatedAccount, Message, OutgoingText, SendTextError};
 
 use super::WorkspaceScreen;
@@ -132,8 +132,7 @@ impl WorkspaceScreen {
                     .history
                     .record_sent(request.room_id(), selected, message)
                 {
-                    self.timeline_scroll
-                        .scroll_to_item(last, ScrollStrategy::Top);
+                    self.scroll_to_latest_message(last);
                 }
                 if !selected {
                     self.drafts.clear_sent(request.room_id(), request.body());

@@ -31,7 +31,7 @@ pub(crate) fn message_row(
     let sender_initials = initials(&message.sender);
     let available_body_width = available_body_width(narrow, row_width);
     let body_width = message_body_width(narrow, row_width);
-    let body_id = ("message-body", index);
+    let body_id = "message-body";
     let body = match format {
         MessageBodyFormat::Matrix => {
             let html = message.formatted_body().map_or_else(
@@ -112,7 +112,7 @@ pub(crate) fn message_row(
     }
 
     div()
-        .id(("message", index))
+        .id(gpui_kit::SharedString::from(message.id))
         .h_full()
         .min_w(px(0.))
         .px(px(if narrow { space::LG } else { space::XXL }))

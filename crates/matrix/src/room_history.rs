@@ -12,30 +12,36 @@ use matrix_sdk::{
         },
     },
 };
-use matrix_workspace_core::{FormattedMessageBody, Message, RoomHistoryError, RoomHistoryPage};
+use matrix_workspace_core::{
+    FormattedMessageBody, Message, RoomHistoryError, RoomHistoryPage, RoomTimeline,
+};
 
 use crate::room_directory::joined_room;
 
-const RECENT_EVENT_LIMIT: u32 = 30;
+const HISTORY_PAGE_SIZE: u32 = 30;
 
-pub(crate) async fn load_recent_messages(
+pub(crate) async fn load_room_history(
     client: Client,
     room_id: String,
+    before: Option<String>,
 ) -> Result<RoomHistoryPage, RoomHistoryError> {
     let room = joined_room(&client, &room_id).ok_or(RoomHistoryError::RoomUnavailable)?;
     let mut options = MessagesOptions::backward();
-    options.limit = RECENT_EVENT_LIMIT.into();
+    options.limit = HISTORY_PAGE_SIZE.into();
+    options.from = before;
     options.filter.types = Some(vec!["m.room.message".into(), "m.room.encrypted".into()]);
-    let mut page = room
+    let page = room
         .messages(options)
         .await
         .map_err(|_| RoomHistoryError::RequestFailed)?;
 
-    page.chunk.truncate(RECENT_EVENT_LIMIT as usize);
-    Ok(project_timeline(page.chunk.into_iter().rev()))
+    Ok(RoomHistoryPage {
+        timeline: project_timeline(page.chunk.into_iter().rev()),
+        previous: page.end,
+    })
 }
 
-pub(crate) fn project_timeline(events: impl IntoIterator<Item = TimelineEvent>) -> RoomHistoryPage {
+pub(crate) fn project_timeline(events: impl IntoIterator<Item = TimelineEvent>) -> RoomTimeline {
     let mut has_unavailable_encrypted_events = false;
     let mut seen = HashSet::new();
     let messages = events
@@ -74,7 +80,7 @@ pub(crate) fn project_timeline(events: impl IntoIterator<Item = TimelineEvent>) 
             )
         })
         .collect();
-    RoomHistoryPage {
+    RoomTimeline {
         messages,
         has_unavailable_encrypted_events,
     }

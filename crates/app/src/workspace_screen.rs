@@ -14,8 +14,9 @@ use gpui_kit::component::{
     input::{InputEvent, TextareaState},
 };
 use gpui_kit::{
-    ClickEvent, Context, Entity, IntoElement, KeyDownEvent, Pixels, Render, ScrollHandle,
-    Subscription, TestSupportExt as _, Window, assets::IconName, div, prelude::*, px, rgb, size,
+    ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render,
+    ScrollEvent, ScrollHandle, Subscription, TestSupportExt as _, Window, assets::IconName, div,
+    prelude::*, px, rgb, size,
 };
 use matrix_workspace_core::{
     AppearancePreferenceStore, ConversationDrafts, HomeserverDiscovery, Message, Room,
@@ -54,6 +55,7 @@ pub struct WorkspaceScreen {
     status: Option<WorkspaceStatus>,
     sidebar_scroll: ScrollHandle,
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
+    timeline_focus: FocusHandle,
     composer: Entity<TextareaState>,
     drafts: ConversationDrafts,
     connection: Option<Entity<WorkspaceConnection>>,
@@ -161,6 +163,7 @@ impl WorkspaceScreen {
             room_member_counts,
             status,
             timeline_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
+            timeline_focus: cx.focus_handle().tab_stop(true),
             sidebar_scroll: ScrollHandle::new(),
             composer,
             drafts: ConversationDrafts::default(),
@@ -193,7 +196,7 @@ impl WorkspaceScreen {
             state.set_value(draft, window, cx);
             state.set_placeholder(placeholder, window, cx);
         });
-        self.load_room_history(cx);
+        self.load_room_history(window, cx);
         self.narrow_navigation.set_open(false, window, cx);
         cx.notify();
     }
@@ -244,23 +247,17 @@ impl WorkspaceScreen {
         let messages: Rc<[Message]> = Rc::from(messages);
         let is_live = self.live_rooms.is_some();
         let message_extras = self.message_extras.clone();
+        let history_rows = is_live
+            .then(|| size(timeline_width, px(dimension::HISTORY_CONTROL_ROW)))
+            .into_iter();
         let row_sizes = Rc::new(
-            messages
-                .iter()
-                .map(|message| {
-                    let has_accessories = message_extras
-                        .get(&message.id)
-                        .is_some_and(MessageExtras::has_accessories);
+            history_rows
+                .chain(messages.iter().map(|message| {
                     size(
                         timeline_width,
-                        px(timeline_row_height(
-                            message,
-                            narrow,
-                            timeline_width,
-                            has_accessories,
-                        )),
+                        timeline_message_height(message, &message_extras, narrow, timeline_width),
                     )
-                })
+                }))
                 .collect::<Vec<_>>(),
         );
         div()
@@ -269,14 +266,35 @@ impl WorkspaceScreen {
             .min_h(px(0.))
             .flex_1()
             .bg(rgb(palette.surface))
+            .when(is_live, |timeline| {
+                timeline
+                    .track_focus(&self.timeline_focus)
+                    .aria_label("Message history")
+                    .border_t_1()
+                    .border_color(rgb(palette.surface))
+                    .focus_visible(|style| style.border_color(rgb(palette.accent)))
+                    .on_key_down(cx.listener(Self::navigate_timeline))
+                    .on_scroll(cx.listener(|screen, event: &ScrollEvent, window, cx| {
+                        if event.delta.pixel_delta(window.line_height()).y > px(0.)
+                            && screen.timeline_scroll.offset().y
+                                >= -px(dimension::HISTORY_CONTROL_ROW)
+                        {
+                            screen.load_earlier_history(true, window, cx);
+                        }
+                    }))
+            })
             .child(
                 gpui_kit::base::v_virtual_list(
                     cx.entity(),
                     "timeline-list",
                     row_sizes,
-                    move |_, range, _, _| {
+                    move |screen, range, _, cx| {
                         range
-                            .map(|index| {
+                            .map(|row| {
+                                if is_live && row == 0 {
+                                    return screen.render_earlier_history(palette, cx);
+                                }
+                                let index = row - usize::from(is_live);
                                 message_row(
                                     index,
                                     messages[index].clone(),
@@ -293,6 +311,7 @@ impl WorkspaceScreen {
                                         MessageBodyFormat::PreviewMarkdown
                                     },
                                 )
+                                .into_any_element()
                             })
                             .collect()
                     },
@@ -300,6 +319,36 @@ impl WorkspaceScreen {
                 .track_scroll(&self.timeline_scroll),
             )
             .into_any_element()
+    }
+
+    fn navigate_timeline(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.timeline_focus.is_focused(window) {
+            return;
+        }
+        let mut offset = self.timeline_scroll.offset();
+        let visible_height = self.timeline_scroll.bounds().size.height;
+        let oldest_row = offset.y >= -px(2.);
+        match event.keystroke.key.as_str() {
+            "home" => offset.y = px(0.),
+            "end" => offset.y = -self.timeline_scroll.max_offset().y,
+            "pageup" => offset.y = (offset.y + visible_height).min(px(0.)),
+            "pagedown" => {
+                offset.y = (offset.y - visible_height).max(-self.timeline_scroll.max_offset().y)
+            }
+            _ => return,
+        }
+        self.timeline_scroll.set_offset(offset);
+        if oldest_row && matches!(event.keystroke.key.as_str(), "home" | "pageup") {
+            self.load_earlier_history(true, window, cx);
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
     }
 }
 
@@ -379,15 +428,7 @@ impl Render for WorkspaceScreen {
                 }))
                 .into_any_element()
         });
-        let timeline_width = if is_wide {
-            width
-                - px(crate::design::tokens::dimension::WORKSPACE_RAIL)
-                - px(crate::design::tokens::dimension::SIDEBAR)
-        } else if is_narrow {
-            width
-        } else {
-            width - px(crate::design::tokens::dimension::SIDEBAR)
-        };
+        let timeline_width = conversation_width(width);
         let selected_room = self
             .workspace
             .selected_room()
@@ -533,20 +574,37 @@ fn selected_room_placeholder(workspace: &WorkspaceSnapshot) -> String {
         .unwrap_or_else(|| "Write a message".into())
 }
 
+fn conversation_width(width: Pixels) -> Pixels {
+    if width >= px(breakpoint::WIDE) {
+        width - px(dimension::WORKSPACE_RAIL + dimension::SIDEBAR)
+    } else if width >= px(breakpoint::NARROW) {
+        width - px(dimension::SIDEBAR)
+    } else {
+        width
+    }
+}
+
+fn timeline_message_height(
+    message: &Message,
+    extras: &HashMap<String, MessageExtras>,
+    narrow: bool,
+    width: Pixels,
+) -> Pixels {
+    let has_accessories = extras
+        .get(&message.id)
+        .is_some_and(MessageExtras::has_accessories);
+    px(timeline_row_height(message, narrow, width, has_accessories))
+}
+
 fn timeline_row_height(
     message: &Message,
     narrow: bool,
-    timeline_width: gpui_kit::Pixels,
+    width: Pixels,
     has_accessories: bool,
 ) -> f32 {
-    let characters_per_line = if narrow {
-        46
-    } else if timeline_width < px(700.) {
-        56
-    } else {
-        82
-    };
-    let wrapped_lines = |length: usize| length.div_ceil(characters_per_line).max(1);
+    let body_width = f32::from(message_body_width(narrow, width));
+    let body_capacity = (body_width / (typography::BODY * 0.53)).floor().max(1.) as usize;
+    let wrapped_lines = |length: usize| length.div_ceil(body_capacity).max(1);
     let lines: usize = message.formatted_body().map_or_else(
         || {
             message
@@ -556,23 +614,22 @@ fn timeline_row_height(
                 .sum()
         },
         |formatted| {
-            let body_width = f32::from(message_body_width(narrow, timeline_width));
-            let count_lines = |lengths: &[usize], width: f32, character_width: f32| {
-                let capacity = (width / character_width).floor().max(1.) as usize;
-                lengths
-                    .iter()
-                    .map(|length| length.div_ceil(capacity).max(1))
-                    .sum::<usize>()
-            };
-            count_lines(
-                formatted.line_lengths(),
-                body_width,
-                typography::BODY * 0.53,
-            ) + count_lines(
-                formatted.code_line_lengths(),
-                body_width - dimension::MESSAGE_CODE_INSET,
-                dimension::MESSAGE_CODE_CHARACTER,
-            )
+            let code_capacity = ((body_width - dimension::MESSAGE_CODE_INSET)
+                / dimension::MESSAGE_CODE_CHARACTER)
+                .floor()
+                .max(1.) as usize;
+            let text = formatted
+                .line_lengths()
+                .iter()
+                .copied()
+                .map(wrapped_lines)
+                .sum::<usize>();
+            let code = formatted
+                .code_line_lengths()
+                .iter()
+                .map(|length| length.div_ceil(code_capacity).max(1))
+                .sum::<usize>();
+            text + code
         },
     );
     let decoration = if has_accessories {
@@ -588,7 +645,7 @@ fn timeline_row_height(
             + formatted.code_block_count() as f32 * dimension::MESSAGE_CODE_FRAME
             + formatted.block_count().saturating_sub(1) as f32 * dimension::MESSAGE_BLOCK_GAP
     } else {
-        height.min(dimension::MESSAGE_ROW_MAX)
+        height
     }
 }
 
@@ -603,6 +660,20 @@ mod tests {
         assert!(
             timeline_row_height(&message, true, px(620.), false)
                 > timeline_row_height(&message, false, px(868.), false)
+        );
+    }
+
+    #[test]
+    fn plain_rows_use_the_available_width_without_truncating_multiple_lines() {
+        let body = ["Second line to check variable-height anchors."; 7].join("\n");
+        let message = Message::new("plain", "Maya", "09:12", body);
+        assert_eq!(
+            timeline_row_height(&message, true, px(360.), false),
+            dimension::MESSAGE_ROW_MIN + 13. * dimension::MESSAGE_LINE
+        );
+        assert_eq!(
+            timeline_row_height(&message, false, px(868.), false),
+            dimension::MESSAGE_ROW_MIN + 6. * dimension::MESSAGE_LINE
         );
     }
 
