@@ -31,10 +31,11 @@ use matrix_workspace_core::{
     HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
     InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
     LocalMatrixDataStatusFuture, MatrixSpace, Message, MessageEdit, OutgoingMessageEdit,
-    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory,
-    RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage,
-    RoomInvitation, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
+    OutgoingMessageRedaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
+    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
+    RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
     SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
     SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
     SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
@@ -2277,6 +2278,96 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
 }
 
 #[gpui_kit::test]
+fn confirms_message_deletion_and_can_retry_without_hiding_an_unremoved_message(
+    cx: &mut TestAppContext,
+) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async {
+            Ok(RoomHistoryPage {
+                timeline: RoomTimeline {
+                    messages: vec![
+                        Message::new(
+                            "$own",
+                            "@alice:example.org",
+                            "09:12",
+                            "Keep until confirmed",
+                        ),
+                        Message::new("$peer", "@bob:example.org", "09:13", "Other message"),
+                    ],
+                    ..RoomTimeline::default()
+                },
+                previous: None,
+            })
+        }),
+    ));
+    adapter
+        .deletions
+        .borrow_mut()
+        .push_back(Box::pin(async { Err(RedactMessageError::RequestFailed) }));
+    adapter
+        .deletions
+        .borrow_mut()
+        .push_back(Box::pin(async { Ok(()) }));
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+    let open = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        window.click("message-actions-$own", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    };
+    cx.update_window(window, |_, window, cx| open(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("cancel-message-deletion").focused(), Some(true));
+        assert!(window.try_find("message-actions-$peer").is_none());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("delete-message-dialog").is_none());
+        assert!(window.try_find("message-actions-$own").is_some());
+        open(window, cx);
+    })
+    .unwrap();
+    assert!(adapter.deleted.borrow().is_empty());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.click("confirm-message-deletion", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("delete-message-error").label(),
+            Some("Couldn’t delete the message. Try again.")
+        );
+        assert!(window.try_find("message-actions-$own").is_some());
+        window.click("confirm-message-deletion", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("delete-message-dialog").is_none());
+        assert!(window.try_find("message-actions-$own").is_none());
+        assert_eq!(mounted_message_indices(window, 3), [0, 1]);
+    })
+    .unwrap();
+    let requests = adapter.deleted.borrow();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].target_id, "$own");
+    assert_eq!(requests[0].transaction_id(), requests[1].transaction_id());
+}
+
+#[gpui_kit::test]
 fn edits_own_messages_and_keeps_drafts_and_edit_text_on_retry(cx: &mut TestAppContext) {
     let adapter =
         room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
@@ -3809,6 +3900,8 @@ struct RoomRequests {
     sends: RefCell<VecDeque<SendTextFuture>>,
     edits: RefCell<VecDeque<EditMessageFuture>>,
     edited: RefCell<Vec<OutgoingMessageEdit>>,
+    deletions: RefCell<VecDeque<RedactMessageFuture>>,
+    deleted: RefCell<Vec<OutgoingMessageRedaction>>,
     sent: RefCell<Vec<OutgoingText>>,
     updates: RefCell<VecDeque<RoomSyncFuture>>,
     invitations: RefCell<Vec<RoomInvitation>>,
@@ -3886,6 +3979,19 @@ impl RoomAccess for RoomRequests {
             .expect("expected a message edit")
     }
 
+    fn redact_message(
+        &self,
+        account: AuthenticatedAccount,
+        request: OutgoingMessageRedaction,
+    ) -> RedactMessageFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.deleted.borrow_mut().push(request);
+        self.deletions
+            .borrow_mut()
+            .pop_front()
+            .expect("expected a message deletion")
+    }
+
     fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture {
         assert!(self.expected_accounts.borrow().contains(&account));
         self.updates
@@ -3955,6 +4061,8 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         sends: RefCell::default(),
         edits: RefCell::default(),
         edited: RefCell::default(),
+        deletions: RefCell::default(),
+        deleted: RefCell::default(),
         sent: RefCell::default(),
         updates: RefCell::default(),
         invitations: RefCell::default(),

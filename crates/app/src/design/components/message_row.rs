@@ -39,20 +39,22 @@ pub(crate) fn message_row(
         format,
     } = style;
     let edited = message.is_edited();
+    let redacted = message.is_redacted();
     let (avatar_background, avatar_text) = avatar_colors(&message.sender, palette);
     let sender_initials = initials(&message.sender);
     let available_body_width = available_body_width(narrow, row_width);
     let body_width = message_body_width(narrow, row_width);
     let body_id = "message-body";
-    let body = match format {
-        MessageBodyFormat::Matrix => {
+    let body = match (redacted, format) {
+        (true, _) => TextView::html(body_id, "<p>Message deleted</p>"),
+        (false, MessageBodyFormat::Matrix) => {
             let html = message.formatted_body().map_or_else(
                 || plain_text_document(message.body()),
                 |formatted| formatted.html().to_owned(),
             );
             TextView::html(body_id, html)
         }
-        MessageBodyFormat::PreviewMarkdown => {
+        (false, MessageBodyFormat::PreviewMarkdown) => {
             TextView::markdown(body_id, message.body().to_owned())
         }
     };
@@ -110,6 +112,7 @@ pub(crate) fn message_row(
                 .min_w(px(0.))
                 .whitespace_normal()
                 .text_size(px(typography::BODY))
+                .when(redacted, |text| text.text_color(rgb(palette.text_muted)))
                 .line_height(px(dimension::MESSAGE_LINE)),
         );
 

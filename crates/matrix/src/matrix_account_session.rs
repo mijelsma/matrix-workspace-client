@@ -17,8 +17,9 @@ use matrix_workspace_core::{
     EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
     GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
     InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingMessageEdit, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
+    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingMessageEdit,
+    OutgoingMessageRedaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, PasswordSignInRequest, RedactMessageError, RedactMessageFuture,
     RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
     RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
     SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
@@ -39,6 +40,7 @@ use crate::{
     join_channel::join_channel,
     open_persistent_client,
     recover_room_history::recover_room_history,
+    redact_message::redact_message,
     room_directory::load_room_directory,
     room_history::load_room_history,
     room_invitations::respond_to_invitation,
@@ -302,6 +304,20 @@ impl RoomAccess for MatrixAccountSession {
             edit_message(client, request).await
         };
         run_sdk_operation(operation, EditMessageError::RequestFailed)
+    }
+
+    fn redact_message(
+        &self,
+        account: AuthenticatedAccount,
+        request: OutgoingMessageRedaction,
+    ) -> RedactMessageFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(RedactMessageError::RoomUnavailable)?;
+            redact_message(client, request).await
+        };
+        run_sdk_operation(operation, RedactMessageError::RequestFailed)
     }
 
     fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture {

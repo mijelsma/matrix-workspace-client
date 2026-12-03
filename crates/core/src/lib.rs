@@ -25,10 +25,12 @@ mod matrix_space;
 mod message;
 mod message_edit;
 mod outgoing_message_edit;
+mod outgoing_message_redaction;
 mod outgoing_text;
 mod password_authenticator;
 mod password_sign_in_error;
 mod password_sign_in_request;
+mod redact_message_error;
 mod room;
 mod room_access;
 mod room_directory;
@@ -83,15 +85,17 @@ pub use matrix_space::MatrixSpace;
 pub use message::Message;
 pub use message_edit::MessageEdit;
 pub use outgoing_message_edit::OutgoingMessageEdit;
+pub use outgoing_message_redaction::OutgoingMessageRedaction;
 pub use outgoing_text::OutgoingText;
 pub use password_authenticator::{PasswordAuthenticator, PasswordSignInFuture};
 pub use password_sign_in_error::PasswordSignInError;
 pub use password_sign_in_request::PasswordSignInRequest;
+pub use redact_message_error::RedactMessageError;
 pub use room::Room;
 pub use room_access::{
     ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, EditMessageFuture,
-    GroupCreationFuture, InvitationFuture, RoomAccess, RoomDirectoryFuture, RoomHistoryFuture,
-    RoomSyncFuture, SendTextFuture,
+    GroupCreationFuture, InvitationFuture, RedactMessageFuture, RoomAccess, RoomDirectoryFuture,
+    RoomHistoryFuture, RoomSyncFuture, SendTextFuture,
 };
 pub use room_directory::RoomDirectory;
 pub use room_directory_error::RoomDirectoryError;

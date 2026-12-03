@@ -1,6 +1,8 @@
 mod conversation_dialog;
 mod history_recovery_dialog;
 mod live_rooms;
+mod message_actions;
+mod message_delete_dialog;
 mod message_delivery;
 mod message_edit_dialog;
 mod room_history;

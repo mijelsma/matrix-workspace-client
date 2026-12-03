@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use matrix_sdk::{
-    Client,
+    Client, Room,
     deserialized_responses::TimelineEvent,
     room::MessagesOptions,
     ruma::{
@@ -13,6 +13,7 @@ use matrix_sdk::{
                 TextMessageEventContent,
             },
         },
+        room_version_rules::RedactionRules,
     },
 };
 use matrix_workspace_core::{
@@ -32,29 +33,60 @@ pub(crate) async fn load_room_history(
     let mut options = MessagesOptions::backward();
     options.limit = HISTORY_PAGE_SIZE.into();
     options.from = before;
-    options.filter.types = Some(vec!["m.room.message".into(), "m.room.encrypted".into()]);
+    options.filter.types = Some(vec![
+        "m.room.message".into(),
+        "m.room.encrypted".into(),
+        "m.room.redaction".into(),
+    ]);
     let page = room
         .messages(options)
         .await
         .map_err(|_| RoomHistoryError::RequestFailed)?;
 
     Ok(RoomHistoryPage {
-        timeline: project_timeline(page.chunk.into_iter().rev()),
+        timeline: project_timeline(page.chunk.into_iter().rev(), &redaction_rules(&room)),
         previous: page.end,
     })
 }
 
-pub(crate) fn project_timeline(events: impl IntoIterator<Item = TimelineEvent>) -> RoomTimeline {
+pub(crate) fn redaction_rules(room: &Room) -> RedactionRules {
+    room.version()
+        .and_then(|version| version.rules())
+        .map_or(RedactionRules::V11, |rules| rules.redaction)
+}
+
+pub(crate) fn project_timeline(
+    events: impl IntoIterator<Item = TimelineEvent>,
+    rules: &RedactionRules,
+) -> RoomTimeline {
     let mut timeline = RoomTimeline::default();
     let mut seen = HashSet::new();
     for event in events {
-        timeline.has_unavailable_encrypted_events |= event.kind.is_utd();
-        let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message))) =
-            event.raw().deserialize()
-        else {
+        let Ok(AnySyncTimelineEvent::MessageLike(event_data)) = event.raw().deserialize() else {
             continue;
         };
+        let message = match event_data {
+            AnySyncMessageLikeEvent::RoomRedaction(redaction) => {
+                timeline
+                    .redactions
+                    .extend(redaction.redacts(rules).map(ToString::to_string));
+                continue;
+            }
+            AnySyncMessageLikeEvent::RoomEncrypted(encrypted) => {
+                if encrypted.as_original().is_none() {
+                    timeline.redactions.push(encrypted.event_id().to_string());
+                } else {
+                    timeline.has_unavailable_encrypted_events |= event.kind.is_utd();
+                }
+                continue;
+            }
+            AnySyncMessageLikeEvent::RoomMessage(message) => message,
+            _ => continue,
+        };
         let Some(message) = message.as_original() else {
+            // The stripped event might have been a replacement rather than a
+            // standalone row. Carry its ID without inventing a history row.
+            timeline.redactions.push(message.event_id().to_string());
             continue;
         };
         if !seen.insert(message.event_id.clone()) {
@@ -167,8 +199,10 @@ mod tests {
         let mut other_content = revision.clone();
         other_content["event_id"] = json!("$incompatible");
         other_content["content"]["m.new_content"]["msgtype"] = json!("m.emote");
-        let projected =
-            project_timeline([timeline_event(&original), timeline_event(&other_content)]);
+        let projected = project_timeline(
+            [timeline_event(&original), timeline_event(&other_content)],
+            &RedactionRules::V11,
+        );
         assert_eq!(projected.messages.len(), 1);
         assert_eq!(projected.messages[0].body(), "Original text");
         assert_eq!(projected.edits.len(), 1);
@@ -179,8 +213,34 @@ mod tests {
             edit.formatted.as_ref().map(FormattedMessageBody::html),
             Some("<strong>Revised text</strong>")
         );
-        let standalone = project_timeline([timeline_event(&revision)]);
+        let standalone = project_timeline([timeline_event(&revision)], &RedactionRules::V11);
         assert!(standalone.messages.is_empty());
         assert_eq!(standalone.edits, projected.edits);
+    }
+
+    #[test]
+    fn projects_redaction_targets_across_room_versions_without_inventing_rows() {
+        let legacy = json!({
+            "type": "m.room.redaction", "event_id": "$redact1", "origin_server_ts": 320,
+            "sender": "@alice:example.org", "redacts": "$legacy", "content": {},
+        });
+        let latest = json!({
+            "type": "m.room.redaction", "event_id": "$redact2", "origin_server_ts": 321,
+            "sender": "@alice:example.org", "content": {"redacts": "$latest"},
+        });
+        let redacted = json!({
+            "type": "m.room.message", "event_id": "$stripped", "origin_server_ts": 300,
+            "sender": "@alice:example.org", "content": {},
+            "unsigned": {"redacted_because": latest.clone()},
+        });
+        let v1 = project_timeline([timeline_event(&legacy)], &RedactionRules::V1);
+        assert_eq!(v1.redactions, ["$legacy"]);
+        let v11 = project_timeline(
+            [timeline_event(&redacted), timeline_event(&latest)],
+            &RedactionRules::V11,
+        );
+        assert_eq!(v11.redactions, ["$stripped", "$latest"]);
+        assert!(v11.edits.is_empty());
+        assert!(v11.messages.is_empty());
     }
 }

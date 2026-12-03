@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, HashSet};
 
 use crate::{Message, MessageEdit, RoomTimeline};
 
@@ -6,7 +6,8 @@ use crate::{Message, MessageEdit, RoomTimeline};
 #[derive(Default)]
 pub struct ConversationTimeline {
     messages: Vec<Message>,
-    pending_edits: HashMap<String, HashMap<String, MessageEdit>>,
+    pending_edits: HashMap<String, Vec<MessageEdit>>,
+    redacted_events: HashSet<String>,
     has_unavailable_encrypted_events: bool,
 }
 
@@ -37,6 +38,11 @@ impl ConversationTimeline {
     }
 
     pub fn apply_edit(&mut self, edit: MessageEdit) -> bool {
+        if self.redacted_events.contains(&edit.target_id)
+            || self.redacted_events.contains(&edit.event_id)
+        {
+            return false;
+        }
         if let Some(message) = self
             .messages
             .iter_mut()
@@ -44,28 +50,49 @@ impl ConversationTimeline {
         {
             return message.apply_edit(edit);
         }
-        // Until the target arrives, keep each sender separate. A later event from
-        // another user cannot hide an earlier valid revision of an unloaded row.
-        let senders = self
+        // The original establishes the author. Keep the candidate revisions
+        // while it is unloaded so a later redaction can reveal the previous one.
+        let edits = self
             .pending_edits
             .entry(edit.target_id.clone())
             .or_default();
-        match senders.entry(edit.sender.clone()) {
-            Entry::Vacant(slot) => {
-                slot.insert(edit);
-            }
-            Entry::Occupied(mut slot) if edit.is_newer_than(slot.get()) => {
-                slot.insert(edit);
-            }
-            _ => {}
+        if !edits
+            .iter()
+            .any(|current| current.event_id == edit.event_id)
+        {
+            edits.push(edit);
         }
         false
+    }
+
+    pub fn apply_redaction(&mut self, target: String) -> bool {
+        if !self.redacted_events.insert(target.clone()) {
+            return false;
+        }
+        self.pending_edits.remove(&target);
+        self.pending_edits.retain(|_, edits| {
+            edits.retain(|edit| edit.event_id != target);
+            !edits.is_empty()
+        });
+        if let Some(message) = self
+            .messages
+            .iter_mut()
+            .find(|message| message.id == target)
+        {
+            return message.redact();
+        }
+        self.messages
+            .iter_mut()
+            .any(|message| message.redact_edit(&target))
     }
 
     fn reconcile(&mut self, incoming: RoomTimeline) -> (Vec<Message>, bool) {
         let mut changed =
             !self.has_unavailable_encrypted_events && incoming.has_unavailable_encrypted_events;
         self.has_unavailable_encrypted_events |= incoming.has_unavailable_encrypted_events;
+        for target in incoming.redactions {
+            changed |= self.apply_redaction(target);
+        }
         for edit in incoming.edits {
             changed |= self.apply_edit(edit);
         }
@@ -83,10 +110,12 @@ impl ConversationTimeline {
             });
         }
         for message in &mut messages {
-            if let Some(mut senders) = self.pending_edits.remove(&message.id)
-                && let Some(edit) = senders.remove(&message.sender)
-            {
-                message.apply_edit(edit);
+            if self.redacted_events.contains(&message.id) {
+                message.redact();
+            } else if let Some(edits) = self.pending_edits.remove(&message.id) {
+                for edit in edits {
+                    message.apply_edit(edit);
+                }
             }
         }
         (messages, changed)
@@ -146,5 +175,55 @@ mod tests {
         assert!(!timeline.apply_edit(revision("$xyz", SENDER, 12)));
         assert!(timeline.apply_edit(revision("$new", SENDER, 14)));
         assert_eq!(timeline.messages()[0].body(), "Revision $new");
+    }
+
+    #[test]
+    fn a_redaction_before_the_original_prevents_older_pages_from_showing_removed_content() {
+        let mut timeline = ConversationTimeline::default();
+        let edit = revision("$later-edit", SENDER, 2);
+        timeline.append(RoomTimeline {
+            edits: vec![edit.clone()],
+            redactions: vec!["$original".into()],
+            ..RoomTimeline::default()
+        });
+        let formatted = original().with_formatted_body(crate::FormattedMessageBody::from_html(
+            "<p>Formatted original</p>",
+        ));
+        assert_eq!(
+            timeline.prepend(RoomTimeline {
+                messages: vec![formatted],
+                edits: vec![edit],
+                ..RoomTimeline::default()
+            }),
+            1
+        );
+        let message = &timeline.messages()[0];
+        assert!(message.is_redacted());
+        assert!(!message.is_edited());
+        assert!(message.body().is_empty());
+        assert!(message.formatted_body().is_none());
+        assert!(!timeline.apply_edit(revision("$newer", SENDER, 3)));
+    }
+
+    #[test]
+    fn redacting_the_latest_edit_reveals_the_previous_valid_revision() {
+        let mut timeline = ConversationTimeline::default();
+        timeline.append(RoomTimeline {
+            messages: vec![original()],
+            edits: vec![
+                revision("$first", SENDER, 2),
+                revision("$second", SENDER, 3),
+            ],
+            ..RoomTimeline::default()
+        });
+        assert_eq!(timeline.messages()[0].body(), "Revision $second");
+        assert!(timeline.apply_redaction("$second".into()));
+        assert_eq!(timeline.messages()[0].body(), "Revision $first");
+        assert!(!timeline.apply_edit(revision("$second", SENDER, 3)));
+        assert!(timeline.apply_redaction("$first".into()));
+        assert_eq!(timeline.messages()[0].body(), "Original fixture message");
+        assert!(timeline.apply_redaction("$original".into()));
+        assert!(timeline.messages()[0].is_redacted());
+        assert_eq!(timeline.messages()[0].id, "$original");
     }
 }

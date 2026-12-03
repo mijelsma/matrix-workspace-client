@@ -1,30 +1,24 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    Anchor, AnyElement, Context, Entity, Focusable, IntoElement, Render, Role, SharedString,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window,
-    assets::IconName,
+    Context, Entity, Focusable, IntoElement, Render, Role, Subscription, Task, TestSupportExt as _,
+    WeakEntity, Window,
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         input::{InputEvent, Textarea, TextareaState},
-        menu::{DropdownMenu as _, PopupMenuItem},
     },
     div,
     prelude::*,
     px, rgb,
 };
-use matrix_workspace_core::{
-    AuthenticatedAccount, EditMessageError, Message, OutgoingMessageEdit, RoomAccess,
-};
+use matrix_workspace_core::{EditMessageError, OutgoingMessageEdit, RoomAccess};
 
-use super::WorkspaceScreen;
-use crate::design::tokens::{color, dimension, space, typography};
+use super::{WorkspaceScreen, message_actions::MessageActionTarget};
+use crate::design::tokens::{color, space, typography};
 
 struct MessageEditDialog {
-    account: AuthenticatedAccount,
-    room_id: String,
-    target_id: String,
+    target: MessageActionTarget,
     original: String,
     source: Rc<dyn RoomAccess>,
     editor: Entity<TextareaState>,
@@ -36,69 +30,19 @@ struct MessageEditDialog {
 }
 
 impl WorkspaceScreen {
-    pub(super) fn message_actions(
+    pub(super) fn open_message_edit(
         &self,
-        message: &Message,
-        narrow: bool,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let account = self.active_account(cx)?;
-        if account.user_id() != message.sender {
-            return None;
-        }
-        let target = message.id.clone();
-        let screen = cx.weak_entity();
-        let label = "Message actions";
-        let button = Button::new(SharedString::from(format!("message-actions-{target}")))
-            .ghost()
-            .icon(IconName::Ellipsis)
-            .accessibility_label(label);
-        let button = if narrow {
-            button.size(px(dimension::MESSAGE_ACTION))
-        } else {
-            button.compact()
-        };
-        Some(
-            button
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    let target = target.clone();
-                    let screen = screen.clone();
-                    menu.item(
-                        PopupMenuItem::new("Edit message").on_click(move |_, window, cx| {
-                            let target = target.clone();
-                            let screen = screen.clone();
-                            window.defer(cx, move |window, cx| {
-                                let _ = screen.update(cx, |screen, cx| {
-                                    screen.open_message_edit(target, window, cx)
-                                });
-                            });
-                        }),
-                    )
-                    .accessibility_label(label)
-                })
-                .into_any_element(),
-        )
-    }
-
-    fn open_message_edit(&self, target_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        target_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(live) = self.current_live_rooms(cx) else {
             return;
         };
-        let Some(account) = self.active_account(cx).cloned() else {
-            return;
-        };
-        let Some(room) = self.workspace.selected_room() else {
-            return;
-        };
-        let Some(message) = live
-            .history
-            .message(&target_id)
-            .filter(|message| message.sender == account.user_id())
-        else {
+        let Some((target, message)) = self.owned_message(&target_id, cx) else {
             return;
         };
         let source = live.source.clone();
-        let room_id = room.id.clone();
         let original = message.body().to_owned();
         let workspace = cx.entity();
         let form = cx.new(|cx: &mut Context<MessageEditDialog>| {
@@ -115,7 +59,7 @@ impl WorkspaceScreen {
             let workspace_updates =
                 cx.observe_in(&workspace, window, |form, screen, window, cx| {
                     // Closing a dialog can notify the workspace again. Detach first.
-                    if !form.matches_workspace(screen.read(cx), cx)
+                    if !form.target.is_current(screen.read(cx), cx)
                         && form.workspace_updates.is_some()
                     {
                         form.clear();
@@ -123,9 +67,7 @@ impl WorkspaceScreen {
                     }
                 });
             MessageEditDialog {
-                account,
-                room_id,
-                target_id,
+                target,
                 original,
                 source,
                 editor,
@@ -164,14 +106,6 @@ impl MessageEditDialog {
         self.workspace_updates = None;
     }
 
-    fn matches_workspace(&self, screen: &WorkspaceScreen, cx: &gpui_kit::App) -> bool {
-        screen.active_account(cx) == Some(&self.account)
-            && screen
-                .workspace
-                .selected_room()
-                .is_some_and(|room| room.id == self.room_id)
-    }
-
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).value().to_string();
         if self.pending.is_some() || text == self.original || text.trim().is_empty() {
@@ -181,12 +115,16 @@ impl MessageEditDialog {
         let request = retry
             .filter(|request| request.text().body() == text)
             .or_else(|| {
-                OutgoingMessageEdit::new(self.room_id.clone(), self.target_id.clone(), text)
+                OutgoingMessageEdit::new(
+                    self.target.room_id.clone(),
+                    self.target.message_id.clone(),
+                    text,
+                )
             })
             .expect("the changed editor text was validated");
         let result = self
             .source
-            .edit_message(self.account.clone(), request.clone());
+            .edit_message(self.target.account.clone(), request.clone());
         self.pending = Some(cx.spawn_in(window, async move |form, cx| {
             let result = result.await;
             let _ = form.update_in(cx, |form, window, cx| {
@@ -196,7 +134,7 @@ impl MessageEditDialog {
                 match result {
                     Ok(edit) => {
                         let _ = form.workspace.update(cx, |screen, cx| {
-                            if form.matches_workspace(screen, cx)
+                            if form.target.is_current(screen, cx)
                                 && let Some(live) = &mut screen.live_rooms
                                 && live.history.apply_edit(edit)
                             {

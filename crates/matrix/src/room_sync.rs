@@ -5,7 +5,7 @@ use matrix_workspace_core::{RoomSyncBatch, RoomSyncError, RoomTimelineUpdate};
 
 use crate::{
     room_directory::{project_directory, visible_memberships},
-    room_history::project_timeline,
+    room_history::{project_timeline, redaction_rules},
     session_refresh::session_was_rejected,
 };
 
@@ -58,9 +58,11 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
         .joined
         .into_iter()
         .filter_map(|(room, update)| {
-            let timeline = project_timeline(update.timeline.events);
+            let rules = redaction_rules(&client.get_room(&room)?);
+            let timeline = project_timeline(update.timeline.events, &rules);
             (!timeline.messages.is_empty()
                 || !timeline.edits.is_empty()
+                || !timeline.redactions.is_empty()
                 || timeline.has_unavailable_encrypted_events)
                 .then(|| RoomTimelineUpdate {
                     room_id: room.into(),

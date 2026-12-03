@@ -3,8 +3,9 @@ use std::{future::Future, pin::Pin};
 use crate::{
     AuthenticatedAccount, ChannelCreationError, ChannelJoinError, DirectChatError,
     EditMessageError, GroupCreationError, InvitationError, InvitationResponse, Message,
-    MessageEdit, OutgoingMessageEdit, OutgoingText, Room, RoomDirectory, RoomDirectoryError,
-    RoomHistoryError, RoomHistoryPage, RoomSyncBatch, RoomSyncError, SendTextError,
+    MessageEdit, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingText, RedactMessageError,
+    Room, RoomDirectory, RoomDirectoryError, RoomHistoryError, RoomHistoryPage, RoomSyncBatch,
+    RoomSyncError, SendTextError,
 };
 
 pub type RoomDirectoryFuture =
@@ -14,6 +15,7 @@ pub type RoomHistoryFuture =
 
 pub type SendTextFuture = Pin<Box<dyn Future<Output = Result<Message, SendTextError>>>>;
 pub type EditMessageFuture = Pin<Box<dyn Future<Output = Result<MessageEdit, EditMessageError>>>>;
+pub type RedactMessageFuture = Pin<Box<dyn Future<Output = Result<(), RedactMessageError>>>>;
 pub type RoomSyncFuture = Pin<Box<dyn Future<Output = Result<RoomSyncBatch, RoomSyncError>>>>;
 pub type InvitationFuture = Pin<Box<dyn Future<Output = Result<Option<Room>, InvitationError>>>>;
 pub type DirectChatFuture = Pin<Box<dyn Future<Output = Result<Room, DirectChatError>>>>;
@@ -41,6 +43,12 @@ pub trait RoomAccess {
         account: AuthenticatedAccount,
         request: OutgoingMessageEdit,
     ) -> EditMessageFuture;
+
+    fn redact_message(
+        &self,
+        account: AuthenticatedAccount,
+        request: OutgoingMessageRedaction,
+    ) -> RedactMessageFuture;
 
     fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture;
 
