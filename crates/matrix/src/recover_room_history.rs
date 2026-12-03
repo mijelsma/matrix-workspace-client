@@ -12,6 +12,9 @@ pub(crate) async fn recover_room_history(
     let room = joined_room(&client, &room_id).ok_or(HistoryRecoveryError::RoomUnavailable)?;
     let encryption = client.encryption();
     let backups = encryption.backups();
+    if key.is_none() && !backups.are_enabled().await {
+        return Err(HistoryRecoveryError::SavedKeyUnavailable);
+    }
     if !backups
         .fetch_exists_on_server()
         .await
@@ -19,34 +22,36 @@ pub(crate) async fn recover_room_history(
     {
         return Err(HistoryRecoveryError::BackupUnavailable);
     }
-    let store = match encryption
-        .secret_storage()
-        .open_secret_store(key.trim())
-        .await
-    {
-        Ok(store) => store,
-        Err(error) => {
-            #[cfg(not(target_family = "wasm"))]
-            if matches!(
-                error,
-                SecretStorageError::SecretStorageKey(DecodeError::Mac(_))
-                    | SecretStorageError::MissingKeyInfo { .. }
-            ) && crate::recover_backup_key::recover_backup_key(
-                &client,
-                room.room_id(),
-                key.trim(),
-            )
-            .await?
-            {
-                return Ok(());
+    if let Some(key) = key {
+        let store = match encryption
+            .secret_storage()
+            .open_secret_store(key.trim())
+            .await
+        {
+            Ok(store) => store,
+            Err(error) => {
+                #[cfg(not(target_family = "wasm"))]
+                if matches!(
+                    error,
+                    SecretStorageError::SecretStorageKey(DecodeError::Mac(_))
+                        | SecretStorageError::MissingKeyInfo { .. }
+                ) && crate::recover_backup_key::recover_backup_key(
+                    &client,
+                    room.room_id(),
+                    key.trim(),
+                )
+                .await?
+                {
+                    return Ok(());
+                }
+                return Err(secret_storage_error(error));
             }
-            return Err(secret_storage_error(error));
+        };
+        drop(key);
+        store.import_secrets().await.map_err(secret_storage_error)?;
+        if !backups.are_enabled().await {
+            return Err(HistoryRecoveryError::BackupUnavailable);
         }
-    };
-    drop(key);
-    store.import_secrets().await.map_err(secret_storage_error)?;
-    if !backups.are_enabled().await {
-        return Err(HistoryRecoveryError::BackupUnavailable);
     }
     backups
         .download_room_keys_for_room(room.room_id())

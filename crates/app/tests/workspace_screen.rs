@@ -6946,6 +6946,15 @@ fn starts_a_group_from_direct_messages_and_preserves_input_on_a_validation_error
 
 #[gpui_kit::test]
 fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestAppContext) {
+    check_recovery_dialog(cx, false);
+}
+
+#[gpui_kit::test]
+fn restores_missing_history_with_a_saved_key_at_narrow_width(cx: &mut TestAppContext) {
+    check_recovery_dialog(cx, true);
+}
+
+fn check_recovery_dialog(cx: &mut TestAppContext, saved_key_available: bool) {
     let rooms =
         room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
     rooms.history.borrow_mut().extend([
@@ -6985,6 +6994,7 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
     ]);
     let recovery = Rc::new(FixtureRecovery {
         attempts: Cell::new(0),
+        saved_key_available,
     });
     let window = open_restored_workspace_with_services(cx, rooms, |services| {
         services.with_encryption_recovery(recovery.clone())
@@ -7012,24 +7022,47 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
             window.find_by_label("Matrix recovery key").focused(),
             Some(true)
         );
-        window.input("synthetic incorrect key", cx);
-        assert_eq!(window.find_by_label("Matrix recovery key").value(), None);
-        window.press("enter", cx);
     })
     .unwrap();
-    cx.run_until_parked();
+    if saved_key_available {
+        cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    }
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("history-recovery-error").label(),
-            Some("This recovery key or passphrase does not match the signed-in Matrix account."),
-        );
-        window.click("matrix-history-recovery-key", cx);
-        window.input("synthetic valid key", cx);
-        window.press("enter", cx);
+        window.click("use-saved-history-backup-key", cx);
     })
     .unwrap();
     cx.run_until_parked();
+    if !saved_key_available {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find("history-recovery-error")
+                    .label()
+                    .unwrap()
+                    .contains("no saved backup key")
+            );
+            window.click("matrix-history-recovery-key", cx);
+            window.input("synthetic incorrect key", cx);
+            assert_eq!(window.find_by_label("Matrix recovery key").value(), None);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("history-recovery-error").label(),
+                Some("This key or passphrase could not unlock the active Matrix backup.")
+            );
+            window.click("matrix-history-recovery-key", cx);
+            window.input("synthetic valid key", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("matrix-history-recovery-key").is_none());
@@ -7041,11 +7074,15 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
         );
     })
     .unwrap();
-    assert_eq!(recovery.attempts.get(), 2);
+    assert_eq!(
+        recovery.attempts.get(),
+        if saved_key_available { 1 } else { 3 }
+    );
 }
 
 struct FixtureRecovery {
     attempts: Cell<usize>,
+    saved_key_available: bool,
 }
 
 impl EncryptionRecovery for FixtureRecovery {
@@ -7058,10 +7095,11 @@ impl EncryptionRecovery for FixtureRecovery {
         let (room_id, key) = request.into_parts();
         assert_eq!(room_id, "!studio:example.org");
         self.attempts.set(self.attempts.get() + 1);
-        let result = if key.as_str() == "synthetic valid key" {
-            Ok(())
-        } else {
-            Err(HistoryRecoveryError::KeyMismatch)
+        let result = match key {
+            None if self.saved_key_available => Ok(()),
+            None => Err(HistoryRecoveryError::SavedKeyUnavailable),
+            Some(key) if key.as_str() == "synthetic valid key" => Ok(()),
+            Some(_) => Err(HistoryRecoveryError::KeyMismatch),
         };
         Box::pin(async move { result })
     }

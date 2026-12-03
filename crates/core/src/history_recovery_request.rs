@@ -5,7 +5,7 @@ use crate::HistoryRecoveryError;
 /// Recovery material is consumed by the Matrix adapter and never persisted by the app.
 pub struct HistoryRecoveryRequest {
     room_id: String,
-    recovery_key: Zeroizing<String>,
+    recovery_key: Option<Zeroizing<String>>,
 }
 
 impl HistoryRecoveryRequest {
@@ -16,11 +16,18 @@ impl HistoryRecoveryRequest {
         }
         Ok(Self {
             room_id,
-            recovery_key,
+            recovery_key: Some(recovery_key),
         })
     }
 
-    pub fn into_parts(self) -> (String, Zeroizing<String>) {
+    pub fn using_saved_backup(room_id: String) -> Self {
+        Self {
+            room_id,
+            recovery_key: None,
+        }
+    }
+
+    pub fn into_parts(self) -> (String, Option<Zeroizing<String>>) {
         (self.room_id, self.recovery_key)
     }
 }

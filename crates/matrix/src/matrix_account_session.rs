@@ -1983,10 +1983,16 @@ mod tests {
         restore_from_backup_fixture(BackupFixtureKey::StaleDefaultCheck).await;
     }
 
+    #[tokio::test]
+    async fn recovery_downloads_the_room_using_the_backup_key_already_held_by_the_sdk() {
+        restore_from_backup_fixture(BackupFixtureKey::Saved).await;
+    }
+
     enum BackupFixtureKey {
         Direct,
         NonDefault,
         StaleDefaultCheck,
+        Saved,
     }
 
     async fn restore_from_backup_fixture(fixture_key: BackupFixtureKey) {
@@ -2002,7 +2008,7 @@ mod tests {
             },
         };
         use matrix_workspace_core::MatrixDataSource;
-        use wiremock::matchers::query_param;
+        use wiremock::matchers::{path_regex, query_param};
         use zeroize::Zeroizing;
 
         let server = matrix_homeserver().await;
@@ -2037,6 +2043,15 @@ mod tests {
             .await
             .expect("joined room");
 
+        assert_eq!(
+            session
+                .recover_room_history(
+                    account.clone(),
+                    HistoryRecoveryRequest::using_saved_backup("!room:example.org".into()),
+                )
+                .await,
+            Err(HistoryRecoveryError::SavedKeyUnavailable),
+        );
         assert_eq!(
             session
                 .recover_room_history(
@@ -2147,7 +2162,51 @@ mod tests {
             .mount(&server)
             .await;
         let raw = match fixture_key {
-            BackupFixtureKey::Direct => Zeroizing::new(backup_key.to_base58()),
+            BackupFixtureKey::Direct => Some(Zeroizing::new(backup_key.to_base58())),
+            BackupFixtureKey::Saved => {
+                let secret = Zeroizing::new(backup_key.to_base64());
+                let encrypted = saved.encrypt(secret.as_bytes().to_vec(), &SecretName::RecoveryKey);
+                Mock::given(method("GET"))
+                    .and(path(backup_secret_path))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "encrypted": {(saved.key_id()): encrypted}
+                    })))
+                    .mount(&server)
+                    .await;
+                Mock::given(method("GET"))
+                    .and(path_regex(
+                        r"/account_data/m\.cross_signing\.(master|self_signing|user_signing)$",
+                    ))
+                    .respond_with(ResponseTemplate::new(404).set_body_raw(
+                        r#"{"errcode":"M_NOT_FOUND","error":"Synthetic missing account data"}"#,
+                        "application/json",
+                    ))
+                    .mount(&server)
+                    .await;
+                Mock::given(method("POST"))
+                    .and(path("/_matrix/client/v3/keys/query"))
+                    .respond_with(
+                        ResponseTemplate::new(200).set_body_raw(
+                            r#"{"device_keys":{},"failures":{}}"#,
+                            "application/json",
+                        ),
+                    )
+                    .mount(&server)
+                    .await;
+                let client = active_client(&session.authenticated_client, &account).unwrap();
+                let saved_key = Zeroizing::new(saved.to_base58());
+                client
+                    .encryption()
+                    .secret_storage()
+                    .open_secret_store(&saved_key)
+                    .await
+                    .unwrap()
+                    .import_secrets()
+                    .await
+                    .unwrap();
+                assert!(client.encryption().backups().are_enabled().await);
+                None
+            }
             BackupFixtureKey::NonDefault | BackupFixtureKey::StaleDefaultCheck => {
                 let wrapper = SecretStorageKey::new();
                 let key_id = if matches!(fixture_key, BackupFixtureKey::StaleDefaultCheck) {
@@ -2206,13 +2265,19 @@ mod tests {
                         .await,
                     Err(HistoryRecoveryError::KeyMismatch),
                 );
-                raw_wrapper
+                Some(raw_wrapper)
             }
         };
         session
             .recover_room_history(
                 account.clone(),
-                HistoryRecoveryRequest::new(room_id.to_string(), raw.as_str().into()).unwrap(),
+                match raw {
+                    Some(raw) => {
+                        HistoryRecoveryRequest::new(room_id.to_string(), raw.as_str().into())
+                            .unwrap()
+                    }
+                    None => HistoryRecoveryRequest::using_saved_backup(room_id.to_string()),
+                },
             )
             .await
             .unwrap();

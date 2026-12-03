@@ -152,15 +152,28 @@ impl HistoryRecoveryDialog {
             self.room_id.clone(),
             self.input.read(cx).value().to_string(),
         );
-        self.clear(window, cx);
         let request = match request {
             Ok(request) => request,
             Err(error) => {
+                self.clear(window, cx);
                 self.error = Some(error);
                 cx.notify();
                 return;
             }
         };
+        self.restore(request, window, cx);
+    }
+
+    fn restore(
+        &mut self,
+        request: HistoryRecoveryRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.restoring.is_some() {
+            return;
+        }
+        self.clear(window, cx);
         self.error = None;
         let result = self
             .recovery
@@ -203,8 +216,9 @@ impl Render for HistoryRecoveryDialog {
         let recovering = self.restoring.is_some();
         let error = self.error.map(|error| match error {
             HistoryRecoveryError::MissingKey => "Enter your Matrix recovery key.",
+            HistoryRecoveryError::SavedKeyUnavailable => "This device has no saved backup key. Verify it from an existing device or enter your recovery key.",
             HistoryRecoveryError::MalformedKey => "This recovery key is incomplete or mistyped. Copy it again from the device where you saved it.",
-            HistoryRecoveryError::KeyMismatch => "This recovery key or passphrase does not match the signed-in Matrix account.",
+            HistoryRecoveryError::KeyMismatch => "This key or passphrase could not unlock the active Matrix backup.",
             HistoryRecoveryError::BackupKeyMismatch => "The current message backup uses a different key from this account’s recovery settings.",
             HistoryRecoveryError::BackupUnavailable => "This account has no usable key backup. Use the device where you can still read these messages.",
             HistoryRecoveryError::SessionChanged => "The active Matrix account changed.",
@@ -245,8 +259,19 @@ impl Render for HistoryRecoveryDialog {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap(px(space::SM))
+                    .child(
+                        Button::new("use-saved-history-backup-key")
+                            .ghost()
+                            .label("Use saved key")
+                            .disabled(recovering)
+                            .on_click(cx.listener(|form, _, window, cx| {
+                                let request = HistoryRecoveryRequest::using_saved_backup(form.room_id.clone());
+                                form.restore(request, window, cx);
+                            })),
+                    )
                     .child(
                         Button::new("cancel-history-recovery")
                             .label("Cancel")
