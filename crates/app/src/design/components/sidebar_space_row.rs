@@ -1,15 +1,10 @@
 use gpui_kit::{
     App, FontWeight, IntoElement, Pixels, RenderOnce, ScrollHandle, SharedString, Window,
-    assets::IconName,
-    base::Button,
-    component::{Icon, Sizable as _},
-    div,
-    prelude::*,
-    px, rgb,
+    assets::IconName, base::Button, component::Icon, div, prelude::*, px, rgb,
 };
 
 use super::{sidebar_row_focus::sidebar_row_focus, sidebar_spaces::ToggleSpace};
-use crate::design::tokens::{color::Palette, dimension, radius, space};
+use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
 #[derive(IntoElement)]
 pub(super) struct SidebarSpaceRow {
@@ -50,6 +45,8 @@ impl RenderOnce for SidebarSpaceRow {
             .justify_start()
             .gap(px(space::XS))
             .rounded(px(radius::SM))
+            .text_size(px(typography::SECTION))
+            .text_color(rgb(palette.nav_muted))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
             .hover(|style| style.bg(rgb(palette.nav_hover)))
@@ -61,7 +58,7 @@ impl RenderOnce for SidebarSpaceRow {
                 } else {
                     IconName::ChevronRight
                 })
-                .small()
+                .size(px(typography::SECTION))
                 .flex_shrink_0()
                 .text_color(rgb(palette.nav_muted)),
             )
