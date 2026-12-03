@@ -12,10 +12,11 @@ use matrix_workspace_core::{
 
 use super::{
     WorkspaceScreen, attachment_delivery::AttachmentDelivery,
-    attachment_download::AttachmentDownload, draft_persistence::PersistentDrafts,
-    message_delivery::MessageDelivery, message_reactions::MessageReactions,
-    read_progress::ReadProgress, room_history::RoomHistory, room_invitations::RoomInvitations,
-    space_navigation::SpaceNavigation, typing_presence::TypingPresence,
+    attachment_download::AttachmentDownload, composer_mentions::ComposerMentionPicker,
+    draft_persistence::PersistentDrafts, message_delivery::MessageDelivery,
+    message_reactions::MessageReactions, read_progress::ReadProgress, room_history::RoomHistory,
+    room_invitations::RoomInvitations, space_navigation::SpaceNavigation,
+    typing_presence::TypingPresence,
 };
 use crate::{
     WorkspaceStatus, design::components::WorkspaceEmptyState, presentation::message_prompt,
@@ -26,6 +27,7 @@ pub(super) struct LiveRooms {
     pub(super) source: Rc<dyn RoomAccess>,
     pub(super) recovery: Option<Rc<dyn EncryptionRecovery>>,
     pub(super) persistent_drafts: Option<PersistentDrafts>,
+    pub(super) mention_picker: Option<Entity<ComposerMentionPicker>>,
     pub(super) history: RoomHistory,
     pub(super) delivery: MessageDelivery,
     pub(super) attachments: AttachmentDelivery,
@@ -86,6 +88,7 @@ impl LiveRooms {
             source,
             recovery,
             persistent_drafts: draft_store.map(PersistentDrafts::new),
+            mention_picker: None,
             history: RoomHistory::default(),
             delivery: MessageDelivery::default(),
             attachments: AttachmentDelivery::Idle,
@@ -139,6 +142,7 @@ impl WorkspaceScreen {
         if let Some(drafts) = &mut live.persistent_drafts {
             drafts.clear_reader();
         }
+        live.mention_picker = None;
         if let Some(previous) = live.account.take() {
             if account.is_some() {
                 let selected_room = self.workspace.selected_room().map(|room| room.id.clone());
@@ -328,6 +332,7 @@ impl WorkspaceScreen {
                         .update(cx, |state, cx| state.set_placeholder(prompt, window, cx));
                 } else {
                     live.history.clear();
+                    live.mention_picker = None;
                     live.clear_attachment_transfers();
                     live.read_progress = ReadProgress::Idle;
                     live.typing = TypingPresence::default();

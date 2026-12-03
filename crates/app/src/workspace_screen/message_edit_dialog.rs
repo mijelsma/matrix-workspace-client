@@ -51,7 +51,11 @@ impl WorkspaceScreen {
         let form = cx.new(|cx: &mut Context<MessageEditDialog>| {
             let editor = cx.new(|cx| {
                 let mut state = TextareaState::new(window, cx);
-                state.set_value(original.clone(), window, cx);
+                state.set_value(
+                    super::composer_mentions::mention_input_content(original.clone()),
+                    window,
+                    cx,
+                );
                 state
             });
             let editor_updates = cx.subscribe_in(&editor, window, |_, _, event, _, cx| {

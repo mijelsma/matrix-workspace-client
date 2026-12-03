@@ -43,12 +43,13 @@ use matrix_workspace_core::{
     ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
     RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
     RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
-    RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline,
-    RoomTimelineUpdate, RoomTypingUpdate, SaveDisplayNameFuture, SaveDraftFuture,
-    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
-    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
-    SsoSignInOutcome, StartDeviceVerificationFuture, TypingNoticeFuture, VerificationEmoji,
+    RoomParticipant, RoomParticipantsFuture, RoomReadState, RoomReadUpdate, RoomSyncBatch,
+    RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate, RoomTypingUpdate,
+    SaveDisplayNameFuture, SaveDraftFuture, SavedAccountsFuture, SendAttachmentError,
+    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
+    SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
+    StartDeviceVerificationFuture, TypingNoticeFuture, UserMention, VerificationEmoji,
     WorkspaceSnapshot,
 };
 
@@ -2289,6 +2290,69 @@ fn composer_emoji_replaces_a_selection_and_preserves_a_saved_reply(cx: &mut Test
         store.drafts.borrow().get(&key),
         Some(&ConversationDraft::new("👍".into(), Some(reply)))
     );
+}
+
+#[gpui_kit::test]
+fn selects_a_room_member_from_the_composer_and_saves_the_mention(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let expected = RoomParticipant::new("@bob:example.org".into(), Some("Bob Chen"));
+    let another = RoomParticipant::new("@carol:example.org".into(), Some("Carol"));
+    let members = vec![another, expected.clone()];
+    adapter
+        .participants
+        .borrow_mut()
+        .push_back(("!studio:example.org", Box::pin(async { Ok(members) })));
+    let store = Rc::new(FixtureDraftStore::default());
+    let window = open_restored_workspace_with_services(cx, adapter, |services| {
+        services.with_draft_store(store.clone())
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+        window.render_frame(cx);
+        window.click("composer-mention", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Find room members").focused(),
+            Some(true)
+        );
+        window.input("bob", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("mention-person-@carol:example.org")
+                .is_none()
+        );
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("mention-person-@bob:example.org").focused(),
+            Some(true)
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #studio").focused(),
+            Some(true)
+        );
+        assert!(window.try_find("composer-mention-picker").is_none());
+        window.input(" please check", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let key = (authenticated_account(), "!studio:example.org".into());
+    let expected = format!("{} please check", UserMention::markdown(&expected));
+    assert_eq!(store.drafts.borrow().get(&key).unwrap().text, expected);
 }
 
 #[gpui_kit::test]
@@ -5980,6 +6044,7 @@ struct RoomRequests {
     directory_source: Cell<MatrixDataSource>,
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
     requested_history: RefCell<Vec<(String, Option<String>)>>,
+    participants: RefCell<VecDeque<(&'static str, RoomParticipantsFuture)>>,
     sends: RefCell<VecDeque<SendTextFuture>>,
     uploads: RefCell<VecDeque<SendAttachmentFuture>>,
     uploaded: RefCell<Vec<OutgoingAttachment>>,
@@ -6049,6 +6114,21 @@ impl RoomAccess for RoomRequests {
             }
             None => Box::pin(pending()),
         }
+    }
+
+    fn load_room_participants(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+    ) -> RoomParticipantsFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        let (expected, result) = self
+            .participants
+            .borrow_mut()
+            .pop_front()
+            .expect("expected room participants request");
+        assert_eq!(room_id, expected);
+        result
     }
 
     fn send_text(&self, account: AuthenticatedAccount, request: OutgoingText) -> SendTextFuture {
@@ -6219,6 +6299,7 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         directory_source: Cell::default(),
         history: RefCell::default(),
         requested_history: RefCell::default(),
+        participants: RefCell::default(),
         sends: RefCell::default(),
         uploads: RefCell::default(),
         uploaded: RefCell::default(),

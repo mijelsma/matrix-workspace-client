@@ -1,16 +1,22 @@
 use matrix_sdk::{
-    Client,
+    Client, Room,
     room::reply::{EnforceThread, Reply, ReplyError},
     ruma::{
-        EventId, MilliSecondsSinceUnixEpoch,
-        events::room::message::{
-            AddMentions, FormattedBody, RoomMessageEventContent,
-            RoomMessageEventContentWithoutRelation,
+        EventId, MilliSecondsSinceUnixEpoch, UserId,
+        events::{
+            Mentions,
+            room::{
+                member::MembershipState,
+                message::{
+                    AddMentions, FormattedBody, RoomMessageEventContent,
+                    RoomMessageEventContentWithoutRelation,
+                },
+            },
         },
     },
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, FormattedMessageBody, Message, OutgoingText, SendTextError,
+    AuthenticatedAccount, FormattedMessageBody, Message, OutgoingText, SendTextError, UserMention,
 };
 
 use crate::{
@@ -24,11 +30,11 @@ pub(crate) async fn send_text(
     request: OutgoingText,
 ) -> Result<Message, SendTextError> {
     let room = joined_room(&client, request.room_id()).ok_or(SendTextError::RoomUnavailable)?;
-    let (content, formatted) = outgoing_message_content(request.body());
+    let (content, formatted) = outgoing_message_content(&room, request.body()).await;
     let content = if let Some(target) = &request.draft().reply_to {
         let event_id = EventId::parse(target).map_err(|_| SendTextError::ReplyUnavailable)?;
         room.make_reply_event(
-            RoomMessageEventContentWithoutRelation::new(content.msgtype),
+            content,
             Reply {
                 event_id,
                 enforce_thread: EnforceThread::Unthreaded,
@@ -41,7 +47,7 @@ pub(crate) async fn send_text(
             _ => SendTextError::ReplyUnavailable,
         })?
     } else {
-        content
+        content.into()
     };
     let result = room
         .send(content)
@@ -71,14 +77,40 @@ pub(crate) async fn send_text(
     Ok(message)
 }
 
-pub(crate) fn outgoing_message_content(
+pub(crate) async fn outgoing_message_content(
+    room: &Room,
     body: &str,
-) -> (RoomMessageEventContent, Option<FormattedMessageBody>) {
+) -> (
+    RoomMessageEventContentWithoutRelation,
+    Option<FormattedMessageBody>,
+) {
     let formatted = FormattedBody::markdown(body)
         .and_then(|formatted| FormattedMessageBody::from_html(&formatted.body));
     let content = match &formatted {
         Some(formatted) => RoomMessageEventContent::text_html(body, formatted.html()),
         None => RoomMessageEventContent::text_plain(body),
     };
-    (content, formatted)
+    let mut mentions = Mentions::new();
+    for mention in UserMention::in_markdown(body) {
+        let Ok(user) = UserId::parse(mention.user_id) else {
+            continue;
+        };
+        if user.as_str() != room.own_user_id().as_str()
+            && !mentions.user_ids.contains(&user)
+            && room
+                .get_member_no_sync(&user)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|member| member.membership() == &MembershipState::Join)
+        {
+            mentions.user_ids.insert(user);
+        }
+    }
+    // An empty intentional-mentions object suppresses legacy matching against
+    // ordinary text, including pasted Matrix IDs and code samples.
+    (
+        RoomMessageEventContentWithoutRelation::from(content).add_mentions(mentions),
+        formatted,
+    )
 }

@@ -78,7 +78,11 @@ impl WorkspaceScreen {
             file_button,
             file_error: live.attachments.error(),
             draft_error: self.draft_storage_error(cx),
-            actions: vec![attach, self.composer_emoji_picker(account, room_id, cx)],
+            actions: vec![
+                attach,
+                self.composer_emoji_picker(account, room_id, cx),
+                self.composer_mention_trigger(account, room_id, live, cx),
+            ],
             attachment,
             reply: self.composer_reply_reference(palette, cx),
             typing: live.typing.peer_label().map(str::to_owned),

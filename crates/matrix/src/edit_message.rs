@@ -1,7 +1,7 @@
 use matrix_sdk::{
     Client,
     room::edit::{EditError, EditedContent},
-    ruma::{EventId, events::room::message::RoomMessageEventContentWithoutRelation},
+    ruma::EventId,
 };
 use matrix_workspace_core::{EditMessageError, MessageEdit, OutgoingMessageEdit};
 
@@ -18,14 +18,9 @@ pub(crate) async fn edit_message(
     let room = joined_room(&client, text.room_id()).ok_or(EditMessageError::RoomUnavailable)?;
     let target =
         EventId::parse(request.target_id()).map_err(|_| EditMessageError::MessageUnavailable)?;
-    let (content, _) = outgoing_message_content(text.body());
+    let (content, _) = outgoing_message_content(&room, text.body()).await;
     let edit = room
-        .make_edit_event(
-            &target,
-            EditedContent::RoomMessage(RoomMessageEventContentWithoutRelation::new(
-                content.msgtype,
-            )),
-        )
+        .make_edit_event(&target, EditedContent::RoomMessage(content))
         .await
         .map_err(|error| match error {
             EditError::NotAuthor => EditMessageError::NotAuthor,

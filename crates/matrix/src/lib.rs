@@ -29,6 +29,7 @@ mod redact_message;
 mod room_directory;
 mod room_history;
 mod room_invitations;
+mod room_participants;
 mod room_read;
 mod room_sync;
 mod room_typing;

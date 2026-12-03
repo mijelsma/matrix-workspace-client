@@ -8,7 +8,7 @@ use matrix_workspace_core::{
     AuthenticatedAccount, ConversationDraft, ConversationDraftStore, DraftStorageError,
 };
 
-use super::WorkspaceScreen;
+use super::{WorkspaceScreen, composer_mentions::mention_input_content};
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct DraftScope {
@@ -104,7 +104,7 @@ impl WorkspaceScreen {
                         if let Some(draft) = draft {
                             screen.composer_reply_to = draft.reply_to;
                             screen.composer.update(cx, |composer, cx| {
-                                composer.set_value(draft.text, window, cx)
+                                composer.set_value(mention_input_content(draft.text), window, cx)
                             });
                         }
                     }

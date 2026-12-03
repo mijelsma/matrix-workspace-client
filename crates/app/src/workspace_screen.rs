@@ -2,6 +2,7 @@ mod attachment_delivery;
 mod attachment_download;
 mod attachment_preview;
 mod composer_emoji;
+mod composer_mentions;
 mod conversation_dialog;
 mod draft_persistence;
 mod history_recovery_dialog;
@@ -219,6 +220,7 @@ impl WorkspaceScreen {
         }
         if let Some(live) = &mut self.live_rooms {
             live.history.clear_selection();
+            live.mention_picker = None;
             // A file selection belongs to this visit to the conversation.
             live.clear_attachment_transfers();
             live.read_progress = read_progress::ReadProgress::Idle;
@@ -231,7 +233,11 @@ impl WorkspaceScreen {
         let placeholder = selected_room_placeholder(&self.workspace);
         self.composer.update(cx, |state, cx| {
             // Loading a draft clears the previous conversation's undo and IME state.
-            state.set_value(draft.text, window, cx);
+            state.set_value(
+                composer_mentions::mention_input_content(draft.text),
+                window,
+                cx,
+            );
             state.set_placeholder(placeholder, window, cx);
         });
         self.load_room_history(window, cx);

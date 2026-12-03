@@ -5580,6 +5580,8 @@ dependencies = [
 name = "matrix-workspace-core"
 version = "0.1.0"
 dependencies = [
+ "percent-encoding",
+ "pulldown-cmark",
  "ruma-html",
  "url",
  "uuid",

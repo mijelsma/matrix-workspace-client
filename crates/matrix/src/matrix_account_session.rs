@@ -29,11 +29,12 @@ use matrix_workspace_core::{
     PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
     ProfileError, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
     RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
-    SaveDisplayNameFuture, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture,
-    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome, StartDeviceVerificationFuture,
-    TypingNoticeError, TypingNoticeFuture,
+    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomParticipantsError,
+    RoomParticipantsFuture, RoomSyncError, RoomSyncFuture, SaveDisplayNameFuture,
+    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError,
+    SignOutFuture, SignOutOutcome, StartDeviceVerificationFuture, TypingNoticeError,
+    TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -63,6 +64,7 @@ use crate::{
     room_directory::load_room_directory,
     room_history::load_room_history,
     room_invitations::respond_to_invitation,
+    room_participants::load_room_participants,
     room_read::mark_room_read,
     room_sync::sync_room_updates,
     room_typing::set_typing,
@@ -426,6 +428,20 @@ impl RoomAccess for MatrixAccountSession {
             load_room_history(client, room_id, before).await
         };
         run_sdk_operation(operation, RoomHistoryError::RequestFailed)
+    }
+
+    fn load_room_participants(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+    ) -> RoomParticipantsFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(RoomParticipantsError::RoomUnavailable)?;
+            load_room_participants(client, &room_id).await
+        };
+        run_sdk_operation(operation, RoomParticipantsError::RequestFailed)
     }
 
     fn send_text(&self, account: AuthenticatedAccount, request: OutgoingText) -> SendTextFuture {
@@ -2212,6 +2228,7 @@ mod tests {
                 "body": "**Send 🌍**\nSecond line",
                 "format": "org.matrix.custom.html",
                 "formatted_body": "<strong>Send 🌍</strong><br>\nSecond line",
+                "m.mentions": {},
             })))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -2221,7 +2238,7 @@ mod tests {
             .mount(&server)
             .await;
         let sent = session
-            .send_text(account, request)
+            .send_text(account.clone(), request)
             .await
             .expect("SDK should send the text");
         assert_eq!(sent.id, "$sent");
@@ -2229,6 +2246,56 @@ mod tests {
         assert!(
             sent.formatted_body()
                 .is_some_and(|body| body.html().contains("<strong>Send 🌍</strong>"))
+        );
+
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(r"/_matrix/client/v3/rooms/.*zebra.*/members$"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(r#"{"chunk":[
+                {"type":"m.room.member","state_key":"@alice:example.org","sender":"@alice:example.org","origin_server_ts":1,"event_id":"$self-member","room_id":"!zebra:example.org","content":{"membership":"join"}},
+                {"type":"m.room.member","state_key":"@bob:example.org","sender":"@bob:example.org","origin_server_ts":1,"event_id":"$peer-member","room_id":"!zebra:example.org","content":{"membership":"join","displayname":"Bob Chen"}},
+                {"type":"m.room.member","state_key":"@outside:example.org","sender":"@alice:example.org","origin_server_ts":1,"event_id":"$invite-member","room_id":"!zebra:example.org","content":{"membership":"invite"}}
+            ]}"#, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let members = session
+            .load_room_participants(account.clone(), "!zebra:example.org".into())
+            .await
+            .unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(
+            (members[0].user_id(), members[0].label()),
+            ("@bob:example.org", "Bob Chen")
+        );
+        let bob = matrix_workspace_core::UserMention::markdown(&members[0]);
+        let body = format!(
+            "{bob} and {bob}. [@Invited](https://matrix.to/#/@outside:example.org)\n\n`[@Unrelated](https://matrix.to/#/@other:example.org)`"
+        );
+        let request = OutgoingText::new("!zebra:example.org".into(), body.clone()).unwrap();
+        Mock::given(method("PUT"))
+            .and(wiremock::matchers::path_regex(format!(
+                r"/_matrix/client/v3/rooms/.*zebra.*/send/m\.room\.message/{}$",
+                request.transaction_id()
+            )))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "body": body,
+                "m.mentions": {"user_ids":["@bob:example.org"]},
+            })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(r#"{"event_id":"$mention"}"#, "application/json"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mentioned = session.send_text(account, request).await.unwrap();
+        assert_eq!(mentioned.id, "$mention");
+        assert!(
+            mentioned
+                .formatted_body()
+                .unwrap()
+                .html()
+                .contains("@Bob Chen</a>")
         );
     }
 

@@ -68,6 +68,8 @@ mod room_history_error;
 mod room_history_page;
 mod room_invitation;
 mod room_kind;
+mod room_participant;
+mod room_participants_error;
 mod room_read_state;
 mod room_read_update;
 mod room_sync_batch;
@@ -86,6 +88,7 @@ mod sso_authenticator;
 mod sso_sign_in_error;
 mod sso_sign_in_outcome;
 mod typing_notice_error;
+mod user_mention;
 mod verification_emoji;
 mod workspace;
 
@@ -162,8 +165,9 @@ pub use room::Room;
 pub use room_access::{
     ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, DownloadAttachmentFuture,
     EditMessageFuture, GroupCreationFuture, InvitationFuture, MarkRoomReadFuture, ReactionFuture,
-    RedactMessageFuture, RoomAccess, RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture,
-    SendAttachmentFuture, SendTextFuture, TypingNoticeFuture,
+    RedactMessageFuture, RoomAccess, RoomDirectoryFuture, RoomHistoryFuture,
+    RoomParticipantsFuture, RoomSyncFuture, SendAttachmentFuture, SendTextFuture,
+    TypingNoticeFuture,
 };
 pub use room_directory::RoomDirectory;
 pub use room_directory_error::RoomDirectoryError;
@@ -171,6 +175,8 @@ pub use room_history_error::RoomHistoryError;
 pub use room_history_page::RoomHistoryPage;
 pub use room_invitation::RoomInvitation;
 pub use room_kind::RoomKind;
+pub use room_participant::RoomParticipant;
+pub use room_participants_error::RoomParticipantsError;
 pub use room_read_state::RoomReadState;
 pub use room_read_update::RoomReadUpdate;
 pub use room_sync_batch::RoomSyncBatch;
@@ -191,5 +197,6 @@ pub use sso_authenticator::{SsoAuthenticator, SsoSignInFuture};
 pub use sso_sign_in_error::SsoSignInError;
 pub use sso_sign_in_outcome::SsoSignInOutcome;
 pub use typing_notice_error::TypingNoticeError;
+pub use user_mention::UserMention;
 pub use verification_emoji::VerificationEmoji;
 pub use workspace::{SelectRoomError, WorkspaceSnapshot};

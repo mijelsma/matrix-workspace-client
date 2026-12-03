@@ -128,6 +128,9 @@ pub mod dimension {
     pub const HEADER_ACTION: f32 = 32.;
     pub const COMPOSER_MIN: f32 = 104.;
     pub(crate) const EMOJI_CHOICE: f32 = 44.;
+    pub(crate) const MENTION_PICKER_WIDTH: f32 = 288.;
+    pub(crate) const MENTION_PICKER_LIST_HEIGHT: f32 = 224.;
+    pub(crate) const MENTION_PICKER_ROW_HEIGHT: f32 = 44.;
     pub const AVATAR: f32 = 34.;
     pub const CONVERSATION_ROW: f32 = 28.;
     pub const CONVERSATION_ROW_NARROW: f32 = 36.;
