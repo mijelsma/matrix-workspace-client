@@ -26,6 +26,7 @@ pub(crate) fn workspace_header(
     narrow: bool,
     navigation_control: Option<AnyElement>,
     search_control: Option<AnyElement>,
+    notification_control: Option<AnyElement>,
     palette: Palette,
 ) -> impl IntoElement {
     let (title, subtitle, member_count) = match heading {
@@ -88,6 +89,7 @@ pub(crate) fn workspace_header(
                 .items_center()
                 .gap(px(space::SM))
                 .children(member_action.map(|label| header_member_count(label, palette)))
+                .children(notification_control)
                 .children(search_control),
         )
 }

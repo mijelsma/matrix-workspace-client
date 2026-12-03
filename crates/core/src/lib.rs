@@ -89,6 +89,8 @@ mod room_invitation;
 mod room_kind;
 mod room_mention_targets;
 mod room_mention_targets_error;
+mod room_notification_mode;
+mod room_notification_rules;
 mod room_participant;
 mod room_read_state;
 mod room_read_update;
@@ -219,6 +221,10 @@ pub use room_invitation::RoomInvitation;
 pub use room_kind::RoomKind;
 pub use room_mention_targets::RoomMentionTargets;
 pub use room_mention_targets_error::RoomMentionTargetsError;
+pub use room_notification_mode::RoomNotificationMode;
+pub use room_notification_rules::{
+    RoomNotificationError, RoomNotificationFuture, RoomNotificationRules,
+};
 pub use room_participant::RoomParticipant;
 pub use room_read_state::RoomReadState;
 pub use room_read_update::RoomReadUpdate;

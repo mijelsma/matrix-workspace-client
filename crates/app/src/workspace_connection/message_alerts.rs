@@ -15,6 +15,8 @@ use matrix_workspace_core::{AuthenticatedAccount, MessageAlertBackend, MessageAl
 use super::WorkspaceConnection;
 use crate::design::tokens::{color, space, typography};
 
+const LOCAL_ALERTS_UNAVAILABLE: &str = "Message alerts are unavailable on this device.";
+
 pub(super) struct MessageAlerts {
     backend: Rc<dyn MessageAlertBackend>,
     account: Option<AuthenticatedAccount>,
@@ -183,9 +185,7 @@ impl WorkspaceConnection {
             .as_ref()
             .filter(|alerts| alerts.account.as_ref() == Some(&account))
         else {
-            return div()
-                .child("Notifications are unavailable here.")
-                .into_any_element();
+            return div().child(LOCAL_ALERTS_UNAVAILABLE).into_any_element();
         };
         let permission = alerts.backend.permission();
         let enabled = alerts.enabled == Some(true);
@@ -200,7 +200,7 @@ impl WorkspaceConnection {
             (_, _, _, MessageAlertPermission::RequiresInstalledApp) => {
                 "Open the installed Mac app to enable notifications."
             }
-            (_, _, _, MessageAlertPermission::Unavailable) => "Notifications are unavailable here.",
+            (_, _, _, MessageAlertPermission::Unavailable) => LOCAL_ALERTS_UNAVAILABLE,
             (_, _, Some(true), MessageAlertPermission::Granted) => {
                 "Message alerts are on for this account."
             }

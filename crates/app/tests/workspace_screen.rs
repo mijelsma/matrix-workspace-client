@@ -47,7 +47,8 @@ use matrix_workspace_core::{
     RemoteSignOutStatus, RetainedMatrixAccount, RetainedMatrixAccountsFuture, Room, RoomAccess,
     RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
     RoomHistoryPage, RoomHistoryRequest, RoomInvitation, RoomMentionTargets,
-    RoomMentionTargetsFuture, RoomParticipant, RoomReadState, RoomReadUpdate, RoomSyncBatch,
+    RoomMentionTargetsFuture, RoomNotificationError, RoomNotificationFuture, RoomNotificationMode,
+    RoomNotificationRules, RoomParticipant, RoomReadState, RoomReadUpdate, RoomSyncBatch,
     RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate, RoomTypingUpdate,
     SaveDisplayNameFuture, SaveDraftFuture, SaveProfilePictureFuture, SavedAccountsFuture,
     SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
@@ -5779,6 +5780,196 @@ fn open_notification_preferences(window: &mut gpui_kit::Window, cx: &mut gpui_ki
     window.click("workspace-preferences", cx);
     window.render_frame(cx);
     window.click("preferences-category-notifications", cx);
+}
+
+#[derive(Default)]
+struct FixtureRoomNotificationRules {
+    modes: RefCell<HashMap<(AuthenticatedAccount, String), RoomNotificationMode>>,
+    fail_next: Cell<bool>,
+    writes: RefCell<Vec<(AuthenticatedAccount, String, RoomNotificationMode)>>,
+}
+
+impl RoomNotificationRules for FixtureRoomNotificationRules {
+    fn room_notification_mode(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+    ) -> RoomNotificationFuture {
+        let mode = self
+            .modes
+            .borrow()
+            .get(&(account, room_id))
+            .copied()
+            .unwrap_or(RoomNotificationMode::AllMessages);
+        Box::pin(async move { Ok(mode) })
+    }
+
+    fn set_room_notification_mode(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        mode: RoomNotificationMode,
+    ) -> RoomNotificationFuture {
+        self.writes
+            .borrow_mut()
+            .push((account.clone(), room_id.clone(), mode));
+        if self.fail_next.replace(false) {
+            return Box::pin(async { Err(RoomNotificationError::SaveFailed) });
+        }
+        self.modes.borrow_mut().insert((account, room_id), mode);
+        Box::pin(async move { Ok(mode) })
+    }
+}
+
+#[gpui_kit::test]
+fn conversation_notification_rules_share_header_and_preferences_and_follow_sync(
+    cx: &mut TestAppContext,
+) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!other:example.org", "other", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    for room in ["!studio:example.org", "!other:example.org"] {
+        adapter
+            .history
+            .borrow_mut()
+            .push_back((room, Box::pin(async { Ok(RoomHistoryPage::default()) })));
+    }
+    let release = Rc::new(Cell::new(false));
+    let waiting = Rc::new(Cell::new(None::<Waker>));
+    adapter.updates.borrow_mut().push_back(Box::pin(poll_fn({
+        let release = release.clone();
+        let waiting = waiting.clone();
+        move |cx| {
+            if !release.get() {
+                waiting.set(Some(cx.waker().clone()));
+                return Poll::Pending;
+            }
+            Poll::Ready(Ok(RoomSyncBatch {
+                notification_rules_changed: true,
+                ..RoomSyncBatch::default()
+            }))
+        }
+    })));
+    let rules = Rc::new(FixtureRoomNotificationRules::default());
+    rules.fail_next.set(true);
+    let window = open_restored_workspace_with_services(cx, adapter, |services| {
+        services.with_room_notification_rules(rules.clone())
+    });
+    let choose = |label, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        let choice = window.find_by_label(label).path().last().unwrap().clone();
+        window.click(choice, cx);
+    };
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("conversation-notification-rule").is_none());
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("conversation-notification-rule").label(),
+            Some("Conversation notifications: All messages")
+        );
+        window.click("conversation-notification-rule", cx);
+        window.render_frame(cx);
+        choose("Mute", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.find("conversation-notification-error");
+        assert_eq!(
+            window.find("conversation-notification-rule").label(),
+            Some("Conversation notifications: Not confirmed")
+        );
+        window.click("conversation-notification-rule", cx);
+        window.render_frame(cx);
+        choose("Check notification rule again", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        open_notification_preferences(window, cx);
+        window.render_frame(cx);
+        let mut section = window.within("preferences-content");
+        assert_eq!(
+            section.find("conversation-notification-rule").label(),
+            Some("Conversation notifications: All messages")
+        );
+        section.click("conversation-notification-rule", cx);
+        window.render_frame(cx);
+        choose("Mute", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let section = window.within("preferences-content");
+        assert_eq!(
+            section.find("conversation-notification-rule").label(),
+            Some("Conversation notifications: Mute")
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("conversation-notification-rule").label(),
+            Some("Conversation notifications: Mute")
+        );
+        assert!(window.try_find("conversation-notification-error").is_none());
+    })
+    .unwrap();
+    let target = (authenticated_account(), "!studio:example.org".to_owned());
+    assert_eq!(
+        rules.writes.borrow().as_slice(),
+        [
+            (
+                target.0.clone(),
+                target.1.clone(),
+                RoomNotificationMode::Mute
+            ),
+            (
+                target.0.clone(),
+                target.1.clone(),
+                RoomNotificationMode::Mute
+            ),
+        ]
+    );
+    rules
+        .modes
+        .borrow_mut()
+        .insert(target, RoomNotificationMode::MentionsOnly);
+    release.set(true);
+    waiting.take().unwrap().wake();
+    cx.run_until_parked();
+    cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("conversation-notification-rule").label(),
+            Some("Conversation notifications: Mentions only")
+        );
+        window.click("open-channel-navigation", cx);
+        window.render_frame(cx);
+        window.click(("room", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("conversation-notification-rule").label(),
+            Some("Conversation notifications: All messages")
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

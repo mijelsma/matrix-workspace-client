@@ -9,4 +9,5 @@ pub struct RoomSyncBatch {
     pub read_updates: Vec<RoomReadUpdate>,
     pub typing_updates: Vec<RoomTypingUpdate>,
     pub message_alerts: Vec<IncomingMessageAlert>,
+    pub notification_rules_changed: bool,
 }

@@ -11,7 +11,12 @@ use gpui_kit::{
     px, rgb,
 };
 
-use super::WorkspaceScreen;
+use super::{
+    WorkspaceScreen,
+    conversation_notifications::{
+        ConversationNotifications, notification_rule_control, notification_rule_notice,
+    },
+};
 use crate::{
     appearance_settings::AppearanceSettings,
     design::tokens::{breakpoint, color, dimension, space, typography},
@@ -53,10 +58,12 @@ struct PreferencesDialog {
     category: Option<Category>,
     appearance: Entity<AppearanceSettings>,
     connection: Option<Entity<WorkspaceConnection>>,
+    conversation_notifications: Option<Entity<ConversationNotifications>>,
     first_category: FocusHandle,
     second_category: FocusHandle,
     back: FocusHandle,
     _account: Option<Subscription>,
+    _notification_rules: Option<Subscription>,
 }
 
 impl WorkspaceScreen {
@@ -88,14 +95,20 @@ impl WorkspaceScreen {
             let account = connection.as_ref().map(|connection| {
                 cx.observe(connection, |_: &mut PreferencesDialog, _, cx| cx.notify())
             });
+            let conversation_notifications = self.conversation_notifications.clone();
+            let notification_rules = conversation_notifications
+                .as_ref()
+                .map(|rules| cx.observe(rules, |_: &mut PreferencesDialog, _, cx| cx.notify()));
             PreferencesDialog {
                 category: None,
                 appearance: self.appearance.clone(),
                 connection,
+                conversation_notifications,
                 first_category: cx.focus_handle(),
                 second_category: cx.focus_handle(),
                 back: cx.focus_handle(),
                 _account: account,
+                _notification_rules: notification_rules,
             }
         });
         let focus = dialog.read(cx).first_category.clone();
@@ -216,10 +229,17 @@ impl Render for PreferencesDialog {
                             .child("Choose how Summit looks on this device.")
                             .child(self.appearance.clone())
                             .into_any_element(),
-                        Category::Notifications => WorkspaceConnection::message_alert_settings(
-                            self.connection.as_ref(),
-                            cx,
-                        ),
+                        Category::Notifications => div().flex().flex_col().gap(px(space::LG))
+                            .child(WorkspaceConnection::message_alert_settings(self.connection.as_ref(), cx))
+                            .children(self.conversation_notifications.as_ref().and_then(|settings| {
+                                let control = notification_rule_control(settings, false, cx)?;
+                                Some(div().flex().flex_col().items_start().gap(px(space::SM))
+                                    .child(div().text_size(px(typography::BODY)).font_weight(FontWeight::SEMIBOLD).child("Current conversation"))
+                                    .child(div().text_size(px(typography::META)).text_color(rgb(palette.text_muted))
+                                        .child("Synced with Matrix. Mentions only also includes your Matrix notification keywords."))
+                                    .child(control)
+                                    .children(notification_rule_notice(settings, palette, cx)))
+                            })).into_any_element(),
                     })
             }))
     }

@@ -206,6 +206,7 @@ impl WorkspaceScreen {
         self.sidebar_scroll = ScrollHandle::new();
         self.sidebar_destination = SidebarDestination::Home;
         self.narrow_navigation.set_open(false, window, cx);
+        self.update_notification_scope(false, cx);
         self.load_live_rooms(window, cx);
         cx.notify();
     }
@@ -332,6 +333,7 @@ impl WorkspaceScreen {
             read_updates,
             typing_updates,
             message_alerts,
+            notification_rules_changed,
         } = updates.unwrap_or_default();
         if let Some(directory) = directory {
             let previous_prompt = self.workspace.selected_room().map(message_prompt);
@@ -406,6 +408,7 @@ impl WorkspaceScreen {
         if changed {
             cx.notify();
         }
+        self.update_notification_scope(notification_rules_changed || reconnecting, cx);
         if reconnecting
             && self
                 .live_rooms

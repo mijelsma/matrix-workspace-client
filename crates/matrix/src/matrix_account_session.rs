@@ -3,6 +3,7 @@ mod browser_sso;
 mod drafts;
 #[cfg(not(target_family = "wasm"))]
 mod native_sso;
+mod room_notification_rules;
 mod sso_callback;
 
 #[cfg(target_family = "wasm")]
@@ -939,7 +940,10 @@ fn map_local_data_error(error: SessionPersistenceError) -> LocalMatrixDataError 
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
-    use matrix_workspace_core::{ConversationDraft, ConversationDraftStore, DraftStorageError};
+    use matrix_workspace_core::{
+        ConversationDraft, ConversationDraftStore, DraftStorageError, RoomNotificationError,
+        RoomNotificationMode as NotifyMode, RoomNotificationRules,
+    };
     use std::{env, process::Command, sync::Arc};
 
     use tempfile::TempDir;
@@ -955,6 +959,146 @@ mod tests {
         session_credential_storage::{LEGACY_SESSION_KEY, SESSION_INDEX_KEY},
         test_secret_store::MemorySecretStore,
     };
+
+    #[tokio::test]
+    async fn updates_room_notification_rules_without_losing_a_previous_write_before_sync() {
+        use wiremock::matchers::{path_regex, query_param};
+
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().unwrap();
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence.clone());
+        let account = session
+            .authenticate(
+                PasswordSignInRequest::new(
+                    server.uri(),
+                    "alice".into(),
+                    "synthetic-password".into(),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let room_id = "!notification-room:example.org";
+        let rules = |actions: serde_json::Value| {
+            let user = matrix_sdk::ruma::UserId::parse(account.user_id()).unwrap();
+            let mut global =
+                serde_json::to_value(matrix_sdk::ruma::push::Ruleset::server_default(&user))
+                    .unwrap();
+            global["room"] = serde_json::json!([{"rule_id":room_id,"default":false,"enabled":true,"actions":actions}]);
+            serde_json::json!({"type":"m.push_rules","content":{"global":global}})
+        };
+        Mock::given(method("GET")).and(path("/_matrix/client/v3/sync"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "next_batch":"notification-initial",
+                "account_data":{"events":[rules(serde_json::json!(["notify"]))]},
+                "rooms":{"join":{(room_id):{"state":{"events":[
+                    {"type":"m.room.name","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$notification-name","content":{"name":"Notifications"}}
+                ]}}}}
+            })))
+            .up_to_n_times(1).expect(1).mount(&server).await;
+        session.load_room_directory(account.clone()).await.unwrap();
+        let other = AuthenticatedAccount::new("@other:example.org".into(), server.uri());
+        assert_eq!(
+            session.room_notification_mode(other, room_id.into()).await,
+            Err(RoomNotificationError::SessionChanged)
+        );
+        assert_eq!(
+            session
+                .room_notification_mode(account.clone(), "!missing:example.org".into())
+                .await,
+            Err(RoomNotificationError::ConversationUnavailable)
+        );
+        assert_eq!(
+            session
+                .room_notification_mode(account.clone(), room_id.into())
+                .await,
+            Ok(NotifyMode::AllMessages)
+        );
+
+        let room_rule = r"/_matrix/client/v3/pushrules/global/room/.*notification-room.*/?$";
+        let mute_rule = r"/_matrix/client/v3/pushrules/global/override/.*notification-room.*/?$";
+        for (verb, pattern, body) in [
+            ("PUT", room_rule, Some(serde_json::json!({"actions":[]}))),
+            (
+                "PUT",
+                mute_rule,
+                Some(
+                    serde_json::json!({"actions":[],"conditions":[{"kind":"event_match","key":"room_id","pattern":room_id}]}),
+                ),
+            ),
+            ("DELETE", room_rule, None),
+            (
+                "PUT",
+                room_rule,
+                Some(serde_json::json!({"actions":["notify"]})),
+            ),
+            ("DELETE", mute_rule, None),
+        ] {
+            let mut request = Mock::given(method(verb))
+                .and(path_regex(pattern))
+                .and(bearer_token("synthetic-access-token"));
+            if let Some(body) = body {
+                request = request.and(body_partial_json(body));
+            }
+            request
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+                .expect(1)
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        for mode in [
+            NotifyMode::MentionsOnly,
+            NotifyMode::Mute,
+            NotifyMode::AllMessages,
+        ] {
+            assert_eq!(
+                session
+                    .set_room_notification_mode(account.clone(), room_id.into(), mode)
+                    .await,
+                Ok(mode)
+            );
+            assert_eq!(
+                session
+                    .room_notification_mode(account.clone(), room_id.into())
+                    .await,
+                Ok(mode)
+            );
+        }
+        Mock::given(method("GET")).and(path("/_matrix/client/v3/sync"))
+            .and(query_param("since", "notification-initial"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "next_batch":"notification-external", "account_data":{"events":[rules(serde_json::json!([]))]}
+            }))).expect(1).mount(&server).await;
+        assert!(
+            session
+                .sync_room_updates(account.clone())
+                .await
+                .unwrap()
+                .notification_rules_changed
+        );
+        assert_eq!(
+            session
+                .room_notification_mode(account.clone(), room_id.into())
+                .await,
+            Ok(NotifyMode::MentionsOnly)
+        );
+        drop(session);
+        mock_whoami(&server, 200, successful_whoami()).await;
+        let restored = MatrixAccountSession::with_native_persistence(persistence);
+        assert_eq!(restored.restore().await.unwrap(), Some(account.clone()));
+        assert_eq!(
+            restored
+                .room_notification_mode(account, room_id.into())
+                .await,
+            Ok(NotifyMode::MentionsOnly)
+        );
+    }
 
     #[tokio::test]
     async fn authenticates_persists_and_restores_the_same_sdk_store() {

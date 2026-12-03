@@ -6,6 +6,7 @@ mod composer_emoji;
 mod composer_mentions;
 mod conversation_dialog;
 mod conversation_finder;
+mod conversation_notifications;
 mod draft_persistence;
 mod history_recovery_dialog;
 mod live_rooms;
@@ -38,7 +39,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     AppearancePreferenceStore, ConversationDrafts, HomeserverDiscovery, Message, Room,
-    RoomHistoryRequest, RoomKind, WorkspaceSnapshot,
+    RoomHistoryRequest, RoomKind, RoomNotificationRules, WorkspaceSnapshot,
 };
 
 use crate::{
@@ -62,6 +63,9 @@ use crate::{
     workspace_connection::WorkspaceConnection,
 };
 use conversation_finder::ConversationFinderTrigger;
+use conversation_notifications::{
+    ConversationNotifications, notification_rule_control, notification_rule_notice,
+};
 use live_rooms::LiveRooms;
 pub use preferences::OpenPreferences;
 use space_navigation::SpaceNavigation;
@@ -73,6 +77,7 @@ pub struct WorkspaceScreen {
     _navigation_resize: Subscription,
     _composer_events: Option<Subscription>,
     _typing_activation: Option<Subscription>,
+    _notification_rules: Option<Subscription>,
     workspace: WorkspaceSnapshot,
     workspace_subtitle: Option<String>,
     direct_messages: Vec<DirectMessageItem>,
@@ -91,6 +96,7 @@ pub struct WorkspaceScreen {
     composer_reply_to: Option<String>,
     drafts: ConversationDrafts,
     connection: Option<Entity<WorkspaceConnection>>,
+    conversation_notifications: Option<Entity<ConversationNotifications>>,
     live_rooms: Option<LiveRooms>,
 }
 
@@ -106,6 +112,7 @@ impl WorkspaceScreen {
         let room_access = account_session_services.room_access.take();
         let recovery = account_session_services.encryption_recovery.take();
         let member_avatars = account_session_services.member_avatars.take();
+        let notification_rules = account_session_services.room_notification_rules.take();
         let draft_store = account_session_services.draft_store.take();
         let connection = cx.new(|cx| {
             WorkspaceConnection::new(homeserver_discovery, account_session_services, window, cx)
@@ -132,6 +139,7 @@ impl WorkspaceScreen {
             presentation,
             Some(connection),
             live_rooms,
+            notification_rules,
             appearance_store,
             window,
             cx,
@@ -147,6 +155,7 @@ impl WorkspaceScreen {
             demo_presentation(),
             None,
             None,
+            None,
             appearance_store,
             window,
             cx,
@@ -159,11 +168,17 @@ impl WorkspaceScreen {
         presentation: WorkspacePresentation,
         connection: Option<Entity<WorkspaceConnection>>,
         live_rooms: Option<LiveRooms>,
+        notification_rules: Option<Rc<dyn RoomNotificationRules>>,
         appearance_store: Rc<dyn AppearancePreferenceStore>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let appearance = cx.new(|cx| AppearanceSettings::new(appearance_store, window, cx));
+        let conversation_notifications =
+            notification_rules.map(|source| cx.new(|_| ConversationNotifications::new(source)));
+        let notification_changes = conversation_notifications
+            .as_ref()
+            .map(|settings| cx.observe(settings, |_, _, cx| cx.notify()));
         let navigation_resize = cx.observe_window_bounds(window, |screen, window, cx| {
             if window.viewport_size().width >= px(breakpoint::NARROW) {
                 screen.set_narrow_navigation(false, window, cx);
@@ -215,6 +230,7 @@ impl WorkspaceScreen {
             _navigation_resize: navigation_resize,
             _composer_events: composer_events,
             _typing_activation: typing_activation,
+            _notification_rules: notification_changes,
             workspace,
             workspace_subtitle,
             direct_messages,
@@ -233,6 +249,7 @@ impl WorkspaceScreen {
             composer_reply_to: None,
             drafts: ConversationDrafts::default(),
             connection,
+            conversation_notifications,
             live_rooms,
         }
     }
@@ -245,6 +262,7 @@ impl WorkspaceScreen {
         if self.workspace.select_room(&room_id).is_err() {
             return;
         }
+        self.update_notification_scope(false, cx);
         if let Some(room) = self.workspace.selected_room() {
             self.space_navigation.reveal_room(room);
             if room.kind == RoomKind::Channel
@@ -793,8 +811,18 @@ impl Render for WorkspaceScreen {
                         is_narrow,
                         navigation_control,
                         compact_search,
+                        self.conversation_notifications
+                            .as_ref()
+                            .and_then(|settings| {
+                                notification_rule_control(settings, is_narrow, cx)
+                            }),
                         palette,
                     ))
+                    .children(
+                        self.conversation_notifications
+                            .as_ref()
+                            .and_then(|settings| notification_rule_notice(settings, palette, cx)),
+                    )
                     .children(
                         self.current_live_rooms(cx)
                             .and_then(|live| live.sync_status)

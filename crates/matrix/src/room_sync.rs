@@ -38,6 +38,9 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
     let direct_rooms_changed = update.account_data.iter().any(|event| {
         event.get_field::<String>("type").ok().flatten().as_deref() == Some("m.direct")
     });
+    let notification_rules_changed = update.account_data.iter().any(|event| {
+        event.get_field::<String>("type").ok().flatten().as_deref() == Some("m.push_rules")
+    });
     // Creating or joining inserts a room into the SDK before its room state
     // arrives. Refresh the projection when that state catches up.
     let room_metadata_changed = update.rooms.joined.iter().any(|(room_id, room)| {
@@ -141,6 +144,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
         read_updates,
         typing_updates,
         message_alerts,
+        notification_rules_changed,
     })
 }
 
