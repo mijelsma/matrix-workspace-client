@@ -77,7 +77,6 @@ pub fn account_session_panel(
         AccountSessionState::Authenticated(_) | AccountSessionState::SignOutFailed(_, _)
     );
     let signing_out = state == AccountSessionState::SigningOut;
-    let compact_account = matches!(state, AccountSessionState::Authenticated(_));
     let show_password_form =
         password_sign_in_available && !authenticated && !restoring && !signing_out;
     let (symbol, status, status_color) =
@@ -87,32 +86,23 @@ pub fn account_session_panel(
         .id("account-session")
         .test_support()
         .px(px(if narrow { space::LG } else { space::XXL }))
-        .py(px(if compact_account {
-            space::XS
-        } else {
-            space::MD
-        }))
+        .py(px(space::MD))
         .flex()
-        .when(compact_account, |panel| {
-            panel.items_center().justify_between()
-        })
-        .when(!compact_account, |panel| panel.flex_col())
+        .flex_col()
         .gap(px(space::SM))
         .border_b_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.surface))
-        .when(!compact_account, |panel| {
-            panel.child(
-                div()
-                    .text_size(px(typography::META))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if authenticated || signing_out {
-                        "Matrix account"
-                    } else {
-                        "Sign in with a Matrix account"
-                    }),
-            )
-        })
+        .child(
+            div()
+                .text_size(px(typography::META))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(if authenticated || signing_out {
+                    "Matrix account"
+                } else {
+                    "Sign in with a Matrix account"
+                }),
+        )
         .child(
             div()
                 .id("account-session-status")
@@ -121,17 +111,11 @@ pub fn account_session_panel(
                 .aria_label(status.clone())
                 .flex()
                 .min_w(px(0.))
-                .when(compact_account, |status| status.flex_1().items_center())
                 .gap(px(space::XS))
                 .text_size(px(typography::SECTION))
                 .text_color(rgb(status_color))
                 .child(div().flex_shrink_0().child(symbol))
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .when(compact_account, |text| text.truncate())
-                        .child(status),
-                ),
+                .child(div().min_w(px(0.)).child(status)),
         )
         .when(show_password_form, |panel| {
             panel.child(

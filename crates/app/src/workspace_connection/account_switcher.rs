@@ -26,19 +26,17 @@ pub(super) struct AccountSwitcher {
     choices: Option<Result<Vec<AuthenticatedAccount>, SessionRestoreError>>,
     loading: Option<Task<()>>,
     switching: Option<Task<()>>,
-    menu_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     pub(super) activation_failed: bool,
 }
 
 impl AccountSwitcher {
-    pub(super) fn new(directory: Rc<dyn AccountDirectory>, cx: &App) -> Self {
+    pub(super) fn new(directory: Rc<dyn AccountDirectory>) -> Self {
         Self {
             directory,
             choices: None,
             loading: None,
             switching: None,
-            menu_focus: cx.focus_handle(),
             return_focus: None,
             activation_failed: false,
         }
@@ -57,13 +55,20 @@ impl WorkspaceConnection {
         add_account: OpenAccountSignIn,
         nav_button: ButtonCustomVariant,
     ) -> Option<AnyElement> {
-        let switcher = self.account_switcher.as_ref()?;
-        let choices = switcher.choices.clone();
+        let switcher = self.account_switcher.as_ref();
         let active = self.authenticated_account().cloned();
+        if active.is_none() && switcher.is_none() {
+            return None;
+        }
+        let has_directory = switcher.is_some();
+        let choices = switcher.and_then(|switcher| switcher.choices.clone());
         let manages_account = self.managed_account().is_some();
         let has_profile = manages_account && self.profile.is_some();
         let has_devices = manages_account && self.devices.is_some();
-        let busy = switcher.busy()
+        let switching = switcher.is_some_and(AccountSwitcher::busy);
+        let activation_failed = switcher.is_some_and(|switcher| switcher.activation_failed);
+        let menu_focus = self.account_menu_focus.clone();
+        let busy = switching
             || self.sign_in_request.is_some()
             || self.sign_out_request.is_some()
             || self.account_session_state == AccountSessionState::Restoring;
@@ -71,15 +76,15 @@ impl WorkspaceConnection {
             Button::new("workspace-account-menu")
                 .compact()
                 .custom(nav_button)
-                .track_focus(&switcher.menu_focus)
-                .label(if switcher.busy() {
+                .track_focus(&self.account_menu_focus)
+                .label(if switching {
                     "Switching account…".into()
-                } else if switcher.activation_failed {
+                } else if activation_failed {
                     "Could not switch account".into()
                 } else {
                     format!("{label} ▾")
                 })
-                .accessibility_label(if switcher.activation_failed {
+                .accessibility_label(if activation_failed {
                     "Matrix accounts. Could not open that Matrix account"
                 } else {
                     "Matrix accounts"
@@ -88,7 +93,13 @@ impl WorkspaceConnection {
                 .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, _| {
                     let mut menu = menu
                         .accessibility_label("Matrix accounts")
+                        .action_context(menu_focus.clone())
                         .max_w(window.viewport_size().width - px(space::XL + space::LG));
+                    if let Some(account) = &active
+                        && !matches!(&choices, Some(Ok(accounts)) if accounts.contains(account))
+                    {
+                        menu = menu.item(account_choice(account).checked(true)).separator();
+                    }
                     match &choices {
                         Some(Ok(accounts)) => {
                             for account in accounts {
@@ -117,10 +128,11 @@ impl WorkspaceConnection {
                                 ),
                             );
                         }
-                        None => {
+                        None if has_directory => {
                             menu = menu
                                 .item(PopupMenuItem::new("Loading saved accounts").disabled(true));
                         }
+                        None => {}
                     }
                     if has_profile {
                         menu = menu.item(account_dialog_item(
@@ -136,14 +148,22 @@ impl WorkspaceConnection {
                             Self::open_devices,
                         ));
                     }
-                    let add_account = add_account.clone();
-                    menu.item(
-                        PopupMenuItem::new("Sign in to another homeserver").on_click(
-                            move |_, window: &mut Window, cx: &mut App| {
-                                add_account(window, cx);
-                            },
-                        ),
-                    )
+                    if has_directory {
+                        let add_account = add_account.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new("Sign in to another homeserver").on_click(
+                                move |_, window: &mut Window, cx: &mut App| add_account(window, cx),
+                            ),
+                        );
+                    }
+                    if manages_account {
+                        let connection = connection.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new("Sign out").on_click(move |_, _, cx| {
+                                connection.update(cx, |view, cx| view.sign_out(cx));
+                            }));
+                    }
+                    menu
                 })
                 .into_any_element(),
         )
@@ -222,7 +242,7 @@ impl WorkspaceConnection {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         if let Some(switcher) = &mut self.account_switcher {
-            switcher.return_focus = return_focus.or_else(|| Some(switcher.menu_focus.clone()));
+            switcher.return_focus = return_focus.or_else(|| Some(self.account_menu_focus.clone()));
             switcher.activation_failed = false;
         }
         let input_focus = self.homeserver_input.read(cx).focus_handle(cx);

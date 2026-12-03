@@ -249,13 +249,7 @@ fn connects_and_signs_in_with_no_channels(cx: &mut TestAppContext) {
 
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert!(
-                window
-                    .find("account-session-status")
-                    .label()
-                    .unwrap()
-                    .starts_with("Signed in as")
-            );
+            assert!(window.try_find("account-session-status").is_none());
             assert_eq!(window.find_all_by_label("No channels to show").len(), 1);
             assert!(window.find_all("message-composer").is_empty());
         })
@@ -907,16 +901,32 @@ fn restores_a_saved_account_before_showing_sign_in(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all("homeserver-connection").len(), 0);
+        assert!(window.try_find("account-session").is_none());
+        for _ in 0..24 {
+            if window.find("workspace-account-menu").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(window.find("workspace-account-menu").focused(), Some(true));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let account = authenticated_account();
         assert_eq!(
-            window.find("account-session-status").label(),
-            Some("Signed in as @alice:example.org")
+            window
+                .find_all_by_label(&format!("{} · {}", account.user_id(), account.homeserver()))
+                .len(),
+            1
         );
-        assert!(window.find("account-session").bounds().size.height <= px(48.));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("workspace-account-menu").focused(), Some(true));
     })
     .expect("restored account should render");
 
     cx.update_window(window, |_, window, cx| {
-        window.click("matrix-sign-out", cx);
+        choose_account_action("Sign out", window, cx);
         window.render_frame(cx);
         assert_eq!(
             window.find("account-session-status").label(),
@@ -934,6 +944,56 @@ fn restores_a_saved_account_before_showing_sign_in(cx: &mut TestAppContext) {
         );
     })
     .expect("signed-out state should render");
+}
+
+#[gpui_kit::test]
+fn shows_sign_out_failure_and_retry_after_leaving_narrow_navigation(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let adapter = room_requests([
+        Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture,
+        Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture,
+    ]);
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::open_window(window_options(360., 760.), cx, |window, cx| {
+            cx.new(|cx| {
+                WorkspaceScreen::new(
+                    demo_presentation(),
+                    fixed_discovery(Ok(discovery_result())),
+                    AccountSessionServices::new(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        fixed_session_restorer(Ok(Some(authenticated_account()))),
+                        fixed_session_sign_out(Err(SignOutError::LocalCredentialRemovalFailed)),
+                        no_local_matrix_data(),
+                        Some(adapter),
+                        None,
+                    ),
+                    Rc::new(TestAppearanceStore::default()),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("account-session").is_none());
+        choose_account_action("Sign out", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("homeserver-input").is_none());
+        assert!(window.try_find("conversation-sidebar").is_none());
+        assert_eq!(
+            window.find("account-session-status").label(),
+            Some("Local session credentials could not be removed. Try signing out again")
+        );
+        assert_eq!(window.find("matrix-sign-out").label(), Some("Sign out"));
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -1228,10 +1288,7 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(calls.get(), 1);
-            assert_eq!(
-                window.find("account-session-status").label(),
-                Some("Signed in as @alice:example.org")
-            );
+            assert!(window.try_find("account-session").is_none());
             assert_eq!(window.find_all("matrix-password").len(), 0);
             assert!(window.find_all("workspace-without-selection").len() == 1);
             if width == 620. {
@@ -1341,10 +1398,7 @@ fn advertises_and_cancels_sso_then_allows_a_fresh_attempt(cx: &mut TestAppContex
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(
-                window.find("account-session-status").label(),
-                Some("Signed in as @alice:example.org")
-            );
+            assert!(window.try_find("account-session").is_none());
             assert!(window.find_all(("matrix-sso-sign-in", 0usize)).is_empty());
         })
         .expect("render the authenticated account");
@@ -1414,7 +1468,7 @@ fn clears_joined_channels_on_sign_out(cx: &mut TestAppContext) {
         window.click(("room", 0usize), cx);
         window.render_frame(cx);
         assert_eq!(window.find_all("channel-history-loading").len(), 1);
-        window.click("matrix-sign-out", cx);
+        choose_account_action("Sign out", window, cx);
         window.render_frame(cx);
         assert_eq!(window.find_all(("room", 0usize)).len(), 0);
         assert_eq!(window.find_all("channel-history-loading").len(), 0);
@@ -1438,7 +1492,7 @@ fn cancels_joined_channel_loading_on_sign_out(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all("workspace-loading-channels").len(), 1);
-        window.click("matrix-sign-out", cx);
+        choose_account_action("Sign out", window, cx);
         window.render_frame(cx);
         assert_eq!(window.find_all("workspace-loading-channels").len(), 0);
     })
@@ -4020,8 +4074,10 @@ fn switching_rooms_and_signing_out_drop_earlier_history_requests(cx: &mut TestAp
         assert!(!cancelled.get());
     }
     assert!(switch_room.get());
-    cx.update_window(window, |_, window, cx| window.click("matrix-sign-out", cx))
-        .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        choose_account_action("Sign out", window, cx)
+    })
+    .unwrap();
     cx.run_until_parked();
     assert!(sign_out.get());
 }
@@ -4205,7 +4261,7 @@ fn reconnects_with_the_draft_and_cancels_live_sync_on_sign_out(cx: &mut TestAppC
             Some("Keep this draft offline")
         );
         assert!(!cancelled.get());
-        window.click("matrix-sign-out", cx);
+        choose_account_action("Sign out", window, cx);
     })
     .expect("show connectivity again and keep the draft until sign-out");
     cx.run_until_parked();
@@ -4407,8 +4463,7 @@ fn opens_and_cancels_adding_an_account_from_narrow_navigation(cx: &mut TestAppCo
 }
 
 fn open_account_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("workspace-account-menu", cx);
-    window.render_frame(cx);
+    open_account_menu(window, cx);
     assert_eq!(
         window
             .find_all_by_label("Sign in to another homeserver")
@@ -4417,8 +4472,17 @@ fn open_account_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     );
 }
 
-fn open_account_dialog(label: &str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    open_account_picker(window, cx);
+fn open_account_menu(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    if window.try_find("workspace-account-menu").is_none() {
+        window.click("open-channel-navigation", cx);
+        window.render_frame(cx);
+    }
+    window.click("workspace-account-menu", cx);
+    window.render_frame(cx);
+}
+
+fn choose_account_action(label: &str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    open_account_menu(window, cx);
     let item = window.find_by_label(label).path().last().unwrap().clone();
     window.click(item, cx);
 }
@@ -4480,7 +4544,7 @@ fn device_list_retries_scrolls_and_isolates_accounts(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        open_account_dialog("Devices", window, cx);
+        choose_account_action("Devices", window, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -4536,7 +4600,7 @@ fn device_list_retries_scrolls_and_isolates_accounts(cx: &mut TestAppContext) {
     assert!(cancelled.get());
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        open_account_dialog("Devices", window, cx);
+        choose_account_action("Devices", window, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -4618,7 +4682,7 @@ fn device_verification_requires_a_match_and_waits_for_the_peer(cx: &mut TestAppC
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        open_account_dialog("Devices", window, cx);
+        choose_account_action("Devices", window, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -4664,7 +4728,7 @@ fn device_verification_requires_a_match_and_waits_for_the_peer(cx: &mut TestAppC
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("matrix-devices-dialog").is_none());
-        open_account_dialog("Devices", window, cx);
+        choose_account_action("Devices", window, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -5008,7 +5072,7 @@ fn profile_keeps_edits_on_failure_and_loads_each_accounts_display_name(cx: &mut 
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        open_account_dialog("Edit profile", window, cx);
+        choose_account_action("Edit profile", window, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -5062,7 +5126,7 @@ fn profile_keeps_edits_on_failure_and_loads_each_accounts_display_name(cx: &mut 
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        open_account_dialog("Edit profile", window, cx);
+        choose_account_action("Edit profile", window, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -5450,7 +5514,7 @@ fn sign_out_cancels_the_active_invitation_request(cx: &mut TestAppContext) {
     );
     assert!(!cancelled.get());
     cx.update_window(window, |_, window, cx| {
-        window.click("matrix-sign-out", cx);
+        choose_account_action("Sign out", window, cx);
     })
     .unwrap();
     cx.run_until_parked();

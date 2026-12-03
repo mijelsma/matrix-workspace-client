@@ -8,7 +8,7 @@ use gpui_kit::{
     Context, Entity, FontWeight, IntoElement, Render, ScrollHandle, Subscription,
     TestSupportExt as _, Window, div, prelude::*, px, rgb,
 };
-use matrix_workspace_core::{AuthenticatedAccount, RemoteSignOutStatus, SignOutOutcome};
+use matrix_workspace_core::{RemoteSignOutStatus, SignOutOutcome};
 
 use crate::{
     WorkspaceStatus,
@@ -152,10 +152,7 @@ impl Render for ComponentGallery {
                         self.username.clone(),
                         self.password.clone(),
                         AccountSessionPanelConfig {
-                            state: AccountSessionState::Authenticated(AuthenticatedAccount::new(
-                                "@alex:example.org".into(),
-                                "https://matrix.example.org/".into(),
-                            )),
+                            state: AccountSessionState::SigningOut,
                             local_data_state: LocalMatrixDataState::Absent,
                             password_sign_in_available: true,
                             sso_providers: None,

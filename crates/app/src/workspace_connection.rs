@@ -6,7 +6,8 @@ mod profile_dialog;
 use std::{future::Future, rc::Rc};
 
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, Subscription, Task, TestSupportExt as _, Window,
+    Context, Entity, FocusHandle, IntoElement, Render, Subscription, Task, TestSupportExt as _,
+    Window,
     component::{ActiveTheme as _, button::Button, input::InputState},
     div,
     prelude::*,
@@ -56,6 +57,7 @@ pub(crate) struct WorkspaceConnection {
     sign_in_request: Option<Task<()>>,
     sign_in_request_id: u64,
     account_switcher: Option<AccountSwitcher>,
+    account_menu_focus: FocusHandle,
     profile: Option<Rc<dyn AccountProfile>>,
     devices: Option<Rc<dyn AccountDevices>>,
     device_verifier: Option<Rc<dyn DeviceVerifier>>,
@@ -135,8 +137,8 @@ impl WorkspaceConnection {
             local_data_removal_request: None,
             sign_in_request: None,
             sign_in_request_id: 0,
-            account_switcher: account_directory
-                .map(|directory| AccountSwitcher::new(directory, cx)),
+            account_switcher: account_directory.map(AccountSwitcher::new),
+            account_menu_focus: cx.focus_handle(),
             profile,
             devices,
             device_verifier,
@@ -457,13 +459,18 @@ impl Render for WorkspaceConnection {
             self.local_matrix_data_state,
             LocalMatrixDataState::ConfirmingRemoval | LocalMatrixDataState::Removing
         );
-        let show_account_session = password_sign_in_available
-            || sso_methods.is_some()
-            || !matches!(self.account_session_state, AccountSessionState::Idle)
-            || !matches!(
-                self.local_matrix_data_state,
-                LocalMatrixDataState::Checking | LocalMatrixDataState::Absent
-            );
+        let signed_in = matches!(
+            self.account_session_state,
+            AccountSessionState::Authenticated(_)
+        );
+        let show_account_session = !signed_in
+            && (password_sign_in_available
+                || sso_methods.is_some()
+                || !matches!(self.account_session_state, AccountSessionState::Idle)
+                || !matches!(
+                    self.local_matrix_data_state,
+                    LocalMatrixDataState::Checking | LocalMatrixDataState::Absent
+                ));
         let entity = cx.entity();
         let on_sso_sign_in = Rc::new(
             move |provider_id, window: &mut Window, cx: &mut gpui_kit::App| {
