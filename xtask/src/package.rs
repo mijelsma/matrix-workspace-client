@@ -52,25 +52,9 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let build = repository.join("target/candidate-build");
     let staging = tempfile::tempdir()?;
     let payload = staging.path().join(&name);
-    fs::create_dir(&payload)?;
-
-    run_command(
-        "build macOS candidate",
-        Command::new(cargo())
-            .args([
-                "build",
-                "--locked",
-                "--release",
-                "-p",
-                PACKAGE,
-                "--target",
-                &target,
-            ])
-            .current_dir(source.path())
-            .env("CARGO_TARGET_DIR", &build),
-    )?;
-    let binary = build.join(&target).join("release").join(EXECUTABLE);
-    assemble_mac_bundle(&payload, &binary, &version, release.as_ref())?;
+    let bundle = payload.join(format!("{DISPLAY_NAME}.app"));
+    build_mac_executable(source.path(), &build, &target, &bundle)?;
+    assemble_mac_bundle(&bundle, &version, release.as_ref())?;
     fs::copy(source.path().join("LICENSE"), payload.join("LICENSE"))?;
     fs::copy(
         source
@@ -116,6 +100,43 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
         format!("{checksum}  {archive_name}\n"),
     )?;
     println!("{}", candidate.keep().join(archive_name).display());
+    Ok(())
+}
+
+fn build_mac_executable(
+    source: &Path,
+    build: &Path,
+    target: &str,
+    bundle: &Path,
+) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(build)?;
+    let package_lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(build.join(".package.lock"))?;
+    // Cargo releases its build lock before we copy the shared executable. Hold
+    // our lock until this candidate owns a copy of the binary for its revision.
+    package_lock.lock()?;
+    run_command(
+        "build macOS candidate",
+        Command::new(cargo())
+            .args([
+                "build",
+                "--locked",
+                "--release",
+                "-p",
+                PACKAGE,
+                "--target",
+                target,
+            ])
+            .current_dir(source)
+            .env("CARGO_TARGET_DIR", build),
+    )?;
+    let executable = build.join(target).join("release").join(EXECUTABLE);
+    let macos = bundle.join("Contents/MacOS");
+    fs::create_dir_all(&macos)?;
+    fs::copy(executable, macos.join(EXECUTABLE))?;
     Ok(())
 }
 
@@ -177,15 +198,11 @@ fn package_version(source: &Path) -> Result<String, Box<dyn Error>> {
 }
 
 fn assemble_mac_bundle(
-    payload: &Path,
-    binary: &Path,
+    bundle: &Path,
     version: &str,
     release: Option<&MacReleaseConfiguration>,
 ) -> Result<(), Box<dyn Error>> {
-    let bundle = payload.join(format!("{DISPLAY_NAME}.app"));
     let contents = bundle.join("Contents");
-    fs::create_dir_all(contents.join("MacOS"))?;
-    fs::copy(binary, contents.join("MacOS").join(EXECUTABLE))?;
     let mut info = json!({
         "CFBundleExecutable": EXECUTABLE,
         "CFBundleIdentifier": BUNDLE_ID,
@@ -214,13 +231,13 @@ fn assemble_mac_bundle(
     )?;
     if let Some(release) = release {
         embed_sparkle(&contents, release)?;
-        sign_for_distribution(&bundle, &release.developer_id)?;
+        sign_for_distribution(bundle, &release.developer_id)?;
     } else {
         run_command(
             "sign local macOS bundle",
             Command::new("codesign")
                 .args(["--force", "--sign", "-"])
-                .arg(&bundle),
+                .arg(bundle),
         )?;
     }
     run_command(
