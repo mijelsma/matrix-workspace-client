@@ -1,4 +1,5 @@
 mod account_switcher;
+mod profile_dialog;
 
 use std::{future::Future, rc::Rc};
 
@@ -10,9 +11,9 @@ use gpui_kit::{
     px, rgb,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, PasswordAuthenticator, PasswordSignInError, PasswordSignInRequest,
-    SessionSignOut, SignInProvider, SsoAuthenticator, SsoSignInOutcome,
+    AccountProfile, AuthenticatedAccount, HomeserverDiscovery, LocalMatrixData,
+    LocalMatrixDataError, LocalMatrixDataStatus, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInRequest, SessionSignOut, SignInProvider, SsoAuthenticator, SsoSignInOutcome,
 };
 
 use crate::{
@@ -51,6 +52,7 @@ pub(crate) struct WorkspaceConnection {
     sign_in_request: Option<Task<()>>,
     sign_in_request_id: u64,
     account_switcher: Option<AccountSwitcher>,
+    profile: Option<Rc<dyn AccountProfile>>,
     suspended_account: Option<AuthenticatedAccount>,
 }
 
@@ -68,6 +70,7 @@ impl WorkspaceConnection {
             session_sign_out,
             local_matrix_data,
             account_directory,
+            profile,
             ..
         } = account_session_services;
         let homeserver_input = cx.new(|cx| {
@@ -121,6 +124,7 @@ impl WorkspaceConnection {
             sign_in_request_id: 0,
             account_switcher: account_directory
                 .map(|directory| AccountSwitcher::new(directory, cx)),
+            profile,
             suspended_account: None,
         }
     }

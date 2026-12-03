@@ -1,4 +1,5 @@
 mod account_directory;
+mod account_profile;
 mod appearance_preference;
 mod appearance_preference_store;
 mod attachment_info;
@@ -11,6 +12,7 @@ mod conversation_drafts;
 mod conversation_timeline;
 mod direct_chat_error;
 mod display_label;
+mod display_name_edit;
 mod download_attachment_error;
 mod edit_message_error;
 mod encryption_recovery;
@@ -40,6 +42,7 @@ mod outgoing_text;
 mod password_authenticator;
 mod password_sign_in_error;
 mod password_sign_in_request;
+mod profile_error;
 mod reaction_error;
 mod reaction_summary;
 mod redact_message_error;
@@ -72,6 +75,7 @@ mod typing_notice_error;
 mod workspace;
 
 pub use account_directory::{AccountActivationFuture, AccountDirectory, SavedAccountsFuture};
+pub use account_profile::{AccountProfile, LoadDisplayNameFuture, SaveDisplayNameFuture};
 pub use appearance_preference::AppearancePreference;
 pub use appearance_preference_store::{
     AppearancePreferenceStore, AppearanceStorageFuture, AppearanceStorageUnavailable,
@@ -86,6 +90,7 @@ pub use conversation_drafts::ConversationDrafts;
 pub use conversation_timeline::ConversationTimeline;
 pub use direct_chat_error::DirectChatError;
 pub use display_label::member_label;
+pub use display_name_edit::DisplayNameEdit;
 pub use download_attachment_error::DownloadAttachmentError;
 pub use edit_message_error::EditMessageError;
 pub use encryption_recovery::{EncryptionRecovery, HistoryRecoveryFuture};
@@ -117,6 +122,7 @@ pub use outgoing_text::OutgoingText;
 pub use password_authenticator::{PasswordAuthenticator, PasswordSignInFuture};
 pub use password_sign_in_error::PasswordSignInError;
 pub use password_sign_in_request::PasswordSignInRequest;
+pub use profile_error::ProfileError;
 pub use reaction_error::ReactionError;
 pub use reaction_summary::ReactionSummary;
 pub use redact_message_error::RedactMessageError;

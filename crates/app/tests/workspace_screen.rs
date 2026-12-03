@@ -22,23 +22,24 @@ use matrix_workspace_client::{
     WorkspaceStatus, demo_presentation,
 };
 use matrix_workspace_core::{
-    AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
-    AppearanceStorageFuture, AppearanceStorageUnavailable, AttachmentInfo, AttachmentKind,
-    AuthenticatedAccount, ChannelCreationError, ChannelCreationFuture, ChannelJoinError,
-    ChannelJoinFuture, DirectChatError, DirectChatFuture, DownloadAttachmentError,
-    DownloadAttachmentFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
-    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
-    HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
-    HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
-    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, MarkRoomReadError, MarkRoomReadFuture, MatrixSpace, Message,
-    MessageEdit, MessageReaction, OutgoingAttachment, OutgoingMessageEdit,
-    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, ReactionError, ReactionFuture, RedactMessageError,
-    RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
-    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomHistoryPage, RoomInvitation, RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError,
-    RoomSyncFuture, RoomTimeline, RoomTimelineUpdate, RoomTypingUpdate, SavedAccountsFuture,
+    AccountActivationFuture, AccountDirectory, AccountProfile, AppearancePreference,
+    AppearancePreferenceStore, AppearanceStorageFuture, AppearanceStorageUnavailable,
+    AttachmentInfo, AttachmentKind, AuthenticatedAccount, ChannelCreationError,
+    ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture, DirectChatError, DirectChatFuture,
+    DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture, EditMessageError,
+    EditMessageFuture, EncryptionRecovery, GroupCreationError, GroupCreationFuture,
+    HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest, HomeserverDiscovery,
+    HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult,
+    InvitationError, InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LocalMatrixData,
+    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError,
+    MarkRoomReadFuture, MatrixSpace, Message, MessageEdit, MessageReaction, OutgoingAttachment,
+    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ProfileError, ReactionError,
+    ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
+    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
+    RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline,
+    RoomTimelineUpdate, RoomTypingUpdate, SaveDisplayNameFuture, SavedAccountsFuture,
     SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
     SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
     SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
@@ -1996,14 +1997,13 @@ fn open_restored_workspace(
     cx: &mut TestAppContext,
     room_access: Rc<dyn RoomAccess>,
 ) -> AnyWindowHandle {
-    open_restored_workspace_with_services(cx, room_access, None, None)
+    open_restored_workspace_with_services(cx, room_access, |services| services)
 }
 
 fn open_restored_workspace_with_services(
     cx: &mut TestAppContext,
     room_access: Rc<dyn RoomAccess>,
-    directory: Option<Rc<dyn AccountDirectory>>,
-    recovery: Option<Rc<dyn EncryptionRecovery>>,
+    configure: impl FnOnce(AccountSessionServices) -> AccountSessionServices,
 ) -> AnyWindowHandle {
     cx.update(gpui_kit::init);
     let (window, _) = cx.update(|cx| {
@@ -2017,20 +2017,10 @@ fn open_restored_workspace_with_services(
                     Some(room_access),
                     None,
                 );
-                let services = if let Some(directory) = directory {
-                    services.with_account_directory(directory)
-                } else {
-                    services
-                };
-                let services = if let Some(recovery) = recovery {
-                    services.with_encryption_recovery(recovery)
-                } else {
-                    services
-                };
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Ok(discovery_result())),
-                    services,
+                    configure(services),
                     Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
@@ -3973,7 +3963,9 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
         pending().await
     }));
 
-    let window = open_restored_workspace_with_services(cx, rooms, Some(directory), None);
+    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+        services.with_account_directory(directory)
+    });
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -4049,7 +4041,9 @@ fn opens_and_cancels_adding_an_account_from_narrow_navigation(cx: &mut TestAppCo
         accounts: vec![authenticated_account()],
         fail_next: Cell::new(false),
     });
-    let window = open_restored_workspace_with_services(cx, rooms, Some(directory), None);
+    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+        services.with_account_directory(directory)
+    });
     cx.simulate_window_resize(window, size(px(620.), px(780.)));
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
@@ -4087,6 +4081,159 @@ fn open_account_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
             .len(),
         1
     );
+}
+
+#[gpui_kit::test]
+fn profile_keeps_edits_on_failure_and_loads_each_accounts_display_name(cx: &mut TestAppContext) {
+    let first = authenticated_account();
+    let second =
+        AuthenticatedAccount::new("@other:second.test".into(), "https://second.test".into());
+    let directory = Rc::new(FixtureAccountDirectory {
+        accounts: vec![first.clone(), second.clone()],
+        fail_next: Cell::new(false),
+    });
+    let profile = Rc::new(FixtureProfile::default());
+    let rooms = room_requests([
+        Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture,
+        Box::pin(async { Ok(Vec::new()) }),
+    ]);
+    rooms.expected_accounts.borrow_mut().push(second.clone());
+    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+        services
+            .with_account_directory(directory)
+            .with_profile(profile.clone())
+    });
+    let open_profile = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        open_account_picker(window, cx);
+        let profile_item = window
+            .find_by_label("Edit profile")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(profile_item, cx);
+    };
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        open_profile(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("matrix-profile-error").is_some());
+        window.click("retry-matrix-profile", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Display name").value(),
+            Some("Original Profile")
+        );
+        assert_eq!(window.find_by_label("Display name").focused(), Some(true));
+        window.press("cmd-a", cx);
+        window.input("Updated Profile", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Display name").value(),
+            Some("Updated Profile")
+        );
+        assert!(window.try_find("matrix-profile-error").is_some());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        profile.saves.borrow().as_slice(),
+        &[
+            (first.clone(), Some("Updated Profile".into())),
+            (first.clone(), Some("Updated Profile".into()))
+        ]
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("edit-matrix-profile").is_none());
+        open_account_picker(window, cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        open_profile(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Display name").value(),
+            Some("Second Profile")
+        );
+        window.input("Cancelled", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("edit-matrix-profile").is_none());
+    })
+    .unwrap();
+    assert_eq!(
+        profile.loads.borrow().as_slice(),
+        &[first.clone(), first, second]
+    );
+    assert_eq!(profile.saves.borrow().len(), 2);
+}
+
+#[derive(Default)]
+struct FixtureProfile {
+    loads: RefCell<Vec<AuthenticatedAccount>>,
+    saves: RefCell<Vec<(AuthenticatedAccount, Option<String>)>>,
+}
+
+impl AccountProfile for FixtureProfile {
+    fn load_display_name(&self, account: AuthenticatedAccount) -> LoadDisplayNameFuture {
+        let mut loads = self.loads.borrow_mut();
+        let initial_failure = loads.is_empty();
+        let name = if account == authenticated_account() {
+            "Original Profile"
+        } else {
+            "Second Profile"
+        };
+        loads.push(account);
+        Box::pin(async move {
+            if initial_failure {
+                Err(ProfileError::RequestFailed)
+            } else {
+                Ok(Some(name.into()))
+            }
+        })
+    }
+
+    fn save_display_name(
+        &self,
+        account: AuthenticatedAccount,
+        update: DisplayNameEdit,
+    ) -> SaveDisplayNameFuture {
+        let mut saves = self.saves.borrow_mut();
+        let initial_failure = saves.is_empty();
+        saves.push((account, update.value().map(str::to_owned)));
+        Box::pin(async move {
+            if initial_failure {
+                Err(ProfileError::RequestFailed)
+            } else {
+                Ok(())
+            }
+        })
+    }
 }
 
 struct FixtureAccountDirectory {
@@ -4755,7 +4902,9 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
     let recovery = Rc::new(FixtureRecovery {
         attempts: Cell::new(0),
     });
-    let window = open_restored_workspace_with_services(cx, rooms, None, Some(recovery.clone()));
+    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+        services.with_encryption_recovery(recovery.clone())
+    });
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);

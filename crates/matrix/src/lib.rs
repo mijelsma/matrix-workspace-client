@@ -1,3 +1,4 @@
+mod account_profile;
 mod attachment_metadata;
 #[cfg(any(target_family = "wasm", test))]
 mod browser_session_persistence;

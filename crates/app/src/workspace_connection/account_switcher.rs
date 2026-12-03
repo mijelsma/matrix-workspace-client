@@ -60,6 +60,7 @@ impl WorkspaceConnection {
         let switcher = self.account_switcher.as_ref()?;
         let choices = switcher.choices.clone();
         let active = self.authenticated_account().cloned();
+        let has_profile = self.profile.is_some() && self.profile_account().is_some();
         let busy = switcher.busy()
             || self.sign_in_request.is_some()
             || self.sign_out_request.is_some()
@@ -118,6 +119,17 @@ impl WorkspaceConnection {
                             menu = menu
                                 .item(PopupMenuItem::new("Loading saved accounts").disabled(true));
                         }
+                    }
+                    if has_profile {
+                        let connection = connection.clone();
+                        menu = menu.item(PopupMenuItem::new("Edit profile").on_click(
+                            move |_, window: &mut Window, cx: &mut App| {
+                                let connection = connection.clone();
+                                window.defer(cx, move |window, cx| {
+                                    connection.update(cx, |view, cx| view.open_profile(window, cx));
+                                });
+                            },
+                        ));
                     }
                     let add_account = add_account.clone();
                     menu.item(

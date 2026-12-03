@@ -12,21 +12,23 @@ use std::sync::Mutex;
 
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
-    AccountActivationFuture, AccountDirectory, AuthenticatedAccount, ChannelCreationError,
-    ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture, DirectChatError, DirectChatFuture,
-    DownloadAttachmentError, DownloadAttachmentFuture, EditMessageError, EditMessageFuture,
-    EncryptionRecovery, GroupCreationError, GroupCreationFuture, HistoryRecoveryError,
-    HistoryRecoveryFuture, HistoryRecoveryRequest, InvitationError, InvitationFuture,
-    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    AccountActivationFuture, AccountDirectory, AccountProfile, AuthenticatedAccount,
+    ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
+    DirectChatError, DirectChatFuture, DisplayNameEdit, DownloadAttachmentError,
+    DownloadAttachmentFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
+    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
+    HistoryRecoveryRequest, InvitationError, InvitationFuture, InvitationResponse,
+    LoadDisplayNameFuture, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
     LocalMatrixDataStatusFuture, MarkRoomReadError, MarkRoomReadFuture, OutgoingAttachment,
     OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
     PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
-    ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
-    RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SavedAccountsFuture,
-    SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
-    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError, SignOutFuture,
-    SignOutOutcome, TypingNoticeError, TypingNoticeFuture,
+    ProfileError, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
+    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
+    SaveDisplayNameFuture, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture,
+    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome, TypingNoticeError,
+    TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -35,6 +37,7 @@ use crate::BrowserSessionPersistence as PlatformSessionPersistence;
 use crate::NativeSessionPersistence as PlatformSessionPersistence;
 use crate::{
     PersistentClientError, PersistentMatrixClient,
+    account_profile::{load_display_name, save_display_name},
     create_channel::create_channel,
     create_group::create_group,
     direct_chat::open_direct_chat,
@@ -261,6 +264,32 @@ impl AccountDirectory for MatrixAccountSession {
             Ok(account)
         };
         run_sdk_operation(operation, SessionRestoreError::RestoreFailed)
+    }
+}
+
+impl AccountProfile for MatrixAccountSession {
+    fn load_display_name(&self, account: AuthenticatedAccount) -> LoadDisplayNameFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(ProfileError::AccountUnavailable)?;
+            load_display_name(client).await
+        };
+        run_sdk_operation(operation, ProfileError::RequestFailed)
+    }
+
+    fn save_display_name(
+        &self,
+        account: AuthenticatedAccount,
+        update: DisplayNameEdit,
+    ) -> SaveDisplayNameFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(ProfileError::AccountUnavailable)?;
+            save_display_name(client, update).await
+        };
+        run_sdk_operation(operation, ProfileError::RequestFailed)
     }
 }
 
@@ -1080,6 +1109,103 @@ mod tests {
             .expect("restore saved SSO session")
             .expect("saved account");
         assert_eq!(restored, account);
+    }
+
+    #[tokio::test]
+    async fn saves_and_clears_the_active_account_display_name() {
+        use wiremock::matchers::body_json;
+
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+        let account = session.authenticate(request).await.expect("mock login");
+        let profile = "/_matrix/client/v3/profile/@alice:example.org/displayname";
+        Mock::given(method("GET"))
+            .and(path(profile))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"displayname":"Alice Chen"})),
+            )
+            .expect(1)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(profile))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"displayname":null})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(profile))
+            .and(body_json(
+                serde_json::json!({"displayname":"Alice Workspace"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(profile))
+            .and(body_json(serde_json::json!({})))
+            .respond_with(ResponseTemplate::new(400).set_body_json(
+                serde_json::json!({"errcode":"M_BAD_JSON","error":"Expected a string"}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(profile))
+            .and(body_json(serde_json::json!({"displayname":""})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert_eq!(
+            session
+                .load_display_name(account.clone())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("Alice Chen")
+        );
+        let inactive = AuthenticatedAccount::new(
+            account.user_id().to_owned(),
+            "https://different.example.org".into(),
+        );
+        assert_eq!(
+            session.load_display_name(inactive.clone()).await,
+            Err(ProfileError::AccountUnavailable)
+        );
+        assert_eq!(
+            session
+                .save_display_name(inactive, DisplayNameEdit::parse("Wrong account").unwrap())
+                .await,
+            Err(ProfileError::AccountUnavailable)
+        );
+        session
+            .save_display_name(
+                account.clone(),
+                DisplayNameEdit::parse("Alice Workspace").unwrap(),
+            )
+            .await
+            .unwrap();
+        session
+            .save_display_name(account.clone(), DisplayNameEdit::parse("").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(session.load_display_name(account).await.unwrap(), None);
     }
 
     #[tokio::test]
