@@ -48,6 +48,20 @@ impl PersistentDrafts {
         self.reader = None;
     }
 
+    pub(super) fn reload_blocker(&self) -> Option<&'static str> {
+        if self.writer.is_some() || !self.pending.is_empty() {
+            Some("Saving drafts…")
+        } else if self
+            .failures
+            .values()
+            .any(|failure| matches!(failure, DraftFailure::Save(_)))
+        {
+            Some("A draft couldn’t be saved. Save or copy it before reloading.")
+        } else {
+            None
+        }
+    }
+
     fn has_unsaved_edit(&self, scope: &DraftScope) -> bool {
         self.writer
             .as_ref()

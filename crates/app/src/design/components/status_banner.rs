@@ -61,6 +61,12 @@ pub fn status_banner(
             "!",
             "Couldn’t update the reaction",
         ),
+        WorkspaceStatus::UpdateAvailable => (
+            palette.accent_soft,
+            palette.accent,
+            "↑",
+            "A Summit update is available",
+        ),
     };
 
     div()

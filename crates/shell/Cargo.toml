@@ -31,7 +31,11 @@ epaint_default_fonts.workspace = true
 js-sys = "=0.3.107"
 wasm-bindgen.workspace = true
 wasm-bindgen-futures = "=0.4.80"
-web-sys = { workspace = true, features = ["Location", "Notification", "NotificationPermission", "UrlSearchParams"] }
+web-sys = { workspace = true, features = [
+    "AbortSignal", "Location", "Notification", "NotificationPermission", "Request",
+    "RequestCache", "RequestCredentials", "RequestInit", "RequestMode", "RequestRedirect",
+    "Response", "UrlSearchParams",
+] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

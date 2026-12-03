@@ -24,6 +24,7 @@ mod room_invitations;
 mod space_navigation;
 mod timeline_layout;
 mod typing_presence;
+mod workspace_reload;
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -70,6 +71,7 @@ use live_rooms::LiveRooms;
 pub use preferences::OpenPreferences;
 use space_navigation::SpaceNavigation;
 use timeline_layout::TimelineRowLayout;
+use workspace_reload::WorkspaceReload;
 
 pub struct WorkspaceScreen {
     appearance: Entity<AppearanceSettings>,
@@ -98,6 +100,7 @@ pub struct WorkspaceScreen {
     connection: Option<Entity<WorkspaceConnection>>,
     conversation_notifications: Option<Entity<ConversationNotifications>>,
     live_rooms: Option<LiveRooms>,
+    reload: Option<WorkspaceReload>,
 }
 
 impl WorkspaceScreen {
@@ -251,6 +254,7 @@ impl WorkspaceScreen {
             connection,
             conversation_notifications,
             live_rooms,
+            reload: None,
         }
     }
 
@@ -899,6 +903,7 @@ impl Render for WorkspaceScreen {
                 window.is_window_active(),
                 palette,
             ))
+            .children(self.reload_notice(palette, cx))
             .child(content)
     }
 }

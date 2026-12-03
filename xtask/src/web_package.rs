@@ -21,6 +21,8 @@ Install Trunk with `cargo install trunk --version {TRUNK_VERSION} --locked` and 
 WASM target with `rustup target add wasm32-unknown-unknown`.
 Extract the archive into a static HTTPS server directory at the chosen base
 path; serve index.html and assets there, with application/wasm for WASM.
+Revalidate index.html and candidate.json, and upload hashed assets before
+switching those two files to the new build.
 This command does not publish or deploy anything."
     )
 }
@@ -60,6 +62,8 @@ pub(super) fn run(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Erro
             .current_dir(source.path())
             .env_remove("CARGO")
             .env_remove("RUSTUP_TOOLCHAIN")
+            .env("SUMMIT_WEB_COMMIT", &revision)
+            .env("SUMMIT_WEB_BASE_PATH", &base_path)
             .env("CARGO_TARGET_DIR", repository.join("target")),
     )?;
     // Trunk keeps its build lock next to the assets. The private staging

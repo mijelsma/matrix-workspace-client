@@ -8,6 +8,7 @@ pub enum WorkspaceStatus {
     ReactionDenied,
     ReactionFailed,
     StorageUnavailable,
+    UpdateAvailable,
 }
 
 impl WorkspaceStatus {

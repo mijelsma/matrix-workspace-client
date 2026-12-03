@@ -2417,6 +2417,7 @@ type SavedDrafts = Rc<RefCell<HashMap<(AuthenticatedAccount, String), Conversati
 struct FixtureDraftStore {
     drafts: SavedDrafts,
     next_read: RefCell<Option<LoadDraftFuture>>,
+    next_write: RefCell<Option<SaveDraftFuture>>,
     write_error: Cell<Option<DraftStorageError>>,
 }
 
@@ -2435,6 +2436,9 @@ impl ConversationDraftStore for FixtureDraftStore {
         room_id: String,
         draft: ConversationDraft,
     ) -> SaveDraftFuture {
+        if let Some(write) = self.next_write.borrow_mut().take() {
+            return write;
+        }
         if let Some(error) = self.write_error.get() {
             return Box::pin(async move { Err(error) });
         }
@@ -2449,6 +2453,127 @@ impl ConversationDraftStore for FixtureDraftStore {
             Ok(())
         })
     }
+}
+
+#[gpui_kit::test]
+fn reload_waits_for_draft_writes_and_never_reloads_automatically(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let store = Rc::new(FixtureDraftStore::default());
+    let window = open_restored_workspace_with_services(cx, adapter, |services| {
+        services.with_draft_store(store.clone())
+    });
+    let changed = Rc::new(Cell::new(Some(false)));
+    let reloads = Rc::new(Cell::new(0));
+    cx.update_window(window, |_, window, cx| {
+        gpui_kit::base::Root::read(window, cx)
+            .view()
+            .clone()
+            .downcast::<WorkspaceScreen>()
+            .ok()
+            .unwrap()
+            .update(cx, |screen, cx| {
+                let changed = changed.clone();
+                let reloads = reloads.clone();
+                screen.watch_for_update(
+                    move || std::future::ready(changed.get()),
+                    move || {
+                        reloads.set(reloads.get() + 1);
+                        false
+                    },
+                    cx,
+                );
+            });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let ready = Rc::new(Cell::new(false));
+    let waker = Rc::new(RefCell::new(None::<Waker>));
+    store.write_error.set(Some(DraftStorageError::Unavailable));
+    *store.next_write.borrow_mut() = Some(Box::pin(poll_fn({
+        let ready = ready.clone();
+        let waker = waker.clone();
+        move |cx| {
+            if ready.get() {
+                Poll::Ready(Err(DraftStorageError::Unavailable))
+            } else {
+                *waker.borrow_mut() = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    })));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("reload-summit").is_none());
+        window.click(("room", 0usize), cx);
+        window.render_frame(cx);
+        let editor = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(editor, cx);
+        window.input("Unsent update fixture", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        waker.borrow().is_some(),
+        "the test draft write should be pending"
+    );
+    changed.set(Some(true));
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("reload-summit").is_some());
+        assert!(window.try_find_by_label("Saving drafts…").is_some());
+        window.click("reload-summit", cx);
+    })
+    .unwrap();
+    assert_eq!(reloads.get(), 0);
+    ready.set(true);
+    waker.borrow_mut().take().unwrap().wake();
+    cx.run_until_parked();
+    cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find_by_label("A draft couldn’t be saved. Save or copy it before reloading.")
+                .is_some()
+        );
+        window.click("reload-summit", cx);
+        store.write_error.set(None);
+        let editor = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(editor, cx);
+        window.input(" safely", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(reloads.get(), 0);
+    assert_eq!(
+        store.drafts.borrow()[&(authenticated_account(), joined_channel().id)].text,
+        "Unsent update fixture safely",
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("reload-summit", cx);
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Retry reload").is_some());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Unsent update fixture safely")
+        );
+    })
+    .unwrap();
+    assert_eq!(reloads.get(), 1);
 }
 
 #[gpui_kit::test]

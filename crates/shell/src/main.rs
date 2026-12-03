@@ -7,6 +7,8 @@ mod appearance_store;
 mod browser_message_alerts;
 #[cfg(target_family = "wasm")]
 mod browser_storage;
+#[cfg(target_family = "wasm")]
+mod browser_updates;
 #[cfg(target_os = "macos")]
 mod macos_message_alerts;
 #[cfg(target_os = "macos")]
@@ -144,6 +146,8 @@ fn run(launch: LaunchOptions) {
                         })
                     })
                     .expect("failed to open the workspace");
+                    #[cfg(target_family = "wasm")]
+                    browser_updates::connect(&opened.1, cx);
                     connect_preferences_menu(opened, cx);
                 }
             }
