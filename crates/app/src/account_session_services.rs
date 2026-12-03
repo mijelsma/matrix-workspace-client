@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use matrix_workspace_core::{
-    LocalMatrixData, PasswordAuthenticator, RoomAccess, SessionRestorer, SessionSignOut,
-    SsoAuthenticator,
+    AccountDirectory, LocalMatrixData, PasswordAuthenticator, RoomAccess, SessionRestorer,
+    SessionSignOut, SsoAuthenticator,
 };
 
 /// Application ports used by the account-session area of the workspace.
@@ -13,6 +13,7 @@ pub struct AccountSessionServices {
     pub(crate) session_sign_out: Rc<dyn SessionSignOut>,
     pub(crate) local_matrix_data: Rc<dyn LocalMatrixData>,
     pub(crate) room_access: Option<Rc<dyn RoomAccess>>,
+    pub(crate) account_directory: Option<Rc<dyn AccountDirectory>>,
 }
 
 impl AccountSessionServices {
@@ -31,6 +32,12 @@ impl AccountSessionServices {
             session_sign_out,
             local_matrix_data,
             room_access,
+            account_directory: None,
         }
+    }
+
+    pub fn with_account_directory(mut self, directory: Rc<dyn AccountDirectory>) -> Self {
+        self.account_directory = Some(directory);
+        self
     }
 }

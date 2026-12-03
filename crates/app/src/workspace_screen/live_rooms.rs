@@ -1,4 +1,4 @@
-use std::{rc::Rc, time::Duration};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
     App, ClickEvent, Context, Entity, IntoElement, ScrollHandle, ScrollStrategy, Subscription,
@@ -24,7 +24,15 @@ pub(super) struct LiveRooms {
     request_id: u64,
     sync: Option<Task<()>>,
     pub(super) sync_status: Option<WorkspaceStatus>,
+    inactive_workspaces: HashMap<AuthenticatedAccount, InactiveWorkspace>,
+    resume_room: Option<String>,
     _observe_account: Subscription,
+}
+
+struct InactiveWorkspace {
+    selected_room: Option<String>,
+    drafts: ConversationDrafts,
+    delivery: MessageDelivery,
 }
 
 enum LoadPhase {
@@ -55,6 +63,8 @@ impl LiveRooms {
             request_id: 0,
             sync: None,
             sync_status: None,
+            inactive_workspaces: HashMap::new(),
+            resume_room: None,
             _observe_account: observe_account,
         }
     }
@@ -89,23 +99,52 @@ impl WorkspaceScreen {
         if live.account == account {
             return;
         }
+        if let Some(previous) = live.account.take() {
+            if account.is_some() {
+                let selected_room = self.workspace.selected_room().map(|room| room.id.clone());
+                if let Some(room_id) = &selected_room {
+                    self.drafts
+                        .remember(room_id.clone(), self.composer.read(cx).value().to_string());
+                }
+                live.delivery.interrupt();
+                live.inactive_workspaces.insert(
+                    previous,
+                    InactiveWorkspace {
+                        selected_room,
+                        drafts: std::mem::take(&mut self.drafts),
+                        delivery: std::mem::take(&mut live.delivery),
+                    },
+                );
+            } else {
+                live.inactive_workspaces.remove(&previous);
+            }
+        }
+        let resume = account
+            .as_ref()
+            .and_then(|account| live.inactive_workspaces.remove(account));
         live.account = account;
         live.phase = LoadPhase::Idle;
         live.sync = None;
         live.sync_status = None;
         live.history.clear();
         live.delivery = MessageDelivery::default();
+        live.resume_room = None;
         self.workspace.replace_rooms(Vec::new());
         self.drafts = ConversationDrafts::default();
+        if let Some(resume) = resume {
+            live.resume_room = resume.selected_room;
+            live.delivery = resume.delivery;
+            self.drafts = resume.drafts;
+        }
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.sidebar_scroll = ScrollHandle::new();
         self.narrow_navigation.set_open(false, window, cx);
-        self.load_live_rooms(cx);
+        self.load_live_rooms(window, cx);
         cx.notify();
     }
 
-    fn load_live_rooms(&mut self, cx: &mut Context<Self>) {
+    fn load_live_rooms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(live) = &mut self.live_rooms else {
             return;
         };
@@ -115,9 +154,9 @@ impl WorkspaceScreen {
         let source = live.source.clone();
         live.request_id = live.request_id.wrapping_add(1);
         let request_id = live.request_id;
-        let task = cx.spawn(async move |screen, cx| {
+        let task = cx.spawn_in(window, async move |screen, cx| {
             let result = source.load_joined_rooms(account.clone()).await;
-            let _ = screen.update(cx, |screen, cx| {
+            let _ = screen.update_in(cx, |screen, window, cx| {
                 // Account notifications and task completion can arrive in either order.
                 if screen.active_account(cx) != Some(&account) {
                     return;
@@ -137,6 +176,9 @@ impl WorkspaceScreen {
                     Err(error) => LoadPhase::Failed(error),
                 };
                 if matches!(live.phase, LoadPhase::Ready) {
+                    if let Some(room) = live.resume_room.take() {
+                        screen.select_room(room, window, cx);
+                    }
                     screen.start_room_updates(account, request_id, cx);
                 }
                 cx.notify();
@@ -241,8 +283,8 @@ impl WorkspaceScreen {
                 retry: Button::new("retry-joined-rooms")
                     .label("Retry")
                     .accessibility_label("Retry loading channels")
-                    .on_click(cx.listener(|screen, _: &ClickEvent, _, cx| {
-                        screen.load_live_rooms(cx);
+                    .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
+                        screen.load_live_rooms(window, cx);
                         cx.notify();
                     }))
                     .into_any_element(),

@@ -21,17 +21,18 @@ use matrix_workspace_client::{
     WorkspaceStatus, demo_presentation,
 };
 use matrix_workspace_core::{
-    AppearancePreference, AppearancePreferenceStore, AppearanceStorageFuture,
-    AppearanceStorageUnavailable, AuthenticatedAccount, HomeserverDiscovery,
-    HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult,
-    JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, Message, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomHistoryError, RoomHistoryFuture,
-    RoomHistoryPage, RoomSyncError, RoomSyncFuture, RoomTimelineUpdate, SendTextError,
-    SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut,
-    SignInCapabilities, SignInProvider, SignOutError, SignOutFuture, SignOutOutcome,
-    SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome, WorkspaceSnapshot,
+    AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
+    AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount,
+    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
+    HomeserverDiscoveryResult, JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData,
+    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, Message,
+    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomHistoryError,
+    RoomHistoryFuture, RoomHistoryPage, RoomSyncError, RoomSyncFuture, RoomTimelineUpdate,
+    SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
+    SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
+    WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -1972,23 +1973,35 @@ fn open_restored_workspace(
     cx: &mut TestAppContext,
     room_access: Rc<dyn RoomAccess>,
 ) -> AnyWindowHandle {
+    open_restored_workspace_with_accounts(cx, room_access, None)
+}
+
+fn open_restored_workspace_with_accounts(
+    cx: &mut TestAppContext,
+    room_access: Rc<dyn RoomAccess>,
+    directory: Option<Rc<dyn AccountDirectory>>,
+) -> AnyWindowHandle {
     cx.update(gpui_kit::init);
     let (window, _) = cx.update(|cx| {
         gpui_kit::open_window(window_options(1180., 780.), cx, |window, cx| {
             cx.new(|cx| {
+                let services = AccountSessionServices::new(
+                    fixed_authenticator(Ok(authenticated_account())),
+                    fixed_session_restorer(Ok(Some(authenticated_account()))),
+                    fixed_session_sign_out(Ok(SignOutOutcome::new(RemoteSignOutStatus::Confirmed))),
+                    no_local_matrix_data(),
+                    Some(room_access),
+                    None,
+                );
+                let services = if let Some(directory) = directory {
+                    services.with_account_directory(directory)
+                } else {
+                    services
+                };
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Ok(discovery_result())),
-                    AccountSessionServices::new(
-                        fixed_authenticator(Ok(authenticated_account())),
-                        fixed_session_restorer(Ok(Some(authenticated_account()))),
-                        fixed_session_sign_out(Ok(SignOutOutcome::new(
-                            RemoteSignOutStatus::Confirmed,
-                        ))),
-                        no_local_matrix_data(),
-                        Some(room_access),
-                        None,
-                    ),
+                    services,
                     Rc::new(TestAppearanceStore::default()),
                     window,
                     cx,
@@ -2378,17 +2391,198 @@ fn reconnects_with_the_draft_and_cancels_live_sync_on_sign_out(cx: &mut TestAppC
     assert!(cancelled.get());
 }
 
+#[gpui_kit::test]
+fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut TestAppContext) {
+    let first = authenticated_account();
+    let second =
+        AuthenticatedAccount::new("@bob:second.test".into(), "https://second.test/".into());
+    let directory = Rc::new(FixtureAccountDirectory {
+        accounts: vec![first.clone(), second.clone()],
+        fail_next: Cell::new(true),
+    });
+    let rooms = room_requests([
+        Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture,
+        Box::pin(async {
+            Ok(vec![Room::new(
+                "!other:second.test",
+                "other",
+                "",
+                0,
+                Vec::new(),
+            )])
+        }),
+        Box::pin(async { Ok(vec![joined_channel()]) }),
+    ]);
+    rooms.expected_accounts.borrow_mut().push(second);
+    for id in [
+        "!studio:example.org",
+        "!other:second.test",
+        "!studio:example.org",
+    ] {
+        rooms
+            .history
+            .borrow_mut()
+            .push_back((id, Box::pin(async { Ok(RoomHistoryPage::default()) })));
+    }
+    let cancelled = Rc::new(Cell::new(false));
+    let signal = DropSignal(cancelled.clone());
+    rooms.updates.borrow_mut().push_back(Box::pin(async move {
+        let _signal = signal;
+        pending().await
+    }));
+
+    let window = open_restored_workspace_with_accounts(cx, rooms, Some(directory));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(composer, cx);
+        window.input("First account draft", cx);
+        open_account_picker(window, cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("account-activation-failed").is_some());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("First account draft")
+        );
+        assert!(!cancelled.get());
+        open_account_picker(window, cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cancelled.get());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("account-activation-failed").is_none());
+        assert!(window.find_all_by_label("Message #studio").is_empty());
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Message #other").value(), Some(""));
+        open_account_picker(window, cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("First account draft")
+        );
+        assert!(window.find_all_by_label("Message #other").is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn opens_and_cancels_adding_an_account_from_narrow_navigation(cx: &mut TestAppContext) {
+    let rooms = room_requests([Box::pin(async { Ok(Vec::new()) }) as JoinedRoomsFuture]);
+    let directory = Rc::new(FixtureAccountDirectory {
+        accounts: vec![authenticated_account()],
+        fail_next: Cell::new(false),
+    });
+    let window = open_restored_workspace_with_accounts(cx, rooms, Some(directory));
+    cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-channel-navigation", cx);
+        window.render_frame(cx);
+        open_account_picker(window, cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Matrix homeserver").focused(),
+            Some(true)
+        );
+        assert!(window.try_find("conversation-sidebar").is_none());
+        window.click("cancel-add-account", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("homeserver-input").is_none());
+        assert_eq!(window.find("open-channel-navigation").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+fn open_account_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    window.click("workspace-account-menu", cx);
+    window.render_frame(cx);
+    assert_eq!(
+        window
+            .find_all_by_label("Sign in to another homeserver")
+            .len(),
+        1
+    );
+}
+
+struct FixtureAccountDirectory {
+    accounts: Vec<AuthenticatedAccount>,
+    fail_next: Cell<bool>,
+}
+
+impl AccountDirectory for FixtureAccountDirectory {
+    fn saved_accounts(&self) -> SavedAccountsFuture {
+        let accounts = self.accounts.clone();
+        Box::pin(async move { Ok(accounts) })
+    }
+
+    fn activate_account(&self, account: AuthenticatedAccount) -> AccountActivationFuture {
+        assert!(self.accounts.contains(&account));
+        let fail = self.fail_next.replace(false);
+        Box::pin(async move {
+            if fail {
+                Err(SessionRestoreError::RestoreFailed)
+            } else {
+                Ok(account)
+            }
+        })
+    }
+}
+
 struct RoomRequests {
     rooms: RefCell<VecDeque<JoinedRoomsFuture>>,
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
     sends: RefCell<VecDeque<SendTextFuture>>,
     sent: RefCell<Vec<OutgoingText>>,
     updates: RefCell<VecDeque<RoomSyncFuture>>,
+    expected_accounts: RefCell<Vec<AuthenticatedAccount>>,
 }
 
 impl RoomAccess for RoomRequests {
     fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture {
-        assert_eq!(account, authenticated_account());
+        assert!(self.expected_accounts.borrow().contains(&account));
         self.rooms
             .borrow_mut()
             .pop_front()
@@ -2400,7 +2594,7 @@ impl RoomAccess for RoomRequests {
         account: AuthenticatedAccount,
         room_id: String,
     ) -> RoomHistoryFuture {
-        assert_eq!(account, authenticated_account());
+        assert!(self.expected_accounts.borrow().contains(&account));
         match self.history.borrow_mut().pop_front() {
             Some((expected_room, result)) => {
                 assert_eq!(room_id, expected_room);
@@ -2411,7 +2605,7 @@ impl RoomAccess for RoomRequests {
     }
 
     fn send_text(&self, account: AuthenticatedAccount, request: OutgoingText) -> SendTextFuture {
-        assert_eq!(account, authenticated_account());
+        assert!(self.expected_accounts.borrow().contains(&account));
         self.sent.borrow_mut().push(request);
         self.sends
             .borrow_mut()
@@ -2420,7 +2614,7 @@ impl RoomAccess for RoomRequests {
     }
 
     fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture {
-        assert_eq!(account, authenticated_account());
+        assert!(self.expected_accounts.borrow().contains(&account));
         self.updates
             .borrow_mut()
             .pop_front()
@@ -2435,6 +2629,7 @@ fn room_requests(requests: impl IntoIterator<Item = JoinedRoomsFuture>) -> Rc<Ro
         sends: RefCell::default(),
         sent: RefCell::default(),
         updates: RefCell::default(),
+        expected_accounts: RefCell::new(vec![authenticated_account()]),
     })
 }
 

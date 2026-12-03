@@ -20,6 +20,7 @@ pub type SelectRoom = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 pub(crate) struct SidebarLayout {
     pub(crate) back: Option<AnyElement>,
+    pub(crate) workspace_control: Option<AnyElement>,
     pub(crate) palette: Palette,
     pub(crate) scroll: ScrollHandle,
 }
@@ -35,6 +36,7 @@ pub(crate) fn conversation_sidebar(
 ) -> impl IntoElement {
     let SidebarLayout {
         back,
+        workspace_control,
         palette,
         scroll,
     } = layout;
@@ -67,7 +69,7 @@ pub(crate) fn conversation_sidebar(
                 .justify_between()
                 .border_b_1()
                 .border_color(rgb(palette.nav_hover))
-                .child(
+                .child(workspace_control.unwrap_or_else(|| {
                     div()
                         .min_w(px(0.))
                         .flex()
@@ -84,11 +86,9 @@ pub(crate) fn conversation_sidebar(
                                 .text_size(px(typography::SECTION))
                                 .text_color(rgb(palette.nav_muted))
                                 .child(subtitle)
-                        })),
-                )
-                .when(!fills_window, |header| {
-                    header.child(div().text_color(rgb(palette.nav_muted)).child("⌄"))
-                })
+                        }))
+                        .into_any_element()
+                }))
                 .children(back),
         )
         .child(

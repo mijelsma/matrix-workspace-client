@@ -1,11 +1,13 @@
+mod account_switcher;
+
 use std::{future::Future, rc::Rc};
 
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, Task, Window,
-    component::{ActiveTheme as _, input::InputState},
+    Context, Entity, IntoElement, Render, Task, TestSupportExt as _, Window,
+    component::{ActiveTheme as _, button::Button, input::InputState},
     div,
     prelude::*,
-    px,
+    px, rgb,
 };
 use matrix_workspace_core::{
     AuthenticatedAccount, HomeserverDiscovery, LocalMatrixData, LocalMatrixDataError,
@@ -21,11 +23,12 @@ use crate::{
             AccountSessionActions, AccountSessionPanelConfig, LocalDataAction,
             SubmitPasswordSignIn, SubmitSignOut, account_session_panel, homeserver_connection,
         },
-        tokens::{breakpoint, color},
+        tokens::{breakpoint, color, space, typography},
     },
     homeserver_connection_state::HomeserverConnectionState,
     local_matrix_data_state::LocalMatrixDataState,
 };
+use account_switcher::AccountSwitcher;
 
 pub(crate) struct WorkspaceConnection {
     homeserver_discovery: Rc<dyn HomeserverDiscovery>,
@@ -47,6 +50,8 @@ pub(crate) struct WorkspaceConnection {
     local_data_removal_request: Option<Task<()>>,
     sign_in_request: Option<Task<()>>,
     sign_in_request_id: u64,
+    account_switcher: Option<AccountSwitcher>,
+    suspended_account: Option<AuthenticatedAccount>,
 }
 
 impl WorkspaceConnection {
@@ -62,6 +67,7 @@ impl WorkspaceConnection {
             session_restorer,
             session_sign_out,
             local_matrix_data,
+            account_directory,
             ..
         } = account_session_services;
         let homeserver_input = cx.new(|cx| {
@@ -89,6 +95,7 @@ impl WorkspaceConnection {
                     Ok(LocalMatrixDataStatus::Available) => LocalMatrixDataState::Available,
                     Err(error) => LocalMatrixDataState::RemovalFailed(error),
                 };
+                connection.refresh_saved_accounts(cx);
                 cx.notify();
             });
         }));
@@ -112,6 +119,9 @@ impl WorkspaceConnection {
             local_data_removal_request: None,
             sign_in_request: None,
             sign_in_request_id: 0,
+            account_switcher: account_directory
+                .map(|directory| AccountSwitcher::new(directory, cx)),
+            suspended_account: None,
         }
     }
 
@@ -119,7 +129,7 @@ impl WorkspaceConnection {
         match &self.account_session_state {
             AccountSessionState::Authenticated(account)
             | AccountSessionState::SignOutFailed(account, _) => Some(account),
-            _ => None,
+            _ => self.suspended_account.as_ref(),
         }
     }
 
@@ -258,6 +268,10 @@ impl WorkspaceConnection {
                     return;
                 }
                 connection.sign_in_request = None;
+                if matches!(result, AccountSessionState::Authenticated(_)) {
+                    connection.suspended_account = None;
+                    connection.refresh_saved_accounts(cx);
+                }
                 connection.account_session_state = result;
                 cx.notify();
             });
@@ -265,18 +279,27 @@ impl WorkspaceConnection {
     }
 
     fn can_start_sign_in(&self) -> bool {
-        matches!(
-            self.account_session_state,
-            AccountSessionState::Idle
-                | AccountSessionState::SignedOut(_)
-                | AccountSessionState::PasswordFailed(_)
-                | AccountSessionState::SsoFailed(_)
-                | AccountSessionState::RestoreFailed(_)
-        )
+        !self
+            .account_switcher
+            .as_ref()
+            .is_some_and(AccountSwitcher::busy)
+            && matches!(
+                self.account_session_state,
+                AccountSessionState::Idle
+                    | AccountSessionState::SignedOut(_)
+                    | AccountSessionState::PasswordFailed(_)
+                    | AccountSessionState::SsoFailed(_)
+                    | AccountSessionState::RestoreFailed(_)
+            )
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
-        if self.sign_out_request.is_some() {
+        if self.sign_out_request.is_some()
+            || self
+                .account_switcher
+                .as_ref()
+                .is_some_and(AccountSwitcher::busy)
+        {
             return;
         }
         let account = match &self.account_session_state {
@@ -299,6 +322,7 @@ impl WorkspaceConnection {
                 connection.sign_out_request = None;
                 connection.account_session_state = match result {
                     Ok(outcome) => {
+                        connection.refresh_saved_accounts(cx);
                         connection.local_matrix_data_state = match local_data_result
                             .unwrap_or(Err(LocalMatrixDataError::StorageUnavailable))
                         {
@@ -465,6 +489,44 @@ impl Render for WorkspaceConnection {
             .flex()
             .flex_col()
             .flex_shrink_0()
+            .when(
+                self.account_switcher
+                    .as_ref()
+                    .is_some_and(|switcher| switcher.activation_failed),
+                |pane| {
+                    pane.child(
+                        div()
+                            .id("account-activation-failed")
+                            .test_support()
+                            .aria_label("Could not open that Matrix account")
+                            .px(px(space::LG))
+                            .py(px(space::SM))
+                            .bg(rgb(palette.danger_soft))
+                            .text_color(rgb(palette.danger))
+                            .text_size(px(typography::META))
+                            .child("Could not open that Matrix account"),
+                    )
+                },
+            )
+            .when(self.suspended_account.is_some(), |pane| {
+                pane.child(
+                    div()
+                        .px(px(space::LG))
+                        .py(px(space::SM))
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child("Sign in to another homeserver")
+                        .child(
+                            Button::new("cancel-add-account")
+                                .compact()
+                                .label("Cancel")
+                                .on_click(cx.listener(|connection, _, window, cx| {
+                                    connection.cancel_add_account(window, cx)
+                                })),
+                        ),
+                )
+            })
             .when(
                 !session_restoring && !session_account_active && !local_data_action_active,
                 |pane| {

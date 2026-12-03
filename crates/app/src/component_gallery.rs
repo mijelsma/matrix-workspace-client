@@ -225,6 +225,7 @@ impl Render for ComponentGallery {
                         no_op,
                         SidebarLayout {
                             back: None,
+                            workspace_control: None,
                             palette,
                             scroll: self.sidebar_scroll.clone(),
                         },

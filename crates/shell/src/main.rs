@@ -93,9 +93,10 @@ fn run(launch: LaunchOptions) {
                                     account_session.clone(),
                                     account_session.clone(),
                                     account_session.clone(),
-                                    Some(account_session),
+                                    Some(account_session.clone()),
                                     sso_authenticator,
-                                ),
+                                )
+                                .with_account_directory(account_session),
                                 appearance_store,
                                 window,
                                 cx,

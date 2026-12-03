@@ -14,12 +14,18 @@ impl ConversationDrafts {
         previous_text: String,
         next_room: &str,
     ) -> String {
-        if let Some(room) = previous_room
-            && !previous_text.is_empty()
-        {
-            self.inactive.insert(room, previous_text);
+        if let Some(room) = previous_room {
+            self.remember(room, previous_text);
         }
         self.inactive.remove(next_room).unwrap_or_default()
+    }
+
+    pub fn remember(&mut self, room_id: String, text: String) {
+        if text.is_empty() {
+            self.inactive.remove(&room_id);
+        } else {
+            self.inactive.insert(room_id, text);
+        }
     }
 
     pub fn clear_sent(&mut self, room_id: &str, body: &str) {

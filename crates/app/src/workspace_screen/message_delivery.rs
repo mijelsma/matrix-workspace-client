@@ -13,9 +13,21 @@ pub(super) struct MessageDelivery {
 }
 
 struct PendingSend {
-    room_id: String,
-    transaction_id: String,
+    request: OutgoingText,
     _task: Task<()>,
+}
+
+impl MessageDelivery {
+    pub(super) fn interrupt(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            // The server might have accepted a send whose reply was cancelled.
+            // A retry must reuse the original Matrix transaction ID.
+            self.failed.insert(
+                pending.request.room_id().to_owned(),
+                (pending.request, SendTextError::RequestFailed),
+            );
+        }
+    }
 }
 
 impl WorkspaceScreen {
@@ -26,7 +38,7 @@ impl WorkspaceScreen {
     ) -> Option<ComposerSubmission> {
         let delivery = &self.current_live_rooms(cx)?.delivery;
         let state = match &delivery.pending {
-            Some(pending) if pending.room_id == room_id => ComposerDelivery::Sending,
+            Some(pending) if pending.request.room_id() == room_id => ComposerDelivery::Sending,
             _ => delivery
                 .failed
                 .get(room_id)
@@ -73,7 +85,7 @@ impl WorkspaceScreen {
         let Some(request) = request else { return };
         live.delivery.failed.remove(&room_id);
         let source = live.source.clone();
-        let transaction_id = request.transaction_id().to_owned();
+        let pending_request = request.clone();
         let task = cx.spawn_in(window, async move |screen, cx| {
             let result = source.send_text(account.clone(), request.clone()).await;
             let _ = screen.update_in(cx, |screen, window, cx| {
@@ -81,8 +93,7 @@ impl WorkspaceScreen {
             });
         });
         live.delivery.pending = Some(PendingSend {
-            room_id,
-            transaction_id,
+            request: pending_request,
             _task: task,
         });
         cx.notify();
@@ -110,7 +121,7 @@ impl WorkspaceScreen {
             .delivery
             .pending
             .as_ref()
-            .is_none_or(|pending| pending.transaction_id != request.transaction_id())
+            .is_none_or(|pending| pending.request.transaction_id() != request.transaction_id())
         {
             return;
         }

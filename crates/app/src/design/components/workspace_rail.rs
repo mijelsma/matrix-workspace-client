@@ -1,5 +1,6 @@
 use gpui_kit::{
-    FontWeight, IntoElement, assets::IconName, component::Icon, div, prelude::*, px, rgb,
+    AnyElement, FontWeight, IntoElement, assets::IconName, component::Icon, div, prelude::*, px,
+    rgb,
 };
 
 use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
@@ -8,6 +9,7 @@ pub fn workspace_rail(
     workspace_name: String,
     unread_count: u32,
     palette: Palette,
+    add_account: Option<AnyElement>,
 ) -> impl IntoElement {
     let workspace_initial = workspace_name.chars().next().unwrap_or('W').to_string();
 
@@ -70,13 +72,7 @@ pub fn workspace_rail(
             palette,
         ))
         .child(div().flex_1())
-        .child(rail_action(
-            "rail-add",
-            IconName::Plus,
-            "Add workspace",
-            false,
-            palette,
-        ))
+        .children(add_account)
 }
 
 fn rail_action(

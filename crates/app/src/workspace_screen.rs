@@ -6,7 +6,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::component::{
     ActiveTheme as _,
-    button::Button,
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     input::{InputEvent, TextareaState},
 };
 use gpui_kit::{
@@ -301,11 +301,49 @@ impl Render for WorkspaceScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
         let palette = color::for_dark_mode(cx.theme().is_dark());
+        let nav_button = ButtonCustomVariant::new(cx)
+            .foreground(rgb(palette.nav_text).into())
+            .hover(rgb(palette.nav_hover).into())
+            .active(rgb(palette.nav_hover).into());
         let is_narrow = width < px(breakpoint::NARROW);
         let is_wide = width >= px(breakpoint::WIDE);
         let show_channels = self.can_show_channels(cx);
         let has_channels = show_channels && !self.workspace.rooms().is_empty();
-        let navigation_open = is_narrow && has_channels && self.narrow_navigation.is_open;
+        let workspace_name = self.active_account(cx).map_or_else(
+            || self.workspace.name.clone(),
+            |account| {
+                account
+                    .homeserver()
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_end_matches('/')
+                    .to_owned()
+            },
+        );
+        let screen = cx.entity();
+        let add_account = Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+            screen.update(cx, |screen, cx| {
+                let focus = (window.viewport_size().width < px(breakpoint::NARROW))
+                    .then(|| screen.narrow_navigation.trigger_focus.clone());
+                screen.set_narrow_navigation(false, window, cx);
+                if let Some(connection) = &screen.connection {
+                    connection.update(cx, |connection, cx| {
+                        connection.begin_add_account(focus, window, cx)
+                    });
+                }
+            });
+        });
+        let account_menu = self.connection.as_ref().and_then(|connection| {
+            connection.read(cx).account_menu(
+                connection.clone(),
+                workspace_name.clone(),
+                add_account.clone(),
+                nav_button,
+            )
+        });
+        let has_accounts = account_menu.is_some();
+        let navigation_open =
+            is_narrow && (has_channels || has_accounts) && self.narrow_navigation.is_open;
         let back = navigation_open.then(|| {
             Button::new("back-to-conversation")
                 .compact()
@@ -318,17 +356,18 @@ impl Render for WorkspaceScreen {
                 }))
                 .into_any_element()
         });
-        let navigation_control = (is_narrow && !navigation_open && has_channels).then(|| {
-            Button::new("open-channel-navigation")
-                .compact()
-                .icon(IconName::Menu)
-                .accessibility_label("Browse channels")
-                .track_focus(&self.narrow_navigation.trigger_focus)
-                .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
-                    screen.set_narrow_navigation(true, window, cx);
-                }))
-                .into_any_element()
-        });
+        let navigation_control = (is_narrow && !navigation_open && (has_channels || has_accounts))
+            .then(|| {
+                Button::new("open-channel-navigation")
+                    .compact()
+                    .icon(IconName::Menu)
+                    .accessibility_label("Browse channels")
+                    .track_focus(&self.narrow_navigation.trigger_focus)
+                    .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
+                        screen.set_narrow_navigation(true, window, cx);
+                    }))
+                    .into_any_element()
+            });
         let timeline_width = if is_wide {
             width
                 - px(crate::design::tokens::dimension::WORKSPACE_RAIL)
@@ -344,7 +383,6 @@ impl Render for WorkspaceScreen {
             .filter(|_| show_channels)
             .cloned();
         let selected_room_id = selected_room.as_ref().map(|room| room.id.clone());
-        let workspace_name = self.workspace.name.clone();
         let heading = match selected_room.as_ref() {
             Some(room) => WorkspaceHeading::Channel {
                 name: room.name.clone(),
@@ -389,6 +427,14 @@ impl Render for WorkspaceScreen {
                     workspace_name.clone(),
                     unread_count,
                     palette,
+                    has_accounts.then(|| {
+                        Button::new("workspace-account-add")
+                            .custom(nav_button)
+                            .icon(IconName::Plus)
+                            .accessibility_label("Add Matrix account")
+                            .on_click(move |_, window, cx| add_account(window, cx))
+                            .into_any_element()
+                    }),
                 ))
             })
             .when(!is_narrow || navigation_open, |shell| {
@@ -401,6 +447,7 @@ impl Render for WorkspaceScreen {
                     on_select,
                     SidebarLayout {
                         back,
+                        workspace_control: account_menu,
                         palette,
                         scroll: self.sidebar_scroll.clone(),
                     },
