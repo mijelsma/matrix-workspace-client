@@ -2,12 +2,11 @@ use std::{cell::RefCell, rc::Rc};
 
 use futures_channel::oneshot;
 use js_sys::Uint8Array;
-use matrix_workspace_core::{ATTACHMENT_BUFFER_LIMIT, OutgoingAttachment};
 use wasm_bindgen::{JsCast, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Event, HtmlInputElement};
 
-use super::PickerError;
+use super::{PickerError, SelectedLocalFile};
 
 pub(super) struct FileInput {
     input: HtmlInputElement,
@@ -69,8 +68,8 @@ impl FileInput {
 
     pub(super) async fn read(
         mut self,
-        room_id: String,
-    ) -> Result<Option<OutgoingAttachment>, PickerError> {
+        limit: usize,
+    ) -> Result<Option<SelectedLocalFile>, PickerError> {
         let Some(file) = (&mut self.file)
             .await
             .map_err(|_| PickerError::Unreadable)?
@@ -78,15 +77,16 @@ impl FileInput {
             return Ok(None);
         };
         drop(self);
-        if file.size() > ATTACHMENT_BUFFER_LIMIT as f64 {
+        if file.size() > limit as f64 {
             return Err(PickerError::TooLarge);
         }
         let bytes = JsFuture::from(file.array_buffer())
             .await
             .map_err(|_| PickerError::Unreadable)?;
-        OutgoingAttachment::new(room_id, &file.name(), Uint8Array::new(&bytes).to_vec())
-            .map(Some)
-            .ok_or(PickerError::TooLarge)
+        Ok(Some(SelectedLocalFile {
+            name: file.name(),
+            bytes: Uint8Array::new(&bytes).to_vec(),
+        }))
     }
 }
 

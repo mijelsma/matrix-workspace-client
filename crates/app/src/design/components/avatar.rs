@@ -1,6 +1,8 @@
-use gpui_kit::{FontWeight, IntoElement, div, prelude::*, px, rgb};
+use std::sync::Arc;
 
-use crate::design::tokens::{color::Palette, radius, typography};
+use gpui_kit::{FontWeight, IntoElement, ObjectFit, RenderImage, div, img, prelude::*, px, rgb};
+
+use crate::design::tokens::{color::Palette, dimension, radius, typography};
 
 pub(super) fn initials(name: &str) -> String {
     name.trim_start_matches('@')
@@ -38,4 +40,33 @@ pub(super) fn sidebar_avatar(initials: String, online: bool, palette: Palette) -
                     .bg(rgb(palette.success)),
             )
         })
+}
+
+pub(crate) fn profile_avatar(
+    label: &str,
+    picture: Option<Arc<RenderImage>>,
+    palette: Palette,
+) -> impl IntoElement {
+    div()
+        .size(px(dimension::PROFILE_AVATAR))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .rounded(px(radius::MD))
+        .bg(rgb(palette.accent_soft))
+        .text_color(rgb(palette.accent))
+        .text_size(px(typography::TITLE))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(picture.map_or_else(
+            || div().child(initials(label)).into_any_element(),
+            |image| {
+                img(image)
+                    .size_full()
+                    .rounded(px(radius::MD))
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
+            },
+        ))
 }

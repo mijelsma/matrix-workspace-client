@@ -4,7 +4,6 @@ mod browser;
 use std::{future::Future, pin::Pin};
 
 use gpui_kit::App;
-use matrix_workspace_core::OutgoingAttachment;
 
 #[derive(Clone, Copy)]
 pub(crate) enum PickerError {
@@ -12,37 +11,32 @@ pub(crate) enum PickerError {
     TooLarge,
 }
 
-impl PickerError {
-    pub(crate) fn message(self) -> &'static str {
-        match self {
-            Self::Unreadable => "This file could not be opened.",
-            Self::TooLarge => "Choose a file up to 32 MiB.",
-        }
-    }
+pub(crate) struct SelectedLocalFile {
+    pub(crate) name: String,
+    pub(crate) bytes: Vec<u8>,
 }
 
-type PickedAttachment =
-    Pin<Box<dyn Future<Output = Result<Option<OutgoingAttachment>, PickerError>>>>;
+type LocalFileSelection =
+    Pin<Box<dyn Future<Output = Result<Option<SelectedLocalFile>, PickerError>>>>;
 
 #[cfg(target_family = "wasm")]
-pub(crate) fn pick_attachment(room_id: String, _cx: &App) -> PickedAttachment {
+pub(crate) fn pick_local_file(_title: &'static str, limit: usize, _cx: &App) -> LocalFileSelection {
     // The browser must open the selector within the original click or key event.
     let dialog = browser::FileInput::open();
-    Box::pin(async move { dialog?.read(room_id).await })
+    Box::pin(async move { dialog?.read(limit).await })
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn pick_attachment(room_id: String, cx: &App) -> PickedAttachment {
+pub(crate) fn pick_local_file(title: &'static str, limit: usize, cx: &App) -> LocalFileSelection {
     use std::{fs, io::Read};
 
     use gpui_kit::PathPromptOptions;
-    use matrix_workspace_core::ATTACHMENT_BUFFER_LIMIT;
 
     let prompt = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
         multiple: false,
-        prompt: Some("Attach a file".into()),
+        prompt: Some(title.into()),
     });
     let background = cx.background_executor().clone();
     Box::pin(async move {
@@ -58,22 +52,24 @@ pub(crate) fn pick_attachment(room_id: String, cx: &App) -> PickedAttachment {
                 let name = path
                     .file_name()
                     .ok_or(PickerError::Unreadable)?
-                    .to_string_lossy();
+                    .to_string_lossy()
+                    .into_owned();
                 let metadata = fs::metadata(&path).map_err(|_| PickerError::Unreadable)?;
                 if !metadata.is_file() {
                     return Err(PickerError::Unreadable);
                 }
-                if metadata.len() > ATTACHMENT_BUFFER_LIMIT as u64 {
+                if metadata.len() > limit as u64 {
                     return Err(PickerError::TooLarge);
                 }
                 let file = fs::File::open(&path).map_err(|_| PickerError::Unreadable)?;
                 let mut bytes = Vec::new();
-                file.take((ATTACHMENT_BUFFER_LIMIT + 1) as u64)
+                file.take(limit as u64 + 1)
                     .read_to_end(&mut bytes)
                     .map_err(|_| PickerError::Unreadable)?;
-                OutgoingAttachment::new(room_id, &name, bytes)
-                    .map(Some)
-                    .ok_or(PickerError::TooLarge)
+                if bytes.len() > limit {
+                    return Err(PickerError::TooLarge);
+                }
+                Ok(Some(SelectedLocalFile { name, bytes }))
             })
             .await
     })

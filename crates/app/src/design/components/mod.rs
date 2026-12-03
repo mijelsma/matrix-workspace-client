@@ -21,6 +21,7 @@ pub(crate) use account_session_panel::{AccountSessionActions, AccountSessionPane
 pub use account_session_panel::{
     LocalDataAction, SubmitPasswordSignIn, SubmitSignOut, account_session_panel,
 };
+pub(crate) use avatar::profile_avatar;
 pub(crate) use composer::{ComposerDelivery, ComposerSubmission, composer};
 pub(crate) use emoji_choices::{emoji_choices, emoji_trigger};
 pub use homeserver_connection::homeserver_connection;

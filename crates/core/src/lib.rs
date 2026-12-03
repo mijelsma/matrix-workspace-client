@@ -59,6 +59,8 @@ mod password_authenticator;
 mod password_sign_in_error;
 mod password_sign_in_request;
 mod profile_error;
+mod profile_picture;
+mod profile_picture_edit;
 mod reaction_error;
 mod reaction_summary;
 mod redact_message_error;
@@ -97,7 +99,10 @@ mod workspace;
 pub use account_device::AccountDevice;
 pub use account_devices::{AccountDevices, DeviceListFuture};
 pub use account_directory::{AccountActivationFuture, AccountDirectory, SavedAccountsFuture};
-pub use account_profile::{AccountProfile, LoadDisplayNameFuture, SaveDisplayNameFuture};
+pub use account_profile::{
+    AccountProfile, LoadDisplayNameFuture, LoadProfilePictureFuture, SaveDisplayNameFuture,
+    SaveProfilePictureFuture,
+};
 pub use appearance_preference::AppearancePreference;
 pub use appearance_preference_store::{
     AppearancePreferenceStore, AppearanceStorageFuture, AppearanceStorageUnavailable,
@@ -162,6 +167,8 @@ pub use password_authenticator::{PasswordAuthenticator, PasswordSignInFuture};
 pub use password_sign_in_error::PasswordSignInError;
 pub use password_sign_in_request::PasswordSignInRequest;
 pub use profile_error::ProfileError;
+pub use profile_picture::{PROFILE_PICTURE_EDGE, PROFILE_PICTURE_FILE_LIMIT, ProfilePicture};
+pub use profile_picture_edit::ProfilePictureEdit;
 pub use reaction_error::ReactionError;
 pub use reaction_summary::ReactionSummary;
 pub use redact_message_error::RedactMessageError;

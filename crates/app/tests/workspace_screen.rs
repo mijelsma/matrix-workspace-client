@@ -35,17 +35,18 @@ use matrix_workspace_core::{
     GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
     HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
     HomeserverDiscoveryResult, IncomingDeviceVerification, InvitationError, InvitationFuture,
-    InvitationResponse, LoadDisplayNameFuture, LoadDraftFuture, LocalMatrixData,
-    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError,
-    MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit, MessageMention,
-    MessageReaction, OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction,
-    OutgoingReaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, ProfileError, ReactionError, ReactionFuture, RedactMessageError,
-    RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
-    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomHistoryPage, RoomInvitation, RoomMentionTargets, RoomMentionTargetsFuture, RoomParticipant,
-    RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline,
-    RoomTimelineUpdate, RoomTypingUpdate, SaveDisplayNameFuture, SaveDraftFuture,
+    InvitationResponse, LoadDisplayNameFuture, LoadDraftFuture, LoadProfilePictureFuture,
+    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
+    MarkRoomReadError, MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit,
+    MessageMention, MessageReaction, OutgoingAttachment, OutgoingMessageEdit,
+    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInFuture, ProfileError, ProfilePicture, ProfilePictureEdit,
+    ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
+    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
+    RoomMentionTargets, RoomMentionTargetsFuture, RoomParticipant, RoomReadState, RoomReadUpdate,
+    RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
+    RoomTypingUpdate, SaveDisplayNameFuture, SaveDraftFuture, SaveProfilePictureFuture,
     SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
     SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
     SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
@@ -5160,6 +5161,8 @@ fn profile_keeps_edits_on_failure_and_loads_each_accounts_display_name(cx: &mut 
 struct FixtureProfile {
     loads: RefCell<Vec<AuthenticatedAccount>>,
     saves: RefCell<Vec<(AuthenticatedAccount, Option<String>)>>,
+    picture: RefCell<Option<Vec<u8>>>,
+    picture_attempts: RefCell<Vec<AuthenticatedAccount>>,
 }
 
 impl AccountProfile for FixtureProfile {
@@ -5197,6 +5200,135 @@ impl AccountProfile for FixtureProfile {
             }
         })
     }
+
+    fn load_profile_picture(&self, account: AuthenticatedAccount) -> LoadProfilePictureFuture {
+        assert_eq!(account, authenticated_account());
+        let picture = self
+            .picture
+            .borrow()
+            .clone()
+            .map_or(ProfilePicture::Unset, ProfilePicture::Thumbnail);
+        Box::pin(async move { Ok(picture) })
+    }
+
+    fn save_profile_picture(
+        &self,
+        account: AuthenticatedAccount,
+        update: ProfilePictureEdit,
+    ) -> SaveProfilePictureFuture {
+        let mut attempts = self.picture_attempts.borrow_mut();
+        let failed = attempts.is_empty();
+        attempts.push(account);
+        if !failed {
+            *self.picture.borrow_mut() = match update {
+                ProfilePictureEdit::ReplacePng(bytes) => Some(bytes),
+                ProfilePictureEdit::Clear => None,
+            };
+        }
+        Box::pin(async move {
+            if failed {
+                Err(ProfileError::RequestFailed)
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn profile_picture_keeps_the_staged_image_on_failure_and_can_clear_it(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
+    let profile = Rc::new(FixtureProfile::default());
+    let window = open_restored_workspace_with_services(cx, adapter, |services| {
+        services.with_profile(profile.clone())
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("synthetic-profile.png");
+    image::RgbImage::from_pixel(600, 400, image::Rgb([83, 39, 196]))
+        .save(&path)
+        .unwrap();
+    cx.run_until_parked();
+
+    for cancel in [true, false] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            choose_account_action("Profile picture", window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("profile-picture-status").label(),
+                Some("No profile picture set.")
+            );
+            window.click("choose-profile-picture", cx);
+        })
+        .unwrap();
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("profile-picture-status").label(),
+                Some("New picture selected.")
+            );
+            window.click(
+                if cancel {
+                    "cancel-profile-picture"
+                } else {
+                    "save-profile-picture"
+                },
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            profile.picture_attempts.borrow().len(),
+            usize::from(!cancel)
+        );
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("profile-picture-error").is_some());
+        assert_eq!(
+            window.find("profile-picture-status").label(),
+            Some("New picture selected.")
+        );
+        window.click("save-profile-picture", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let uploaded = image::load_from_memory(profile.picture.borrow().as_ref().unwrap()).unwrap();
+    assert_eq!((uploaded.width(), uploaded.height()), (256, 171));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("edit-matrix-profile-picture").is_none());
+        choose_account_action("Profile picture", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("remove-profile-picture", cx);
+        assert_eq!(
+            window.find("profile-picture-status").label(),
+            Some("The picture will be removed when you save.")
+        );
+        window.click("save-profile-picture", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(profile.picture.borrow().is_none());
+    assert_eq!(
+        &*profile.picture_attempts.borrow(),
+        &[
+            authenticated_account(),
+            authenticated_account(),
+            authenticated_account()
+        ]
+    );
 }
 
 struct FixtureAccountDirectory {

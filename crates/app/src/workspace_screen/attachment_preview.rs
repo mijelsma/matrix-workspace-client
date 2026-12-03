@@ -17,8 +17,8 @@ use super::{
     WorkspaceScreen, attachment_download::download_error, message_actions::MessageActionTarget,
 };
 use crate::{
-    attachment_image::decode_attachment_image,
     design::tokens::{color, dimension, space, typography},
+    raster_image::{RasterImageError, decode_raster, render_raster},
 };
 
 struct AttachmentPreview {
@@ -76,7 +76,11 @@ impl WorkspaceScreen {
                 let result = match result.await {
                     Ok(bytes) => {
                         background
-                            .spawn(async move { decode_attachment_image(bytes) })
+                            .spawn(async move {
+                                decode_raster(&bytes)
+                                    .map(render_raster)
+                                    .map_err(preview_image_error)
+                            })
                             .await
                     }
                     Err(error) => Err(download_error(error)),
@@ -118,6 +122,21 @@ impl WorkspaceScreen {
                 })
                 .child(form.clone())
         });
+    }
+}
+
+fn preview_image_error(error: RasterImageError) -> &'static str {
+    match error {
+        RasterImageError::Unreadable => "The image could not be read.",
+        RasterImageError::Unsupported => {
+            "Preview supports PNG, JPEG and WebP. You can still save the file."
+        }
+        RasterImageError::TooLarge => {
+            "This image is too large to preview. You can still save the file."
+        }
+        RasterImageError::Invalid => {
+            "This image could not be decoded. You can still save the file."
+        }
     }
 }
 

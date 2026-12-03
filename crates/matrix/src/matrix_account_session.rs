@@ -23,18 +23,18 @@ use matrix_workspace_core::{
     DownloadAttachmentFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
     GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
     HistoryRecoveryRequest, InvitationError, InvitationFuture, InvitationResponse,
-    LoadDisplayNameFuture, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, MarkRoomReadError, MarkRoomReadFuture, OutgoingAttachment,
-    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
-    ProfileError, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomMentionTargetsError,
-    RoomMentionTargetsFuture, RoomSyncError, RoomSyncFuture, SaveDisplayNameFuture,
-    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError,
-    SignOutFuture, SignOutOutcome, StartDeviceVerificationFuture, TypingNoticeError,
-    TypingNoticeFuture,
+    LoadDisplayNameFuture, LoadProfilePictureFuture, LocalMatrixData, LocalMatrixDataError,
+    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError, MarkRoomReadFuture,
+    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
+    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
+    PasswordSignInRequest, ProfileError, ProfilePictureEdit, ReactionError, ReactionFuture,
+    RedactMessageError, RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
+    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomMentionTargetsError, RoomMentionTargetsFuture, RoomSyncError, RoomSyncFuture,
+    SaveDisplayNameFuture, SaveProfilePictureFuture, SavedAccountsFuture, SendAttachmentError,
+    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    StartDeviceVerificationFuture, TypingNoticeError, TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -44,7 +44,9 @@ use crate::NativeSessionPersistence as PlatformSessionPersistence;
 use crate::{
     PersistentClientError, PersistentMatrixClient,
     account_devices::list_devices,
-    account_profile::{load_display_name, save_display_name},
+    account_profile::{
+        load_display_name, load_profile_picture, save_display_name, save_profile_picture,
+    },
     active_matrix_client::ActiveMatrixClient,
     create_channel::create_channel,
     create_group::create_group,
@@ -399,6 +401,30 @@ impl AccountProfile for MatrixAccountSession {
             let client = active_client(&authenticated_client, &account)
                 .ok_or(ProfileError::AccountUnavailable)?;
             save_display_name(client, update).await
+        };
+        run_sdk_operation(operation, ProfileError::RequestFailed)
+    }
+
+    fn load_profile_picture(&self, account: AuthenticatedAccount) -> LoadProfilePictureFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(ProfileError::AccountUnavailable)?;
+            load_profile_picture(client).await
+        };
+        run_sdk_operation(operation, ProfileError::RequestFailed)
+    }
+
+    fn save_profile_picture(
+        &self,
+        account: AuthenticatedAccount,
+        update: ProfilePictureEdit,
+    ) -> SaveProfilePictureFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(ProfileError::AccountUnavailable)?;
+            save_profile_picture(client, update).await
         };
         run_sdk_operation(operation, ProfileError::RequestFailed)
     }
@@ -1459,6 +1485,118 @@ mod tests {
             devices
                 .iter()
                 .all(|device| device.verification() == DeviceVerification::Unavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn uses_only_active_account_matrix_media_for_a_profile_picture() {
+        use matrix_workspace_core::ProfilePicture;
+        use wiremock::matchers::{body_json, path_regex};
+
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("isolated profile picture data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .unwrap();
+        let account = session.authenticate(request).await.unwrap();
+        let inactive = AuthenticatedAccount::new(
+            account.user_id().to_owned(),
+            "https://different.example.org".into(),
+        );
+        assert!(matches!(
+            session.load_profile_picture(inactive.clone()).await,
+            Err(ProfileError::AccountUnavailable)
+        ));
+        assert_eq!(
+            session
+                .save_profile_picture(inactive, ProfilePictureEdit::Clear)
+                .await,
+            Err(ProfileError::AccountUnavailable)
+        );
+
+        let profile = "/_matrix/client/v3/profile/@alice:example.org/avatar_url";
+        for uri in [
+            serde_json::Value::Null,
+            "https://different.example.org/picture.png".into(),
+            "mxc://example.org/profile-fixture".into(),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(profile))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"avatar_url":uri})),
+                )
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let png = b"\x89PNG\r\n\x1a\nsynthetic-wire-body".to_vec();
+        Mock::given(method("GET"))
+            .and(path_regex(
+                r"/_matrix/(client/v1/media|media/v3)/thumbnail/example\.org/profile-fixture$",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(png.clone(), "image/png"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v1/media/config"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"m.upload.size":5242880})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"/_matrix/media/(v3|r0)/upload$"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"content_uri":"mxc://example.org/new-fixture"}),
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(profile))
+            .and(body_json(
+                serde_json::json!({"avatar_url":"mxc://example.org/new-fixture"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            session.load_profile_picture(account.clone()).await.unwrap(),
+            ProfilePicture::Unset
+        ));
+        assert!(matches!(
+            session.load_profile_picture(account.clone()).await.unwrap(),
+            ProfilePicture::PreviewUnavailable
+        ));
+        assert!(
+            matches!(session.load_profile_picture(account.clone()).await.unwrap(), ProfilePicture::Thumbnail(bytes) if bytes == png)
+        );
+        let result = session
+            .save_profile_picture(account, ProfilePictureEdit::ReplacePng(png))
+            .await;
+        assert!(
+            result.is_ok(),
+            "fixture requests: {:?}",
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|request| (request.method.to_string(), request.url.path().to_owned()))
+                .collect::<Vec<_>>()
         );
     }
 

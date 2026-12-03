@@ -132,6 +132,7 @@ pub mod dimension {
     pub(crate) const MENTION_PICKER_LIST_HEIGHT: f32 = 224.;
     pub(crate) const MENTION_PICKER_ROW_HEIGHT: f32 = 44.;
     pub const AVATAR: f32 = 34.;
+    pub(crate) const PROFILE_AVATAR: f32 = 64.;
     pub const CONVERSATION_ROW: f32 = 28.;
     pub const CONVERSATION_ROW_NARROW: f32 = 36.;
     pub const MESSAGE_ROW_MIN: f32 = 64.;

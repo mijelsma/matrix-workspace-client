@@ -140,6 +140,11 @@ impl WorkspaceConnection {
                             &connection,
                             Self::open_profile,
                         ));
+                        menu = menu.item(account_dialog_item(
+                            "Profile picture",
+                            &connection,
+                            Self::open_profile_picture,
+                        ));
                     }
                     if has_devices {
                         menu = menu.item(account_dialog_item(

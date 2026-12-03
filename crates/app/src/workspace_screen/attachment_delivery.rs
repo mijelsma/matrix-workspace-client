@@ -10,16 +10,16 @@ use gpui_kit::{
     px,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, Message, OutgoingAttachment, SendAttachmentError,
+    ATTACHMENT_BUFFER_LIMIT, AuthenticatedAccount, Message, OutgoingAttachment, SendAttachmentError,
 };
 
 use super::WorkspaceScreen;
 use crate::{
-    attachment_picker::{PickerError, pick_attachment},
     design::{
         components::attachment_card,
         tokens::{color::Palette, space},
     },
+    local_file_picker::{PickerError, pick_local_file},
 };
 
 #[derive(Default)]
@@ -60,7 +60,10 @@ impl AttachmentDelivery {
 
     pub(super) fn error(&self) -> Option<&'static str> {
         match self {
-            Self::SelectionFailed(error) => Some(error.message()),
+            Self::SelectionFailed(PickerError::Unreadable) => {
+                Some("This file could not be opened.")
+            }
+            Self::SelectionFailed(PickerError::TooLarge) => Some("Choose a file up to 32 MiB."),
             Self::Staged(_, Some(error)) => Some(match error {
                 SendAttachmentError::RoomUnavailable => "This conversation is unavailable.",
                 SendAttachmentError::PermissionDenied => "The homeserver denied this attachment.",
@@ -144,7 +147,7 @@ impl WorkspaceScreen {
             return;
         }
         let room_id = room.id.clone();
-        let selection = pick_attachment(room_id.clone(), cx);
+        let selection = pick_local_file("Attach a file", ATTACHMENT_BUFFER_LIMIT, cx);
         let task = cx.spawn_in(window, async move |screen, cx| {
             let result = selection.await;
             let _ = screen.update_in(cx, |screen, _, cx| {
@@ -156,7 +159,11 @@ impl WorkspaceScreen {
                 }
                 if let Some(live) = &mut screen.live_rooms {
                     live.attachments = match result {
-                        Ok(Some(file)) => AttachmentDelivery::Staged(file, None),
+                        Ok(Some(file)) => OutgoingAttachment::new(room_id, &file.name, file.bytes)
+                            .map_or(
+                                AttachmentDelivery::SelectionFailed(PickerError::TooLarge),
+                                |file| AttachmentDelivery::Staged(file, None),
+                            ),
                         Ok(None) => AttachmentDelivery::Idle,
                         Err(error) => AttachmentDelivery::SelectionFailed(error),
                     };

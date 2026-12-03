@@ -2,6 +2,7 @@ mod account_switcher;
 mod devices_dialog;
 mod incoming_verifications;
 mod profile_dialog;
+mod profile_picture_dialog;
 
 use std::{future::Future, rc::Rc};
 
