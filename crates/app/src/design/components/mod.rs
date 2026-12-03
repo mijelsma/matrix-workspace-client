@@ -7,6 +7,7 @@ mod composer_format;
 mod composer_toolbar;
 mod emoji_choices;
 mod homeserver_connection;
+mod image_thumbnail;
 mod message_action_bar;
 mod message_row;
 mod reply_context;
@@ -32,6 +33,7 @@ pub(crate) use avatar::profile_avatar;
 pub(crate) use composer::{ComposerDelivery, ComposerSubmission, composer};
 pub(crate) use emoji_choices::{QUICK_REACTIONS, emoji_button, emoji_choices, emoji_trigger};
 pub use homeserver_connection::homeserver_connection;
+pub(crate) use image_thumbnail::{ImageThumbnailContent, image_thumbnail_frame};
 pub(crate) use message_action_bar::MessageActionBar;
 pub(crate) use message_row::{
     MessageBodyFormat, MessageHeader, MessageRowAccessories, MessageRowStyle, message_body_width,

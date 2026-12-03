@@ -11,12 +11,16 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{AttachmentKind, DownloadAttachmentError, Message};
 
-use super::{WorkspaceScreen, message_actions::MessageActionTarget};
+use super::{
+    WorkspaceScreen,
+    attachment_thumbnail::{AUTO_THUMBNAIL_FILE_LIMIT, AttachmentThumbnail},
+    message_actions::MessageActionTarget,
+};
 use crate::{
     attachment_destination::choose_attachment_destination,
     design::{
-        components::attachment_card,
-        tokens::{color::Palette, space, typography},
+        components::{ImageThumbnailContent, attachment_card, image_thumbnail_frame},
+        tokens::{color::Palette, dimension, space, typography},
     },
 };
 
@@ -51,43 +55,77 @@ impl WorkspaceScreen {
         };
         let preview = (file.kind() == AttachmentKind::Image).then(|| {
             let target = target.clone();
-            Button::new(SharedString::from(format!(
+            let preview_target = target.clone();
+            let trigger = Button::new(SharedString::from(format!(
                 "preview-attachment-{}",
                 message.id
             )))
             .ghost()
-            .compact()
-            .icon(IconName::Eye)
+            .w_full()
+            .max_w(px(dimension::IMAGE_THUMBNAIL_WIDTH))
+            .h(px(dimension::IMAGE_THUMBNAIL_HEIGHT))
+            .px(px(0.))
             .disabled(busy)
             .tooltip("Preview image")
             .accessibility_label(format!("Preview {}", file.name()))
             .on_click(cx.listener(move |screen, _, window, cx| {
-                screen.open_attachment_preview(target.clone(), window, cx);
-            }))
+                screen.open_attachment_preview(preview_target.clone(), window, cx);
+            }));
+            let filename = file.name().to_owned();
+            if file
+                .size()
+                .is_some_and(|bytes| bytes <= AUTO_THUMBNAIL_FILE_LIMIT)
+            {
+                AttachmentThumbnail {
+                    target,
+                    source: live.source.clone(),
+                    filename,
+                    palette,
+                    trigger,
+                }
+                .into_any_element()
+            } else {
+                trigger
+                    .child(image_thumbnail_frame(
+                        ImageThumbnailContent::Status("Open image to preview"),
+                        filename,
+                        palette,
+                    ))
+                    .into_any_element()
+            }
         });
         Some(
             div()
                 .flex()
-                .items_center()
+                .flex_col()
                 .gap(px(space::XS))
                 .min_w(px(0.))
-                .child(attachment_card(file, palette))
                 .children(preview)
                 .child(
-                    Button::new(SharedString::from(format!(
-                        "save-attachment-{}",
-                        message.id
-                    )))
-                    .ghost()
-                    .compact()
-                    .icon(IconName::Download)
-                    .loading(saving_this)
-                    .disabled(busy)
-                    .tooltip("Save attachment")
-                    .accessibility_label(label)
-                    .on_click(cx.listener(move |screen, _, window, cx| {
-                        screen.save_message_attachment(target.clone(), window, cx);
-                    })),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::XS))
+                        .min_w(px(0.))
+                        .child(attachment_card(file, palette))
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "save-attachment-{}",
+                                message.id
+                            )))
+                            .ghost()
+                            .compact()
+                            .icon(IconName::Download)
+                            .loading(saving_this)
+                            .disabled(busy)
+                            .tooltip("Save attachment")
+                            .accessibility_label(label)
+                            .on_click(cx.listener(
+                                move |screen, _, window, cx| {
+                                    screen.save_message_attachment(target.clone(), window, cx);
+                                },
+                            )),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -190,7 +228,7 @@ pub(super) fn download_error(error: DownloadAttachmentError) -> &'static str {
     match error {
         DownloadAttachmentError::Unavailable => "This attachment is no longer available.",
         DownloadAttachmentError::MissingKeys => {
-            "Recover this conversation's history to access the encrypted attachment."
+            "Recover this Matrix account's history to access the encrypted attachment."
         }
         DownloadAttachmentError::TooLarge => "The attachment exceeds the 32 MiB download limit.",
         DownloadAttachmentError::RequestFailed => {

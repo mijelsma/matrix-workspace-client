@@ -2261,7 +2261,7 @@ fn renders_the_component_gallery(cx: &mut TestAppContext) {
         assert_eq!(window.find_all(("status-banner", 0usize)).len(), 1);
         assert_eq!(window.find_all(("status-banner", 1usize)).len(), 1);
         assert_eq!(window.find_all(("status-banner", 2usize)).len(), 1);
-        assert_eq!(window.find_all("account-session").len(), 1);
+        assert_eq!(window.find_all("account-session").len(), 2);
     })
     .expect("gallery frame should render");
 
@@ -2273,7 +2273,7 @@ fn renders_the_component_gallery(cx: &mut TestAppContext) {
         assert!(cx.theme().is_dark());
         assert_eq!(window.find_all("component-gallery").len(), 1);
         assert_eq!(window.find_all(("status-banner", 0usize)).len(), 1);
-        assert_eq!(window.find_all("account-session").len(), 1);
+        assert_eq!(window.find_all("account-session").len(), 2);
         assert_eq!(window.find_all("conversation-sidebar").len(), 1);
         assert_eq!(window.find_all("message-composer").len(), 1);
     })
@@ -3354,7 +3354,7 @@ fn moves_public_group_read_receipts_without_broadcasting_local_activity(cx: &mut
 }
 
 #[gpui_kit::test]
-fn previews_images_on_demand_and_cancels_the_download_when_closed(cx: &mut TestAppContext) {
+fn opens_the_full_size_image_and_cancels_its_download_when_closed(cx: &mut TestAppContext) {
     use image::{ExtendedColorType, ImageEncoder as _, codecs::png::PngEncoder};
 
     let adapter =
@@ -3368,7 +3368,12 @@ fn previews_images_on_demand_and_cancels_the_download_when_closed(cx: &mut TestA
                     messages: vec![
                         Message::new("$image", "@bob:example.org", "09:12", "diagram.png")
                             .with_attachment(
-                                AttachmentInfo::new("diagram.png", None)
+                                AttachmentInfo::new("diagram.png", Some(128))
+                                    .with_kind(AttachmentKind::Image),
+                            ),
+                        Message::new("$unknown-size", "@bob:example.org", "09:13", "unknown.png")
+                            .with_attachment(
+                                AttachmentInfo::new("unknown.png", None)
                                     .with_kind(AttachmentKind::Image),
                             ),
                     ],
@@ -3384,7 +3389,9 @@ fn previews_images_on_demand_and_cancels_the_download_when_closed(cx: &mut TestA
         .unwrap();
     let cancelled = Rc::new(Cell::new(false));
     let signal = DropSignal(cancelled.clone());
-    let results: [DownloadAttachmentFuture; 3] = [
+    let thumbnail_bytes = png.clone();
+    let results: [DownloadAttachmentFuture; 4] = [
+        Box::pin(async move { Ok(thumbnail_bytes) }),
         Box::pin(async move {
             let _signal = signal;
             pending().await
@@ -3401,7 +3408,31 @@ fn previews_images_on_demand_and_cancels_the_download_when_closed(cx: &mut TestA
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(adapter.downloaded.borrow().is_empty());
+    assert_eq!(adapter.downloaded.borrow().len(), 1);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("attachment-thumbnail-image").label(),
+            Some("diagram.png"),
+        );
+        assert_eq!(
+            window.find("attachment-thumbnail-status").label(),
+            Some("Open image to preview"),
+        );
+        assert_eq!(
+            window
+                .within("preview-attachment-$image")
+                .find("attachment-thumbnail")
+                .bounds()
+                .size,
+            window
+                .within("preview-attachment-$unknown-size")
+                .find("attachment-thumbnail")
+                .bounds()
+                .size,
+        );
+    })
+    .unwrap();
     let open_preview = |cx: &mut TestAppContext| {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -3447,12 +3478,80 @@ fn previews_images_on_demand_and_cancels_the_download_when_closed(cx: &mut TestA
     })
     .unwrap();
     let downloaded = adapter.downloaded.borrow();
-    assert_eq!(downloaded.len(), 3);
+    assert_eq!(downloaded.len(), 4);
     assert!(
         downloaded
             .iter()
             .all(|(room, event)| room == "!studio:example.org" && event == "$image")
     );
+}
+
+#[gpui_kit::test]
+fn inline_thumbnails_cancel_on_room_switch_and_show_missing_keys_without_hiding_save(
+    cx: &mut TestAppContext,
+) {
+    let studio = "!studio:example.org";
+    let other = "!other:example.org";
+    let adapter = room_requests([Box::pin(async move {
+        Ok(vec![
+            joined_channel(),
+            Room::new(other, "other", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    for (room, event) in [(studio, "$first-image"), (other, "$second-image")] {
+        let file = AttachmentInfo::new("synthetic.png", Some(128)).with_kind(AttachmentKind::Image);
+        let mut page = RoomHistoryPage::default();
+        page.timeline.messages.push(
+            Message::new(event, "@bob:example.org", "09:12", "synthetic.png").with_attachment(file),
+        );
+        adapter
+            .history
+            .borrow_mut()
+            .push_back((room, Box::pin(async move { Ok(page) })));
+    }
+    let cancelled = Rc::new(Cell::new(false));
+    let signal = DropSignal(cancelled.clone());
+    adapter
+        .downloads
+        .borrow_mut()
+        .push_back(Box::pin(async move {
+            let _signal = signal;
+            pending().await
+        }));
+    adapter.downloads.borrow_mut().push_back(Box::pin(async {
+        Err(DownloadAttachmentError::MissingKeys)
+    }));
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("attachment-thumbnail-status").label(),
+            Some("Loading image…"),
+        );
+        window.click(("room", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("preview-attachment-$first-image").is_none());
+        assert_eq!(
+            window.find("attachment-thumbnail-status").label(),
+            Some("Recover this Matrix account's history to access the encrypted attachment."),
+        );
+        assert!(window.try_find("save-attachment-$second-image").is_some());
+        assert_eq!(
+            window.find("attachment-thumbnail").bounds().size.height,
+            px(160.)
+        );
+    })
+    .unwrap();
+    assert!(cancelled.get());
+    assert_eq!(adapter.downloaded.borrow().len(), 2);
 }
 
 #[gpui_kit::test]

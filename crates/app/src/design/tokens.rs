@@ -117,6 +117,8 @@ pub mod dimension {
     pub(crate) const ATTACHMENT_CARD_WIDTH: f32 = 350.;
     pub(crate) const IMAGE_PREVIEW_WIDTH: f32 = 720.;
     pub(crate) const IMAGE_PREVIEW_HEIGHT: f32 = 460.;
+    pub(crate) const IMAGE_THUMBNAIL_WIDTH: f32 = 280.;
+    pub(crate) const IMAGE_THUMBNAIL_HEIGHT: f32 = 160.;
     pub(crate) const UNREAD_DIVIDER: f32 = 20.;
     pub(crate) const TIMELINE_DATE_DIVIDER: f32 = 34.;
     pub(crate) const MESSAGE_CONTINUATION_MIN: f32 = 29.;

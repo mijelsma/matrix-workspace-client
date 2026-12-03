@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    Context, IntoElement, ObjectFit, Render, RenderImage, Role, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window,
+    BackgroundExecutor, Context, IntoElement, ObjectFit, Render, RenderImage, Role, Subscription,
+    Task, TestSupportExt as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -11,7 +11,7 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use matrix_workspace_core::AttachmentKind;
+use matrix_workspace_core::{AttachmentKind, DownloadAttachmentFuture};
 
 use super::{
     WorkspaceScreen, attachment_download::download_error, message_actions::MessageActionTarget,
@@ -73,18 +73,7 @@ impl WorkspaceScreen {
                 }
             });
             let task = cx.spawn_in(window, async move |form, cx| {
-                let result = match result.await {
-                    Ok(bytes) => {
-                        background
-                            .spawn(async move {
-                                decode_raster(&bytes)
-                                    .map(render_raster)
-                                    .map_err(preview_image_error)
-                            })
-                            .await
-                    }
-                    Err(error) => Err(download_error(error)),
-                };
+                let result = load_attachment_raster(result, background, render_raster).await;
                 let _ = form.update_in(cx, |preview, _, cx| {
                     if preview.scope.is_none()
                         || preview.workspace.upgrade().is_none_or(|workspace| {
@@ -123,6 +112,21 @@ impl WorkspaceScreen {
                 .child(form.clone())
         });
     }
+}
+
+pub(super) async fn load_attachment_raster(
+    download: DownloadAttachmentFuture,
+    background: BackgroundExecutor,
+    render: fn(image::DynamicImage) -> Arc<RenderImage>,
+) -> Result<Arc<RenderImage>, &'static str> {
+    let bytes = download.await.map_err(download_error)?;
+    background
+        .spawn(async move {
+            decode_raster(&bytes)
+                .map(render)
+                .map_err(preview_image_error)
+        })
+        .await
 }
 
 fn preview_image_error(error: RasterImageError) -> &'static str {

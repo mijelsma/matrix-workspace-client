@@ -1,11 +1,11 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::component::{
     ActiveTheme as _,
     input::{InputState, TextareaState},
 };
 use gpui_kit::{
-    Context, Entity, FontWeight, IntoElement, Render, ScrollHandle, Subscription,
+    Context, Entity, FontWeight, IntoElement, Render, RenderImage, ScrollHandle, Subscription,
     TestSupportExt as _, Window, div, prelude::*, px, rgb,
 };
 use matrix_workspace_core::{RemoteSignOutStatus, SignOutOutcome};
@@ -16,13 +16,14 @@ use crate::{
     demo_presentation,
     design::{
         components::{
-            AccountSessionActions, AccountSessionPanelConfig, MessageBodyFormat, MessageHeader,
-            MessageRowAccessories, MessageRowStyle, SelectRoom, SidebarLayout, WorkspaceEmptyState,
-            WorkspaceHeading, account_session_panel, composer, conversation_sidebar, message_row,
-            status_banner, workspace_empty_state, workspace_header,
+            AccountSessionActions, AccountSessionPanelConfig, ImageThumbnailContent,
+            MessageBodyFormat, MessageHeader, MessageRowAccessories, MessageRowStyle, SelectRoom,
+            SidebarLayout, WorkspaceEmptyState, WorkspaceHeading, account_session_panel, composer,
+            conversation_sidebar, image_thumbnail_frame, message_row, status_banner,
+            workspace_empty_state, workspace_header,
         },
         follow_system_theme,
-        tokens::{breakpoint, color, radius, space, typography},
+        tokens::{breakpoint, color, dimension, radius, space, typography},
     },
 };
 
@@ -32,6 +33,7 @@ pub struct ComponentGallery {
     composer: Entity<TextareaState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
+    thumbnail: Arc<RenderImage>,
 }
 
 impl ComponentGallery {
@@ -51,6 +53,7 @@ impl ComponentGallery {
                     .placeholder("Password")
                     .masked(true)
             }),
+            thumbnail: synthetic_thumbnail(),
         }
     }
 }
@@ -147,35 +150,45 @@ impl Render for ComponentGallery {
                     .rounded(px(radius::MD))
                     .border_1()
                     .border_color(rgb(palette.border))
-                    .child(account_session_panel(
-                        self.username.clone(),
-                        self.password.clone(),
-                        AccountSessionPanelConfig {
-                            state: AccountSessionState::SigningOut,
-                            password_sign_in_available: true,
-                            sso_providers: None,
-                            narrow: is_narrow,
-                            palette,
-                        },
-                        no_op_account_session_actions(),
-                    ))
-                    .child(account_session_panel(
-                        self.username.clone(),
-                        self.password.clone(),
-                        AccountSessionPanelConfig {
-                            state: AccountSessionState::SignedOut(SignOutOutcome::new(
-                                RemoteSignOutStatus::Confirmed,
+                    .child(
+                        div()
+                            .id("gallery-account-signing-out")
+                            .child(account_session_panel(
+                                self.username.clone(),
+                                self.password.clone(),
+                                AccountSessionPanelConfig {
+                                    state: AccountSessionState::SigningOut,
+                                    password_sign_in_available: true,
+                                    sso_providers: None,
+                                    narrow: is_narrow,
+                                    palette,
+                                },
+                                no_op_account_session_actions(),
                             )),
-                            password_sign_in_available: true,
-                            sso_providers: Some(vec![matrix_workspace_core::SignInProvider::new(
-                                "gitlab".into(),
-                                "GitLab".into(),
-                            )]),
-                            narrow: is_narrow,
-                            palette,
-                        },
-                        no_op_account_session_actions(),
-                    )),
+                    )
+                    .child(
+                        div()
+                            .id("gallery-account-signed-out")
+                            .child(account_session_panel(
+                                self.username.clone(),
+                                self.password.clone(),
+                                AccountSessionPanelConfig {
+                                    state: AccountSessionState::SignedOut(SignOutOutcome::new(
+                                        RemoteSignOutStatus::Confirmed,
+                                    )),
+                                    password_sign_in_available: true,
+                                    sso_providers: Some(vec![
+                                        matrix_workspace_core::SignInProvider::new(
+                                            "gitlab".into(),
+                                            "GitLab".into(),
+                                        ),
+                                    ]),
+                                    narrow: is_narrow,
+                                    palette,
+                                },
+                                no_op_account_session_actions(),
+                            )),
+                    ),
             ))
             .child(section(
                 "Status states",
@@ -264,7 +277,48 @@ impl Render for ComponentGallery {
                         None,
                     )),
             ))
+            .child(section(
+                "Image thumbnails",
+                div().flex().flex_wrap().gap(px(space::MD)).children(
+                    [
+                        (
+                            "gallery-thumbnail-ready",
+                            ImageThumbnailContent::Ready(self.thumbnail.clone()),
+                            "Synthetic mountain illustration",
+                        ),
+                        (
+                            "gallery-thumbnail-loading",
+                            ImageThumbnailContent::Status("Loading image…"),
+                            "",
+                        ),
+                    ]
+                    .map(|(id, content, description)| {
+                        div()
+                            .id(id)
+                            .w(px(dimension::IMAGE_THUMBNAIL_WIDTH))
+                            .max_w_full()
+                            .child(image_thumbnail_frame(content, description.into(), palette))
+                    }),
+                ),
+            ))
     }
+}
+
+fn synthetic_thumbnail() -> Arc<RenderImage> {
+    let pixels = image::RgbaImage::from_fn(256, 144, |x, y| {
+        let ridge = 47 + x.abs_diff(86) * 3 / 4;
+        let far_ridge = 65 + x.abs_diff(164) / 2;
+        image::Rgba(if y >= ridge {
+            [90, 56, 122, 255]
+        } else if y >= far_ridge {
+            [146, 111, 178, 255]
+        } else if (x.abs_diff(185).pow(2) + y.abs_diff(43).pow(2)) < 14 * 14 {
+            [255, 231, 173, 255]
+        } else {
+            [205, 179, 220, 255]
+        })
+    });
+    crate::raster_image::render_raster(image::DynamicImage::ImageRgba8(pixels))
 }
 
 fn section(title: &'static str, content: impl IntoElement) -> impl IntoElement {

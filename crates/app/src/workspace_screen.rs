@@ -1,6 +1,7 @@
 mod attachment_delivery;
 mod attachment_download;
 mod attachment_preview;
+mod attachment_thumbnail;
 mod composer_emoji;
 mod composer_mentions;
 mod conversation_dialog;
@@ -882,9 +883,16 @@ fn timeline_row_height(
     } else {
         0.
     };
-    if message.attachment().is_some() {
+    if let Some(attachment) = message.attachment() {
+        let thumbnail_height = if attachment.kind() == matrix_workspace_core::AttachmentKind::Image
+        {
+            dimension::IMAGE_THUMBNAIL_HEIGHT + crate::design::tokens::space::XS
+        } else {
+            0.
+        };
         return dimension::MESSAGE_ROW_MIN - dimension::MESSAGE_LINE
             + dimension::ATTACHMENT_CARD_HEIGHT
+            + thumbnail_height
             + decoration;
     }
     let body_width = f32::from(message_body_width(narrow, width, header));

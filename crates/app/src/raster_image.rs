@@ -49,10 +49,20 @@ pub(crate) fn render_raster(image: DynamicImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([Frame::new(rgba)]))
 }
 
+pub(crate) fn render_thumbnail(image: DynamicImage) -> Arc<RenderImage> {
+    // Keep at most a 2× raster for the inline card; the dialog owns the full
+    // decoded image and doesn't reuse this smaller copy.
+    const THUMBNAIL_RASTER_LIMIT: u32 = 640;
+    render_raster(image.thumbnail(THUMBNAIL_RASTER_LIMIT, THUMBNAIL_RASTER_LIMIT))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{ExtendedColorType, ImageEncoder as _, codecs::png::PngEncoder};
+    use image::{
+        ExtendedColorType, ImageEncoder as _,
+        codecs::{jpeg::JpegEncoder, png::PngEncoder},
+    };
 
     #[test]
     fn limits_raster_dimensions_and_uses_bgra_pixels() {
@@ -69,5 +79,19 @@ mod tests {
         assert!(decode_raster(&png(PREVIEW_DIMENSION_LIMIT + 1)).is_err());
         assert!(decode_raster(b"<svg><rect/></svg>").is_err());
         assert!(decode_raster(b"\x89PNG\r\n\x1a\n").is_err());
+    }
+
+    #[test]
+    fn scales_a_decoded_jpeg_without_cropping_its_aspect_ratio() {
+        let mut jpeg = Vec::new();
+        let pixels = [255, 0, 0].repeat(1_280 * 640);
+        JpegEncoder::new(&mut jpeg)
+            .encode(&pixels, 1_280, 640, ExtendedColorType::Rgb8)
+            .unwrap();
+        let thumbnail = render_thumbnail(decode_raster(&jpeg).unwrap());
+        assert_eq!(
+            (thumbnail.size(0).width.0, thumbnail.size(0).height.0),
+            (640, 320)
+        );
     }
 }

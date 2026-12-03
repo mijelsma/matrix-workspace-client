@@ -3132,7 +3132,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let mentioned = session.send_text(account, request).await.unwrap();
+        let mentioned = session.send_text(account.clone(), request).await.unwrap();
         assert_eq!(mentioned.id, "$mention");
         assert!(
             mentioned
@@ -3140,6 +3140,86 @@ mod tests {
                 .unwrap()
                 .html()
                 .contains("@Bob Chen</a>")
+        );
+
+        // Generate disposable encrypted media with the SDK, and serve it back
+        // only through the authenticated Matrix media endpoint.
+        let payload = b"synthetic raster payload";
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v1/media/config"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(r#"{"m.upload.size":1048576}"#, "application/json"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path_regex(
+                r"/_matrix/media/(r0|v3)/upload$",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"content_uri":"mxc://example.org/encrypted-fixture"}"#,
+                "application/json",
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = active_client(&session.authenticated_client, &account).unwrap();
+        let encrypted_file = client
+            .upload_encrypted_file(&mut std::io::Cursor::new(payload))
+            .await;
+        let requests = server.received_requests().await.unwrap();
+        let encrypted_file = encrypted_file.unwrap_or_else(|error| {
+            let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
+            panic!("fixture upload failed: {error}; requested paths: {paths:?}");
+        });
+        let ciphertext = requests
+            .into_iter()
+            .find(|request| {
+                let path = request.url.path();
+                path.starts_with("/_matrix/media/") && path.ends_with("/upload")
+            })
+            .unwrap()
+            .body;
+        assert_ne!(ciphertext, payload);
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(
+                r"/_matrix/client/v3/rooms/.*zebra.*/event/.*encrypted-image$",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "type": "m.room.message",
+                "sender": "@alice:example.org",
+                "origin_server_ts": 125000,
+                "event_id": "$encrypted-image",
+                "room_id": "!zebra:example.org",
+                "content": {
+                    "msgtype": "m.image",
+                    "body": "synthetic.png",
+                    "file": encrypted_file,
+                    "info": { "size": payload.len() }
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/_matrix/client/v1/media/download/example.org/encrypted-fixture",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(ciphertext))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            session
+                .download_attachment(
+                    account,
+                    "!zebra:example.org".into(),
+                    "$encrypted-image".into()
+                )
+                .await
+                .unwrap(),
+            payload
         );
     }
 
