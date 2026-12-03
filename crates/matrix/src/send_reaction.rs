@@ -7,7 +7,7 @@ use matrix_sdk::{
 };
 use matrix_workspace_core::{MessageReaction, OutgoingReaction, ReactionError};
 
-use crate::room_directory::joined_room;
+use crate::{message_authors::cached_member_display_name, room_directory::joined_room};
 
 pub(crate) async fn send_reaction(
     client: Client,
@@ -31,11 +31,14 @@ pub(crate) async fn send_reaction(
                 ReactionError::RequestFailed
             }
         })?;
-    MessageReaction::new(
+    let mut reaction = MessageReaction::new(
         result.response.event_id.to_string(),
         request.target_id().to_owned(),
         room.own_user_id().to_string(),
         request.key().to_owned(),
     )
-    .ok_or(ReactionError::RequestFailed)
+    .ok_or(ReactionError::RequestFailed)?;
+    let name = cached_member_display_name(&room, &reaction.sender).await;
+    reaction.set_display_name(name.as_deref());
+    Ok(reaction)
 }

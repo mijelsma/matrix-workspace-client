@@ -7,6 +7,7 @@ mod composer_format;
 mod composer_toolbar;
 mod emoji_choices;
 mod homeserver_connection;
+mod message_action_bar;
 mod message_row;
 mod reply_context;
 mod sidebar;
@@ -29,11 +30,12 @@ pub use account_session_panel::{
 };
 pub(crate) use avatar::profile_avatar;
 pub(crate) use composer::{ComposerDelivery, ComposerSubmission, composer};
-pub(crate) use emoji_choices::{emoji_choices, emoji_trigger};
+pub(crate) use emoji_choices::{QUICK_REACTIONS, emoji_button, emoji_choices, emoji_trigger};
 pub use homeserver_connection::homeserver_connection;
+pub(crate) use message_action_bar::MessageActionBar;
 pub(crate) use message_row::{
-    MESSAGE_ROW_HOVER_GROUP, MessageBodyFormat, MessageHeader, MessageRowAccessories,
-    MessageRowStyle, message_body_width, message_row, reaction_pill,
+    MessageBodyFormat, MessageHeader, MessageRowAccessories, MessageRowStyle, message_body_width,
+    message_row, reaction_pill,
 };
 pub(crate) use reply_context::ReplyContext;
 pub(crate) use sidebar::{SelectRoom, SidebarLayout, conversation_sidebar};

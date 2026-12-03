@@ -441,7 +441,8 @@ impl WorkspaceScreen {
                                         },
                                     },
                                     MessageRowAccessories {
-                                        action: screen.message_actions(message, narrow, cx),
+                                        action: screen
+                                            .message_actions(message, narrow, palette, cx),
                                         reply: screen.message_reply_reference(message, palette, cx),
                                         reaction_chips: screen
                                             .message_reaction_chips(message, palette, cx),
@@ -913,6 +914,7 @@ fn timeline_row_height(
     });
     let base_height = match header {
         MessageHeader::Full => dimension::MESSAGE_ROW_MIN,
+        MessageHeader::Continuation if narrow => dimension::MESSAGE_ACTION + 2.,
         MessageHeader::Continuation => dimension::MESSAGE_CONTINUATION_MIN,
     };
     let height =

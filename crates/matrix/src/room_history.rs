@@ -26,7 +26,7 @@ use crate::{
     attachment_metadata::read_attachment,
     matrix_data_source::{CACHE_FALLBACK_DEADLINE, homeserver_unavailable},
     matrix_timestamp::{utc_datetime, utc_minute_label},
-    message_authors::apply_message_authors,
+    message_authors::apply_timeline_authors,
     public_read_receipts::history_receipts,
     room_directory::joined_room,
 };
@@ -83,7 +83,7 @@ pub(crate) async fn load_room_history(
         }
     };
     let mut timeline = project_timeline(events, &redaction_rules(&room));
-    apply_message_authors(&room, &mut timeline.messages).await;
+    apply_timeline_authors(&room, &mut timeline).await;
     timeline.public_receipts = history_receipts(&room, &timeline.messages).await;
     Ok(RoomHistoryPage {
         source,

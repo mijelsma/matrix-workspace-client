@@ -1,8 +1,9 @@
 use gpui_kit::{
-    AnyElement, Context, IntoElement, SharedString, Task, Window,
+    Anchor, AnyElement, Context, IntoElement, Pixels, SharedString, Task, Window,
     component::{
-        Disableable as _, WindowExt as _,
+        Disableable as _,
         button::{Button, ButtonVariants as _},
+        popover::Popover,
     },
     prelude::*,
     px,
@@ -16,8 +17,8 @@ use super::{WorkspaceScreen, message_actions::MessageActionTarget};
 use crate::{
     WorkspaceStatus,
     design::{
-        components::{emoji_choices, reaction_pill, status_banner},
-        tokens::{color::Palette, space},
+        components::{emoji_button, emoji_choices, reaction_pill, status_banner},
+        tokens::color::Palette,
     },
 };
 
@@ -43,12 +44,6 @@ struct ReactionAttempt {
 enum ReactionOperation {
     Add(OutgoingReaction),
     Remove(Vec<OutgoingMessageRedaction>),
-}
-
-#[derive(Clone, Copy)]
-enum ReactionGesture {
-    Picker,
-    Chip,
 }
 
 impl MessageReactions {
@@ -93,36 +88,48 @@ impl ReactionAttempt {
 }
 
 impl WorkspaceScreen {
-    pub(super) fn open_reaction_picker(
+    pub(super) fn reaction_picker(
         &self,
         target: MessageActionTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+        size: Pixels,
+        pending: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let screen = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, _| {
-            let screen = screen.clone();
-            let target = target.clone();
-            dialog
-                .title("React with emoji")
-                .max_w(window.viewport_size().width - px(space::XL))
-                .on_ok(|_, _, _| false)
-                .child(emoji_choices(
-                    "reaction-choice",
-                    move |emoji, window, cx| {
-                        window.close_dialog(cx);
-                        let _ = screen.update(cx, |screen, cx| {
-                            screen.change_reaction(
-                                target.clone(),
-                                emoji,
-                                ReactionGesture::Picker,
-                                window,
-                                cx,
-                            );
-                        });
-                    },
-                ))
-        });
+        let id = SharedString::from(format!(
+            "reaction-picker-{}-{}-{}-{}",
+            target.account.homeserver(),
+            target.account.user_id(),
+            target.room_id,
+            target.message_id,
+        ));
+        let button = emoji_button(
+            SharedString::from(format!("message-react-{}", target.message_id)),
+            "React with emoji",
+        )
+        .w(size)
+        .h(size)
+        .disabled(pending);
+        Popover::new(id)
+            .anchor(Anchor::TopRight)
+            .trigger(button)
+            .content(move |_, _, cx| {
+                let picker = cx.weak_entity();
+                let screen = screen.clone();
+                let target = target.clone();
+                emoji_choices("reaction-choice", move |emoji, window, cx| {
+                    let _ = picker.update(cx, |picker, cx| picker.dismiss(window, cx));
+                    let _ = screen.update(cx, |screen, cx| {
+                        screen.change_reaction(target.clone(), emoji, window, cx);
+                    });
+                })
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn reaction_pending(&self, cx: &Context<Self>) -> bool {
+        self.current_live_rooms(cx)
+            .is_some_and(|live| live.reactions.pending.is_some())
     }
 
     pub(super) fn message_reaction_chips(
@@ -151,8 +158,17 @@ impl WorkspaceScreen {
                 } else {
                     "Add your reaction"
                 };
-                let label = format!("{} · {} · {action}", reaction.key, reaction.count);
-                let display = format!("{} {}", reaction.key, reaction.count);
+                let mut people = reaction.reactors[..reaction.reactors.len().min(3)].join(", ");
+                let extra = reaction.count().saturating_sub(3);
+                if extra != 0 {
+                    people.push_str(&format!(" and {extra} more"));
+                }
+                let label = format!(
+                    "{} · {} · {action} · {people}",
+                    reaction.key,
+                    reaction.count()
+                );
+                let display = format!("{} {}", reaction.key, reaction.count());
                 let target = target.clone();
                 Button::new(id)
                     .ghost()
@@ -160,16 +176,12 @@ impl WorkspaceScreen {
                     .px(px(0.))
                     .h(px(26.))
                     .disabled(live.reactions.pending.is_some())
+                    .toggled(reaction.selected)
                     .accessibility_label(label)
+                    .tooltip(people)
                     .child(reaction_pill(display, palette, reaction.selected))
                     .on_click(cx.listener(move |screen, _, window, cx| {
-                        screen.change_reaction(
-                            target.clone(),
-                            &reaction.key,
-                            ReactionGesture::Chip,
-                            window,
-                            cx,
-                        );
+                        screen.change_reaction(target.clone(), &reaction.key, window, cx);
                     }))
                     .into_any_element()
             })
@@ -214,11 +226,10 @@ impl WorkspaceScreen {
         )
     }
 
-    fn change_reaction(
+    pub(super) fn change_reaction(
         &mut self,
         target: MessageActionTarget,
         key: &str,
-        gesture: ReactionGesture,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -238,9 +249,6 @@ impl WorkspaceScreen {
         }
         let existing = timeline.reaction_ids(&target.message_id, key, target.account.user_id());
         let removing = !existing.is_empty();
-        if removing && matches!(gesture, ReactionGesture::Picker) {
-            return;
-        }
         let retry = live
             .reactions
             .failed

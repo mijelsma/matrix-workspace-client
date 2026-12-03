@@ -19,7 +19,7 @@ use crate::{
     open_external_url::open_external_url,
 };
 
-pub(crate) const MESSAGE_ROW_HOVER_GROUP: &str = "message-row";
+pub(super) const MESSAGE_ROW_HOVER_GROUP: &str = "message-row";
 
 pub(crate) enum MessageBodyFormat {
     Matrix,
@@ -156,7 +156,11 @@ pub(crate) fn message_row(
         .children((header == MessageHeader::Full).then(|| {
             div()
                 .when(action.is_some(), |header| {
-                    header.pr(px(dimension::MESSAGE_ACTION))
+                    header.pr(px(if narrow {
+                        dimension::MESSAGE_ACTION_NARROW_RESERVE
+                    } else {
+                        dimension::MESSAGE_ACTION
+                    }))
                 })
                 .flex()
                 .items_center()
@@ -276,7 +280,11 @@ pub(crate) fn message_row(
             div()
                 .absolute()
                 .right(px(space::SM))
-                .top(px(space::XS))
+                .top(px(if header == MessageHeader::Continuation && !narrow {
+                    -space::SM
+                } else {
+                    0.
+                }))
                 .child(action)
         }))
 }
@@ -355,7 +363,12 @@ fn message_details(
 pub(crate) fn message_body_width(narrow: bool, row_width: Pixels, header: MessageHeader) -> Pixels {
     let width = available_body_width(narrow, row_width);
     let width = if header == MessageHeader::Continuation {
-        width - px(dimension::MESSAGE_ACTION)
+        width
+            - px(if narrow {
+                dimension::MESSAGE_ACTION_NARROW_RESERVE
+            } else {
+                dimension::MESSAGE_ACTION
+            })
     } else {
         width
     };

@@ -1,4 +1,6 @@
-use crate::display_label::is_visible_label_character;
+use crate::display_label::{
+    MEMBER_LABEL_LIMIT, bounded_label, is_visible_label_character, user_local_name,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MessageReaction {
@@ -6,6 +8,7 @@ pub struct MessageReaction {
     pub target_id: String,
     pub sender: String,
     pub key: String,
+    display_name: Option<String>,
 }
 
 impl MessageReaction {
@@ -15,7 +18,18 @@ impl MessageReaction {
             target_id,
             sender,
             key,
+            display_name: None,
         })
+    }
+
+    pub fn set_display_name(&mut self, display_name: Option<&str>) {
+        self.display_name = display_name.and_then(|name| bounded_label(name, MEMBER_LABEL_LIMIT));
+    }
+
+    pub fn reactor_label(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .unwrap_or_else(|| user_local_name(&self.sender))
     }
 }
 

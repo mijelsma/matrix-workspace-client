@@ -1,17 +1,22 @@
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, IntoElement, SharedString,
+    Anchor, AnyElement, App, Context, IntoElement, Pixels, SharedString,
     assets::IconName,
     component::{
+        Disableable as _, Selectable as _,
         button::{Button, ButtonVariants as _},
         menu::{DropdownMenu as _, PopupMenuItem},
     },
+    div,
     prelude::*,
     px,
 };
 use matrix_workspace_core::{AttachmentInfo, AuthenticatedAccount, Message};
 
 use super::WorkspaceScreen;
-use crate::design::{components::MESSAGE_ROW_HOVER_GROUP, tokens::dimension};
+use crate::design::{
+    components::{MessageActionBar, QUICK_REACTIONS, emoji_button},
+    tokens::{color::Palette, dimension, typography},
+};
 
 #[derive(Clone)]
 pub(super) struct MessageActionTarget {
@@ -49,8 +54,6 @@ impl MessageActionTarget {
 enum MessageAction {
     Edit,
     Delete,
-    Reply,
-    React,
 }
 
 impl WorkspaceScreen {
@@ -83,81 +86,149 @@ impl WorkspaceScreen {
         &self,
         message: &Message,
         narrow: bool,
+        palette: Palette,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let target = self.message_action_target(message, cx)?;
-        let owned = target.account.user_id() == message.sender;
-        let editable = owned && message.attachment().is_none();
-        let screen = cx.weak_entity();
-        let label = "Message actions";
-        let button = Button::new(SharedString::from(format!(
-            "message-actions-{}",
-            target.message_id
-        )))
-        .ghost()
-        .icon(IconName::Ellipsis)
-        .accessibility_label(label);
-        let button = if narrow {
-            button.size(px(dimension::MESSAGE_ACTION))
+        let target = self.message_action_target(message, cx);
+        if message.is_redacted() || (target.is_none() && self.connection.is_some()) {
+            return None;
+        }
+        let size = px(if narrow {
+            dimension::MESSAGE_ACTION
         } else {
-            button
-                .compact()
-                .opacity(0.65)
-                .group_hover(MESSAGE_ROW_HOVER_GROUP, |style| style.opacity(1.))
-        };
-        Some(
-            button
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                    for (label, action) in [
-                        ("Edit message", MessageAction::Edit),
-                        ("Delete message", MessageAction::Delete),
-                        ("Reply to message", MessageAction::Reply),
-                        ("React with emoji", MessageAction::React),
-                    ] {
-                        if matches!(action, MessageAction::Edit) && !editable
-                            || matches!(action, MessageAction::Delete) && !owned
-                        {
-                            continue;
+            dimension::MESSAGE_ACTION_COMPACT
+        });
+        let pending = self.reaction_pending(cx);
+        let timeline = self
+            .current_live_rooms(cx)
+            .and_then(|live| live.history.timeline());
+        let mut buttons = Vec::new();
+        if !narrow {
+            for &(emoji, label) in QUICK_REACTIONS {
+                let selected = target
+                    .as_ref()
+                    .and_then(|target| {
+                        timeline.map(|timeline| {
+                            timeline.has_reaction_from(&message.id, emoji, target.account.user_id())
+                        })
+                    })
+                    .unwrap_or(false);
+                let target = target.clone();
+                let name = format!("{} {label}", if selected { "Remove" } else { "React with" });
+                buttons.push(
+                    action_button(
+                        SharedString::from(format!("quick-reaction-{}-{emoji}", message.id)),
+                        size,
+                    )
+                    .child(div().text_size(px(typography::BODY)).child(emoji))
+                    .selected(selected)
+                    .toggled(selected)
+                    .disabled(pending || target.is_none())
+                    .accessibility_label(name.clone())
+                    .tooltip(name)
+                    .on_click(cx.listener(move |screen, _, window, cx| {
+                        if let Some(target) = &target {
+                            screen.change_reaction(target.clone(), emoji, window, cx);
                         }
-                        let target = target.clone();
-                        let screen = screen.clone();
-                        menu =
-                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                let target = target.clone();
-                                let screen = screen.clone();
-                                // Finish dismissing the menu before the dialog takes focus.
-                                window.defer(cx, move |window, cx| {
-                                    let _ = screen.update(cx, |screen, cx| {
-                                        if !target.is_current(screen, cx) {
-                                            return;
-                                        }
-                                        match action {
-                                            MessageAction::Edit => screen.open_message_edit(
-                                                target.message_id,
-                                                window,
-                                                cx,
-                                            ),
-                                            MessageAction::Delete => screen.open_message_deletion(
-                                                target.message_id,
-                                                window,
-                                                cx,
-                                            ),
-                                            MessageAction::Reply => screen.start_message_reply(
-                                                target.message_id,
-                                                window,
-                                                cx,
-                                            ),
-                                            MessageAction::React => {
-                                                screen.open_reaction_picker(target, window, cx)
-                                            }
-                                        }
-                                    });
-                                });
-                            }));
-                    }
-                    menu.accessibility_label(label)
-                })
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
+        buttons.push(match &target {
+            Some(target) => self.reaction_picker(target.clone(), size, pending, cx),
+            None => emoji_button("demo-message-react", "React with emoji")
+                .w(size)
+                .h(size)
+                .disabled(true)
                 .into_any_element(),
+        });
+        let reply_target = target.clone();
+        buttons.push(
+            action_button(
+                SharedString::from(format!("message-reply-{}", message.id)),
+                size,
+            )
+            .icon(IconName::Reply)
+            .accessibility_label("Reply to message")
+            .tooltip("Reply to message")
+            .disabled(target.is_none())
+            .on_click(cx.listener(move |screen, _, window, cx| {
+                if let Some(target) = &reply_target
+                    && target.is_current(screen, cx)
+                {
+                    screen.start_message_reply(target.message_id.clone(), window, cx);
+                }
+            }))
+            .into_any_element(),
+        );
+        if let Some(target) = target.filter(|target| target.account.user_id() == message.sender) {
+            buttons.push(self.own_message_menu(target, message, size, cx));
+        }
+        Some(
+            MessageActionBar {
+                narrow,
+                palette,
+                buttons,
+            }
+            .into_any_element(),
         )
     }
+
+    fn own_message_menu(
+        &self,
+        target: MessageActionTarget,
+        message: &Message,
+        size: Pixels,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let editable = message.attachment().is_none();
+        let screen = cx.weak_entity();
+        let label = "Message actions";
+        action_button(
+            SharedString::from(format!("message-actions-{}", target.message_id)),
+            size,
+        )
+        .icon(IconName::Ellipsis)
+        .accessibility_label(label)
+        .tooltip(label)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            for (label, action) in [
+                ("Edit message", MessageAction::Edit),
+                ("Delete message", MessageAction::Delete),
+            ] {
+                if matches!(action, MessageAction::Edit) && !editable {
+                    continue;
+                }
+                let target = target.clone();
+                let screen = screen.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let target = target.clone();
+                    let screen = screen.clone();
+                    // Finish dismissing the menu before the dialog takes focus.
+                    window.defer(cx, move |window, cx| {
+                        let _ = screen.update(cx, |screen, cx| {
+                            if !target.is_current(screen, cx) {
+                                return;
+                            }
+                            match action {
+                                MessageAction::Edit => {
+                                    screen.open_message_edit(target.message_id, window, cx)
+                                }
+                                MessageAction::Delete => {
+                                    screen.open_message_deletion(target.message_id, window, cx)
+                                }
+                            }
+                        });
+                    });
+                }));
+            }
+            menu.accessibility_label(label)
+        })
+        .into_any_element()
+    }
+}
+
+fn action_button(id: SharedString, size: Pixels) -> Button {
+    Button::new(id).ghost().compact().w(size).h(size).px(px(0.))
 }

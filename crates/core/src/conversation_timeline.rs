@@ -39,31 +39,44 @@ impl ConversationTimeline {
         let Some(reactions) = self.reactions.get(target) else {
             return Vec::new();
         };
-        let mut senders_by_key = BTreeMap::<&str, HashSet<&str>>::new();
+        let mut senders_by_key = BTreeMap::<&str, BTreeMap<&str, &str>>::new();
         for reaction in reactions {
             senders_by_key
                 .entry(&reaction.key)
                 .or_default()
-                .insert(&reaction.sender);
+                .insert(&reaction.sender, reaction.reactor_label());
         }
         senders_by_key
             .into_iter()
             .map(|(key, senders)| ReactionSummary {
                 key: key.to_owned(),
-                count: senders.len(),
-                selected: senders.contains(viewer),
+                selected: senders.contains_key(viewer),
+                reactors: senders.into_values().map(str::to_owned).collect(),
             })
             .collect()
     }
 
     pub fn reaction_ids(&self, target: &str, key: &str, sender: &str) -> Vec<String> {
+        self.reactions_from(target, key, sender)
+            .map(|reaction| reaction.event_id.clone())
+            .collect()
+    }
+
+    pub fn has_reaction_from(&self, target: &str, key: &str, sender: &str) -> bool {
+        self.reactions_from(target, key, sender).next().is_some()
+    }
+
+    fn reactions_from<'a>(
+        &'a self,
+        target: &str,
+        key: &'a str,
+        sender: &'a str,
+    ) -> impl Iterator<Item = &'a MessageReaction> {
         self.reactions
             .get(target)
             .into_iter()
             .flatten()
-            .filter(|reaction| reaction.key == key && reaction.sender == sender)
-            .map(|reaction| reaction.event_id.clone())
-            .collect()
+            .filter(move |reaction| reaction.key == key && reaction.sender == sender)
     }
 
     pub fn append(&mut self, incoming: RoomTimeline) -> bool {
@@ -378,8 +391,8 @@ mod tests {
             timeline.reaction_summaries("$original", SENDER),
             [ReactionSummary {
                 key: "👍".into(),
-                count: 2,
-                selected: true
+                selected: true,
+                reactors: vec!["alice".into(), "bob".into()],
             }]
         );
         assert_eq!(
@@ -387,14 +400,17 @@ mod tests {
             ["$same", "$second-device"]
         );
         assert!(timeline.apply_redaction("$same".into()));
-        assert_eq!(timeline.reaction_summaries("$original", SENDER)[0].count, 2);
+        assert_eq!(
+            timeline.reaction_summaries("$original", SENDER)[0].count(),
+            2
+        );
         assert!(timeline.apply_redaction("$second-device".into()));
         assert_eq!(
             timeline.reaction_summaries("$original", SENDER),
             [ReactionSummary {
                 key: "👍".into(),
-                count: 1,
-                selected: false
+                selected: false,
+                reactors: vec!["bob".into()],
             }]
         );
         assert!(timeline.apply_redaction("$original".into()));

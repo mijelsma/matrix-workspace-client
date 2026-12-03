@@ -1,7 +1,7 @@
 use std::collections::{HashMap, hash_map::Entry};
 
 use matrix_sdk::{Room, ruma::UserId};
-use matrix_workspace_core::Message;
+use matrix_workspace_core::RoomTimeline;
 
 pub(crate) async fn cached_member_display_name(room: &Room, sender: &str) -> Option<String> {
     let sender = UserId::parse(sender).ok()?;
@@ -9,17 +9,24 @@ pub(crate) async fn cached_member_display_name(room: &Room, sender: &str) -> Opt
     member.display_name().map(str::to_owned)
 }
 
-pub(crate) async fn apply_message_authors(room: &Room, messages: &mut [Message]) {
+pub(crate) async fn apply_timeline_authors(room: &Room, timeline: &mut RoomTimeline) {
     let mut resolved = HashMap::new();
-    for message in messages {
-        // A page can include many messages from one member. Resolve their display
-        // name once through the SDK cache without making member-list requests.
-        let name = match resolved.entry(message.sender.clone()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                entry.insert(cached_member_display_name(room, &message.sender).await)
-            }
-        };
-        message.set_display_name(name.as_deref());
+    // Messages and reactions can share authors. Resolve each member once from
+    // the SDK store without requesting a member list or a profile from Matrix.
+    for sender in timeline
+        .messages
+        .iter()
+        .map(|message| &message.sender)
+        .chain(timeline.reactions.iter().map(|reaction| &reaction.sender))
+    {
+        if let Entry::Vacant(entry) = resolved.entry(sender.clone()) {
+            entry.insert(cached_member_display_name(room, sender).await);
+        }
+    }
+    for message in &mut timeline.messages {
+        message.set_display_name(resolved[&message.sender].as_deref());
+    }
+    for reaction in &mut timeline.reactions {
+        reaction.set_display_name(resolved[&reaction.sender].as_deref());
     }
 }

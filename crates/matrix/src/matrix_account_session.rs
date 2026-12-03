@@ -2946,6 +2946,7 @@ mod tests {
                     "end":"older-position",
                     "chunk":[
                         {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":120000,"room_id":"!zebra:example.org","event_id":"$new","content":{"msgtype":"m.text","body":"Newer synthetic message","format":"org.matrix.custom.html","formatted_body":"<strong>Newer synthetic message</strong><img src=\"https://example.org/tracker\">"}},
+                        {"type":"m.reaction","sender":"@alice:example.org","origin_server_ts":121000,"room_id":"!zebra:example.org","event_id":"$recent-reaction","content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$new","key":"✅"}}},
                         {"type":"m.room.encrypted","sender":"@alice:example.org","origin_server_ts":90000,"room_id":"!zebra:example.org","event_id":"$encrypted","content":{"algorithm":"m.megolm.v1.aes-sha2","ciphertext":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","session_id":"fixture-only","sender_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","device_id":"TESTDEVICE"}},
                         {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":60000,"room_id":"!zebra:example.org","event_id":"$old","content":{"msgtype":"m.text","body":"First synthetic message"}},
                         {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":60000,"room_id":"!zebra:example.org","event_id":"$old","content":{"msgtype":"m.text","body":"First synthetic message"}}
@@ -2978,6 +2979,9 @@ mod tests {
             history.messages[1].formatted_body().map(|body| body.html()),
             Some("<strong>Newer synthetic message</strong>"),
         );
+        assert_eq!(history.reactions.len(), 1);
+        assert_eq!(history.reactions[0].target_id, "$new");
+        assert_eq!(history.reactions[0].reactor_label(), "Alice Chen");
 
         Mock::given(method("GET"))
             .and(wiremock::matchers::path_regex(r"/_matrix/client/v3/rooms/.*zebra.*/messages$"))

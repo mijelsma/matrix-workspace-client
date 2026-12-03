@@ -3122,7 +3122,7 @@ fn groups_nearby_messages_and_keeps_each_time_and_action_available(cx: &mut Test
                 details.label(),
                 Some("Message details · Alex Chen · Wednesday 09:13 UTC")
             );
-            assert!(window.try_find("message-actions-$next").is_some());
+            assert!(window.try_find("message-react-$next").is_some());
         })
         .unwrap();
     }
@@ -3885,13 +3885,15 @@ fn emoji_reactions_group_peers_retry_and_remove_only_the_active_accounts_event(
 ) {
     let adapter =
         room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
-    let emoji = "👍";
+    let emoji = "✅";
     let target = "$post";
     let reaction = |event: &str, sender: &str| {
         MessageReaction::new(event.into(), target.into(), sender.into(), emoji.into()).unwrap()
     };
-    let peer = reaction("$peer-reaction", "@bob:example.org");
+    let mut peer = reaction("$peer-reaction", "@bob:example.org");
+    peer.set_display_name(Some("Bob Chen"));
     let mine = reaction("$my-reaction", "@alice:example.org");
+    let mine_again = reaction("$my-next-reaction", "@alice:example.org");
     adapter.history.borrow_mut().push_back((
         "!studio:example.org",
         Box::pin(async move {
@@ -3920,6 +3922,14 @@ fn emoji_reactions_group_peers_retry_and_remove_only_the_active_accounts_event(
         .borrow_mut()
         .push_back(Box::pin(async move { Ok(mine) }));
     adapter
+        .reactions
+        .borrow_mut()
+        .push_back(Box::pin(async move { Ok(mine_again) }));
+    adapter
+        .deletions
+        .borrow_mut()
+        .push_back(Box::pin(async { Ok(()) }));
+    adapter
         .deletions
         .borrow_mut()
         .push_back(Box::pin(async { Ok(()) }));
@@ -3933,17 +3943,32 @@ fn emoji_reactions_group_peers_retry_and_remove_only_the_active_accounts_event(
         window.render_frame(cx);
         assert_eq!(
             window.find(reaction_id.clone()).label(),
-            Some("👍 · 1 · Add your reaction")
+            Some("✅ · 1 · Add your reaction · Bob Chen")
         );
-        window.click("message-actions-$post", cx);
-        window.press("down", cx);
-        window.press("down", cx);
+        assert!(window.try_find("message-actions-$post").is_none());
+        let body = window.find(("message-content", 0usize)).bounds();
+        window.hover(("message-content", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("message-content", 0usize)).bounds(), body);
+    })
+    .unwrap();
+    cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quick-reaction-$post-✅").is_none());
+        for _ in 0..24 {
+            if window.find("message-react-$post").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(window.find("message-react-$post").focused(), Some(true));
         window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
-        window.click("reaction-choice-Thumbs up", cx)
+        window.click("reaction-choice-Check mark", cx)
     })
     .unwrap();
     cx.run_until_parked();
@@ -3951,7 +3976,7 @@ fn emoji_reactions_group_peers_retry_and_remove_only_the_active_accounts_event(
         window.render_frame(cx);
         assert_eq!(
             window.find(reaction_id.clone()).label(),
-            Some("👍 · 1 · Add your reaction")
+            Some("✅ · 1 · Add your reaction · Bob Chen")
         );
         window.click("retry-reaction", cx);
     })
@@ -3962,9 +3987,30 @@ fn emoji_reactions_group_peers_retry_and_remove_only_the_active_accounts_event(
         assert!(window.try_find("retry-reaction").is_none());
         assert_eq!(
             window.find(reaction_id.clone()).label(),
-            Some("👍 · 2 · Remove your reaction")
+            Some("✅ · 2 · Remove your reaction · alice, Bob Chen")
         );
         window.click(reaction_id.clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_window_resize(window, size(px(1180.), px(780.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(reaction_id.clone()).label(),
+            Some("✅ · 1 · Add your reaction · Bob Chen")
+        );
+        window.click("quick-reaction-$post-✅", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(reaction_id.clone()).label(),
+            Some("✅ · 2 · Remove your reaction · alice, Bob Chen")
+        );
+        window.click("quick-reaction-$post-✅", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -3972,18 +4018,20 @@ fn emoji_reactions_group_peers_retry_and_remove_only_the_active_accounts_event(
         window.render_frame(cx);
         assert_eq!(
             window.find(reaction_id).label(),
-            Some("👍 · 1 · Add your reaction")
+            Some("✅ · 1 · Add your reaction · Bob Chen")
         );
     })
     .unwrap();
     let sent = adapter.reacted.borrow();
-    assert_eq!(sent.len(), 2);
+    assert_eq!(sent.len(), 3);
     assert_eq!(sent[0].transaction_id(), sent[1].transaction_id());
+    assert_ne!(sent[1].transaction_id(), sent[2].transaction_id());
     assert_eq!(sent[0].target_id(), target);
     assert_eq!(sent[0].key(), emoji);
     let deleted = adapter.deleted.borrow();
-    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted.len(), 2);
     assert_eq!(deleted[0].target_id, "$my-reaction");
+    assert_eq!(deleted[1].target_id, "$my-next-reaction");
 }
 
 #[gpui_kit::test]
@@ -4029,12 +4077,8 @@ fn replies_keep_their_draft_context_and_jump_to_the_original_message(cx: &mut Te
         .unwrap();
     cx.run_until_parked();
     let reference = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
-        window.click("message-actions-$peer", cx);
-        window.render_frame(cx);
-        assert!(window.find_all_by_label("Edit message").is_empty());
-        assert!(window.find_all_by_label("Delete message").is_empty());
-        window.press("down", cx);
-        window.press("enter", cx);
+        assert!(window.try_find("message-actions-$peer").is_none());
+        window.click("message-reply-$peer", cx);
     };
     cx.update_window(window, |_, window, cx| reference(window, cx))
         .unwrap();

@@ -150,6 +150,8 @@ pub mod dimension {
     pub const MESSAGE_ROW_MIN: f32 = 60.;
     pub const HISTORY_CONTROL_ROW: f32 = 38.;
     pub const MESSAGE_ACTION: f32 = 36.;
+    pub(crate) const MESSAGE_ACTION_COMPACT: f32 = 28.;
+    pub(crate) const MESSAGE_ACTION_NARROW_RESERVE: f32 = 3. * MESSAGE_ACTION + super::space::MD;
     pub const MESSAGE_REPLY_CONTEXT: f32 = 36.;
     pub const MESSAGE_READ_RECEIPT: f32 = 16.;
     pub const INVITATION_LIST_MAX: f32 = 176.;

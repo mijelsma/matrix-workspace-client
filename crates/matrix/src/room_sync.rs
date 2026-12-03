@@ -14,7 +14,7 @@ use matrix_workspace_core::{
 
 use crate::{
     matrix_data_source::local_store_unavailable,
-    message_authors::apply_message_authors,
+    message_authors::apply_timeline_authors,
     public_read_receipts::sync_receipts,
     room_directory::{project_directory, visible_memberships},
     room_history::{project_timeline, redaction_rules},
@@ -128,7 +128,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
             || !timeline.redactions.is_empty()
             || timeline.has_unavailable_encrypted_events
         {
-            apply_message_authors(&room, &mut timeline.messages).await;
+            apply_timeline_authors(&room, &mut timeline).await;
             timelines.push(RoomTimelineUpdate {
                 room_id: room_id.into(),
                 timeline,
