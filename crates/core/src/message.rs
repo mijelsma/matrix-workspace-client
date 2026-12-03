@@ -1,6 +1,7 @@
 use crate::{
     AttachmentInfo, FormattedMessageBody, MessageEdit, MessageTimestamp,
     display_label::{MEMBER_LABEL_LIMIT, bounded_label, user_local_name},
+    message_excerpt::message_excerpt,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -56,6 +57,16 @@ impl Message {
         self.edits
             .last()
             .map_or(self.body.as_str(), |edit| edit.body.as_str())
+    }
+
+    pub fn excerpt(&self) -> Option<String> {
+        if self.is_redacted() {
+            return None;
+        }
+        self.formatted_body()
+            .and_then(FormattedMessageBody::excerpt)
+            .map(str::to_owned)
+            .or_else(|| message_excerpt(self.body()))
     }
 
     pub fn set_display_name(&mut self, display_name: Option<&str>) {
@@ -146,5 +157,16 @@ mod tests {
         assert_eq!(message.sender, "@someone:example.org");
         message.set_display_name(Some("\u{202e}\n"));
         assert_eq!(message.author_label(), "someone");
+    }
+
+    #[test]
+    fn reply_excerpt_uses_sanitized_visible_content_and_never_uses_redacted_text() {
+        let mut message = Message::new("$draft", "@someone:example.org", "09:12", "**Fallback**")
+            .with_formatted_body(FormattedMessageBody::from_html(
+                "<mx-reply>Old private quote</mx-reply><p><strong>Hello!</strong> <a href=\"https://example.test/guide\">Read the guide</a></p>",
+            ));
+        assert_eq!(message.excerpt().as_deref(), Some("Hello! Read the guide"));
+        assert!(message.redact());
+        assert!(message.excerpt().is_none());
     }
 }

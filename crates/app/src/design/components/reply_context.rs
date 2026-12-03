@@ -1,11 +1,12 @@
-use gpui_kit::{FontWeight, IntoElement, div, prelude::*, px, rgb};
+use gpui_kit::{FontWeight, IntoElement, Role, TestSupportExt as _, div, prelude::*, px, rgb};
 use matrix_workspace_core::Message;
 
-use crate::design::tokens::{color::Palette, dimension, space, typography};
+use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
 pub(crate) struct ReplyContext {
     title: String,
     excerpt: Option<String>,
+    available: bool,
 }
 
 impl ReplyContext {
@@ -14,36 +15,49 @@ impl ReplyContext {
             Some(message) if message.is_redacted() => Self {
                 title: "Original message deleted".into(),
                 excerpt: None,
+                available: false,
             },
             Some(message) => {
                 let author = message.author_label();
                 Self {
                     title: format!("Reply to {author}"),
-                    excerpt: Some(
-                        message
-                            .body()
-                            .split_whitespace()
-                            .flat_map(|word| word.chars().chain(std::iter::once(' ')))
-                            .take(140)
-                            .collect(),
-                    ),
+                    excerpt: message.excerpt(),
+                    available: true,
                 }
             }
             None => Self {
                 title: "Original message unavailable".into(),
                 excerpt: None,
+                available: false,
             },
         }
     }
 
+    pub(crate) fn label(&self) -> String {
+        self.excerpt.as_ref().map_or_else(
+            || self.title.clone(),
+            |excerpt| format!("{} · {excerpt}", self.title),
+        )
+    }
+
     pub(crate) fn render(self, palette: Palette) -> impl IntoElement {
         div()
+            .id("reply-context")
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.label())
             .min_w(px(0.))
             .w_full()
             .h(px(dimension::MESSAGE_REPLY_CONTEXT))
+            .rounded(px(radius::SM))
+            .bg(rgb(palette.surface_subtle))
             .border_l_2()
-            .border_color(rgb(palette.border_strong))
-            .pl(px(space::SM))
+            .border_color(rgb(if self.available {
+                palette.accent
+            } else {
+                palette.border_strong
+            }))
+            .px(px(space::SM))
             .flex()
             .flex_col()
             .justify_center()
@@ -53,6 +67,11 @@ impl ReplyContext {
             .child(
                 div()
                     .truncate()
+                    .text_color(rgb(if self.available {
+                        palette.text
+                    } else {
+                        palette.text_muted
+                    }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title),
             )

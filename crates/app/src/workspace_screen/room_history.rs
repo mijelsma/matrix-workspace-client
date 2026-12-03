@@ -69,10 +69,6 @@ impl RoomHistory {
         self.messages().iter().find(|message| message.id == id)
     }
 
-    pub(super) fn message_index(&self, id: &str) -> Option<usize> {
-        self.messages().iter().position(|message| message.id == id)
-    }
-
     pub(super) fn messages(&self) -> &[Message] {
         self.timeline().map_or(&[], ConversationTimeline::messages)
     }
@@ -370,8 +366,10 @@ impl WorkspaceScreen {
 
     pub(super) fn scroll_to_message(&self, index: usize) {
         // The live timeline reserves its first row for paging controls.
-        self.timeline_scroll
-            .scroll_to_item(index + 1, ScrollStrategy::Top);
+        self.timeline_scroll.scroll_to_item(
+            index + usize::from(self.live_rooms.is_some()),
+            ScrollStrategy::Top,
+        );
     }
 
     pub(super) fn timeline_is_at_latest(&self) -> bool {

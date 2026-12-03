@@ -4152,6 +4152,78 @@ fn replies_keep_their_draft_context_and_jump_to_the_original_message(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn narrow_reply_cards_show_sanitized_context_and_do_not_link_missing_targets(
+    cx: &mut TestAppContext,
+) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let reply = |id, target: &str| {
+        Message::new(id, "@alice:example.org", "09:14", "Synthetic reply")
+            .replying_to(Some(target.into()))
+    };
+    let mut loaded = Message::new("$loaded", "@bob:example.org", "09:12", "**Safe excerpt**")
+        .with_formatted_body(FormattedMessageBody::from_html(
+            "<mx-reply>Unrelated fallback</mx-reply><p><strong>Safe excerpt</strong></p>",
+        ));
+    loaded.set_display_name(Some("Bob Chen"));
+    let mut page = RoomHistoryPage::default();
+    page.timeline.messages = vec![
+        loaded,
+        Message::new(
+            "$deleted",
+            "@bob:example.org",
+            "09:12",
+            "Do not repeat this",
+        ),
+        reply("$shown", "$loaded"),
+        reply("$gone", "$deleted"),
+        reply("$unavailable", "$older"),
+    ];
+    page.timeline.redactions = vec!["$deleted".into()];
+    adapter
+        .history
+        .borrow_mut()
+        .push_back(("!studio:example.org", Box::pin(async move { Ok(page) })));
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("reply-reference-$shown").label(),
+            Some("Jump to original message · Reply to Bob Chen · Safe excerpt"),
+        );
+        assert!(window.try_find("reply-reference-$gone").is_none());
+        assert!(window.try_find("reply-reference-$unavailable").is_none());
+        assert_eq!(
+            window.find_all_by_label("Original message deleted").len(),
+            1
+        );
+        assert_eq!(
+            window
+                .find_all_by_label("Original message unavailable")
+                .len(),
+            1
+        );
+        window.click("message-reply-$loaded", cx);
+        assert_eq!(
+            window.find_by_label("Message #studio").focused(),
+            Some(true)
+        );
+        assert_eq!(
+            window
+                .find_all_by_label("Reply to Bob Chen · Safe excerpt")
+                .len(),
+            2
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn confirms_message_deletion_and_can_retry_without_hiding_an_unremoved_message(
     cx: &mut TestAppContext,
 ) {

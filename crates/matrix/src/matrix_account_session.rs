@@ -3056,6 +3056,39 @@ mod tests {
                 .is_some_and(|body| body.html().contains("<strong>Send 🌍</strong>"))
         );
 
+        let reply = OutgoingText::from_draft(
+            "!zebra:example.org".into(),
+            ConversationDraft::new("Acknowledged".into(), Some("$new".into())),
+        )
+        .unwrap();
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(r"/_matrix/client/v3/rooms/.*zebra.*/event/.*new$"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":120000,"room_id":"!zebra:example.org","event_id":"$new","content":{"msgtype":"m.text","body":"Newer synthetic message"}}"#,
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(wiremock::matchers::path_regex(format!(
+                r"/_matrix/client/v3/rooms/.*zebra.*/send/m\.room\.message/{}$",
+                reply.transaction_id()
+            )))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "msgtype": "m.text",
+                "m.relates_to": { "m.in_reply_to": { "event_id": "$new" } }
+            })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(r#"{"event_id":"$direct-reply"}"#, "application/json"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let sent_reply = session.send_text(account.clone(), reply).await.unwrap();
+        assert_eq!(sent_reply.reply_to(), Some("$new"));
+        assert_eq!(sent_reply.body(), "Acknowledged");
+
         Mock::given(method("GET"))
             .and(wiremock::matchers::path_regex(r"/_matrix/client/v3/rooms/.*zebra.*/members$"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(r#"{"chunk":[

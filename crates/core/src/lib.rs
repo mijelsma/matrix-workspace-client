@@ -56,6 +56,7 @@ mod message;
 mod message_alert_backend;
 mod message_alert_permission;
 mod message_edit;
+mod message_excerpt;
 mod message_mention;
 mod message_reaction;
 mod message_timestamp;

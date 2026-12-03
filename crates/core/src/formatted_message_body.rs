@@ -4,6 +4,8 @@ use ruma_html::{
     ElementAttributesSchemes, Html, ListBehavior, NodeRef, PropertiesNames, SanitizerConfig,
 };
 
+use crate::message_excerpt::message_excerpt;
+
 static SANITIZER: LazyLock<SanitizerConfig> = LazyLock::new(|| {
     SanitizerConfig::strict()
         .allow_elements(
@@ -81,6 +83,7 @@ pub struct FormattedMessageBody {
     html: String,
     line_lengths: Vec<usize>,
     links: Vec<String>,
+    excerpt: Option<String>,
     code_line_count: usize,
     block_count: usize,
     code_block_count: usize,
@@ -102,6 +105,11 @@ impl FormattedMessageBody {
             html: parsed.to_string(),
             line_lengths: visible.lines().map(|line| line.chars().count()).collect(),
             links: layout.links,
+            excerpt: message_excerpt(if visible.is_empty() {
+                &layout.code
+            } else {
+                visible
+            }),
             code_line_count: layout.code.lines().count(),
             block_count: layout.block_count,
             code_block_count: layout.code_block_count,
@@ -118,6 +126,10 @@ impl FormattedMessageBody {
 
     pub fn links(&self) -> &[String] {
         &self.links
+    }
+
+    pub(crate) fn excerpt(&self) -> Option<&str> {
+        self.excerpt.as_deref()
     }
 
     pub fn code_line_count(&self) -> usize {

@@ -161,6 +161,20 @@ pub fn demo_presentation() -> WorkspacePresentation {
                     morning(44),
                     "Keep the dry run in this channel so the release notes stay easy to find.",
                 ),
+                Message::new(
+                    "$checklist-reply",
+                    "Maya Chen",
+                    morning(47),
+                    "I’ve reviewed the checklist. The synthetic dry run is ready.",
+                )
+                .replying_to(Some("$release-checklist".into())),
+                Message::new(
+                    "$older-reply",
+                    "Alex Morgan",
+                    morning(51),
+                    "This answer refers to an older message outside the preview.",
+                )
+                .replying_to(Some("$older-unloaded".into())),
             ],
         ),
         Room::new(

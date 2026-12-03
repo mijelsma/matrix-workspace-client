@@ -65,6 +65,7 @@ impl WorkspaceScreen {
                         .compact()
                         .icon(IconName::X)
                         .accessibility_label("Remove reply reference")
+                        .tooltip("Remove reply reference")
                         .on_click(cx.listener(|screen, _, window, cx| {
                             screen.retain_timeline_bottom(cx);
                             screen.composer_reply_to = None;
@@ -83,11 +84,10 @@ impl WorkspaceScreen {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let target = message.reply_to()?;
-        let history = &self.current_live_rooms(cx)?.history;
-        let original = history.message(target);
-        let context = ReplyContext::from_message(original).render(palette);
+        let original = self.reply_target(target, cx).map(|(_, original)| original);
+        let context = ReplyContext::from_message(original);
         if original.is_none_or(Message::is_redacted) {
-            return Some(context.into_any_element());
+            return Some(context.render(palette).into_any_element());
         }
         let target = target.to_owned();
         let id = SharedString::from(format!("reply-reference-{}", message.id));
@@ -95,24 +95,40 @@ impl WorkspaceScreen {
             Button::new(id)
                 .ghost()
                 .compact()
-                .accessibility_label("Jump to original message")
+                .accessibility_label(format!("Jump to original message · {}", context.label()))
+                .tooltip("Jump to original message")
                 .min_w(px(0.))
                 .w_full()
                 .h(px(dimension::MESSAGE_REPLY_CONTEXT))
                 .px(px(0.))
-                .child(context)
+                .child(context.render(palette))
                 .on_click(cx.listener(move |screen, _, window, cx| {
-                    let index = screen
-                        .current_live_rooms(cx)
-                        .and_then(|live| live.history.message_index(&target));
-                    if let Some(index) = index {
+                    if let Some((index, original)) = screen.reply_target(&target, cx)
+                        && !original.is_redacted()
+                    {
                         screen.scroll_to_message(index);
-                        screen.timeline_focus.focus(window, cx);
+                        if screen.live_rooms.is_some() {
+                            screen.timeline_focus.focus(window, cx);
+                        }
                         cx.notify();
                     }
                 }))
                 .into_any_element(),
         )
+    }
+
+    fn reply_target<'a>(&'a self, id: &str, cx: &'a Context<Self>) -> Option<(usize, &'a Message)> {
+        let messages = if let Some(live) = self.current_live_rooms(cx) {
+            live.history.messages()
+        } else if self.connection.is_none() {
+            &self.workspace.selected_room()?.messages
+        } else {
+            return None;
+        };
+        messages
+            .iter()
+            .enumerate()
+            .find(|(_, message)| message.id == id)
     }
 
     pub(super) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
