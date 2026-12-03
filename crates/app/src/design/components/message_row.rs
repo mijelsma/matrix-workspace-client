@@ -6,8 +6,8 @@ use gpui_kit::component::{
     text::TextView,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*,
-    px, rgb,
+    Anchor, AnyElement, FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*, px,
+    rgb,
 };
 use matrix_workspace_core::{Message, is_message_link};
 
@@ -16,6 +16,7 @@ use super::{attachment_card, avatar::initials};
 use crate::{
     MessageExtras,
     design::tokens::{color::Palette, dimension, radius, space, typography},
+    open_external_url::open_external_url,
 };
 
 pub(crate) const MESSAGE_ROW_HOVER_GROUP: &str = "message-row";
@@ -92,7 +93,7 @@ pub(crate) fn message_row(
         body.link(|link, _| is_message_link(link.url.as_str()).then(|| link.clone()))
             .on_link_click(|url, _, _, cx| {
                 if is_message_link(url.as_str()) {
-                    open_message_link(url.as_str(), cx);
+                    open_external_url(url.as_str(), cx);
                 }
             })
             .selectable(true)
@@ -289,18 +290,6 @@ pub(crate) fn message_body_width(narrow: bool, row_width: Pixels, header: Messag
 fn available_body_width(narrow: bool, row_width: Pixels) -> Pixels {
     let horizontal_padding = if narrow { space::LG } else { space::XXL } * 2.;
     (row_width - px(horizontal_padding + dimension::AVATAR + space::MD)).max(px(1.))
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn open_message_link(url: &str, cx: &mut App) {
-    cx.open_url(url);
-}
-
-#[cfg(target_family = "wasm")]
-fn open_message_link(url: &str, _: &mut App) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.open_with_url_and_target_and_features(url, "_blank", "noopener,noreferrer");
-    }
 }
 
 fn plain_text_document(text: &str) -> String {

@@ -1,9 +1,12 @@
+mod revocation;
+
 use std::cmp::Reverse;
 
 use matrix_sdk::{Client, HttpError};
 use matrix_workspace_core::{AccountDevice, DeviceName, DeviceRequestError, DeviceVerification};
 
 use crate::matrix_timestamp::{utc_datetime, utc_minute_label};
+pub(crate) use revocation::revoke_device;
 
 pub(crate) async fn list_devices(client: Client) -> Result<Vec<AccountDevice>, DeviceRequestError> {
     let user_id = client

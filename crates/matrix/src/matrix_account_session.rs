@@ -17,25 +17,26 @@ use matrix_workspace_core::{
     AccountActivationFuture, AccountDevices, AccountDirectory, AccountProfile,
     AuthenticatedAccount, ChannelCreationError, ChannelCreationFuture, ChannelJoinError,
     ChannelJoinFuture, DeviceChangeFuture, DeviceListFuture, DeviceName, DeviceRequestError,
-    DeviceVerificationAttempt, DeviceVerificationDecision, DeviceVerificationDecisionFuture,
-    DeviceVerificationError, DeviceVerificationNoticeFuture, DeviceVerificationProgress,
-    DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError, DirectChatFuture,
-    DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture, EditMessageError,
-    EditMessageFuture, EncryptionRecovery, GroupCreationError, GroupCreationFuture,
-    HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest, InvitationError,
-    InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LoadProfilePictureFuture,
-    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
-    MarkRoomReadError, MarkRoomReadFuture, OutgoingAttachment, OutgoingMessageEdit,
-    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest, ProfileError,
-    ProfilePictureEdit, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomMentionTargetsError,
-    RoomMentionTargetsFuture, RoomSyncError, RoomSyncFuture, SaveDisplayNameFuture,
-    SaveProfilePictureFuture, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture,
-    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome, StartDeviceVerificationFuture,
-    TypingNoticeError, TypingNoticeFuture,
+    DeviceRevocation, DeviceRevocationAuthorization, DeviceRevocationChallenge,
+    DeviceRevocationError, DeviceRevocationFuture, DeviceVerificationAttempt,
+    DeviceVerificationDecision, DeviceVerificationDecisionFuture, DeviceVerificationError,
+    DeviceVerificationNoticeFuture, DeviceVerificationProgress, DeviceVerificationProgressFuture,
+    DeviceVerifier, DirectChatError, DirectChatFuture, DisplayNameEdit, DownloadAttachmentError,
+    DownloadAttachmentFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
+    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
+    HistoryRecoveryRequest, InvitationError, InvitationFuture, InvitationResponse,
+    LoadDisplayNameFuture, LoadProfilePictureFuture, LocalMatrixData, LocalMatrixDataError,
+    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError, MarkRoomReadFuture,
+    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
+    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
+    PasswordSignInRequest, ProfileError, ProfilePictureEdit, ReactionError, ReactionFuture,
+    RedactMessageError, RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
+    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomMentionTargetsError, RoomMentionTargetsFuture, RoomSyncError, RoomSyncFuture,
+    SaveDisplayNameFuture, SaveProfilePictureFuture, SavedAccountsFuture, SendAttachmentError,
+    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    StartDeviceVerificationFuture, TypingNoticeError, TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -44,7 +45,7 @@ use crate::BrowserSessionPersistence as PlatformSessionPersistence;
 use crate::NativeSessionPersistence as PlatformSessionPersistence;
 use crate::{
     PersistentClientError, PersistentMatrixClient,
-    account_devices::{list_devices, rename_current_device},
+    account_devices::{list_devices, rename_current_device, revoke_device},
     account_profile::{
         load_display_name, load_profile_picture, save_display_name, save_profile_picture,
     },
@@ -313,6 +314,41 @@ impl AccountDevices for MatrixAccountSession {
             rename_current_device(client, &expected_device_id, name).await
         };
         run_sdk_operation(operation, DeviceRequestError::RequestFailed)
+    }
+
+    fn begin_device_revocation(&self, request: DeviceRevocation) -> DeviceRevocationFuture {
+        self.revoke_device(request, None)
+    }
+
+    fn continue_device_revocation(
+        &self,
+        challenge: &DeviceRevocationChallenge,
+        authorization: DeviceRevocationAuthorization,
+    ) -> DeviceRevocationFuture {
+        self.revoke_device(
+            challenge.revocation().clone(),
+            Some((challenge.clone(), authorization)),
+        )
+    }
+}
+
+impl MatrixAccountSession {
+    fn revoke_device(
+        &self,
+        request: DeviceRevocation,
+        continuation: Option<(DeviceRevocationChallenge, DeviceRevocationAuthorization)>,
+    ) -> DeviceRevocationFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, request.account()).ok_or(
+                DeviceRevocationError::Request(DeviceRequestError::AccountUnavailable),
+            )?;
+            revoke_device(client, request, continuation).await
+        };
+        run_sdk_operation(
+            operation,
+            DeviceRevocationError::Request(DeviceRequestError::RequestFailed),
+        )
     }
 }
 
@@ -1554,6 +1590,98 @@ mod tests {
                 .await,
             Ok(())
         );
+    }
+
+    #[tokio::test]
+    async fn revokes_one_other_device_only_after_its_bound_challenge() {
+        use matrix_workspace_core::DeviceRevocationProgress;
+
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("isolated device data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence);
+        let sign_in =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .unwrap();
+        let account = session.authenticate(sign_in).await.unwrap();
+        let inactive = AuthenticatedAccount::new(
+            account.user_id().to_owned(),
+            "https://different.example.org".into(),
+        );
+        assert!(
+            DeviceRevocation::new(account.clone(), "TESTDEVICE".into(), "TESTDEVICE".into())
+                .is_none()
+        );
+        let request =
+            DeviceRevocation::new(account.clone(), "TESTDEVICE".into(), "PEER".into()).unwrap();
+
+        let endpoint = "/_matrix/client/v3/delete_devices";
+        Mock::given(method("POST"))
+            .and(path(endpoint))
+            .and(bearer_token("synthetic-access-token"))
+            .and(wiremock::matchers::body_json(
+                serde_json::json!({"devices": ["PEER"]}),
+            ))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                "flows": [{"stages": ["m.login.password"]}, {"stages": ["m.login.sso"]}],
+                "session": "synthetic challenge&encoded",
+                "params": {"m.login.sso": {"url": "https://unrelated.example.org/"}}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(endpoint))
+            .and(bearer_token("synthetic-access-token"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "devices": ["PEER"],
+                "auth": {"session": "synthetic challenge&encoded"}
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        for stale in [
+            DeviceRevocation::new(inactive, "TESTDEVICE".into(), "PEER".into()).unwrap(),
+            DeviceRevocation::new(account, "OLDDEVICE".into(), "PEER".into()).unwrap(),
+        ] {
+            assert!(matches!(
+                session.begin_device_revocation(stale).await,
+                Err(DeviceRevocationError::Request(
+                    DeviceRequestError::AccountUnavailable | DeviceRequestError::DeviceUnavailable
+                ))
+            ));
+        }
+
+        let Ok(DeviceRevocationProgress::Reauthenticate(challenge)) =
+            session.begin_device_revocation(request.clone()).await
+        else {
+            panic!("expected confirmation challenge");
+        };
+        assert_eq!(challenge.revocation(), &request);
+        assert!(challenge.password_supported());
+        let mut fallback = url::Url::parse(challenge.browser_url().unwrap()).unwrap();
+        assert_eq!(
+            fallback.path(),
+            "/_matrix/client/v3/auth/m.login.sso/fallback/web"
+        );
+        assert_eq!(
+            fallback.query_pairs().collect::<Vec<_>>(),
+            [("session".into(), "synthetic challenge&encoded".into())]
+        );
+        fallback.set_path("/");
+        fallback.set_query(None);
+        assert_eq!(fallback, url::Url::parse(&server.uri()).unwrap());
+        assert!(matches!(
+            session
+                .continue_device_revocation(&challenge, DeviceRevocationAuthorization::Browser)
+                .await,
+            Ok(DeviceRevocationProgress::Removed)
+        ));
     }
 
     #[tokio::test]

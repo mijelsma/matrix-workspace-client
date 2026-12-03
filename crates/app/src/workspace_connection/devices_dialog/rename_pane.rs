@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{AccountDevice, DeviceName, DeviceRequestError};
 
-use super::{DeviceList, DevicesDialog};
+use super::{DeviceList, DevicePane, DevicesDialog};
 use crate::design::tokens::{color, space, typography};
 
 pub(super) struct RenamePane {
@@ -37,7 +37,7 @@ impl DevicesDialog {
             cx.subscribe_in(&input, window, |form, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => form.save_name(window, cx),
                 InputEvent::Change => {
-                    if let Some(pane) = &mut form.rename {
+                    if let DevicePane::Rename(pane) = &mut form.pane {
                         pane.error = None;
                         cx.notify();
                     }
@@ -45,7 +45,7 @@ impl DevicesDialog {
                 _ => {}
             });
         input.read(cx).focus_handle(cx).focus(window, cx);
-        self.rename = Some(RenamePane {
+        self.pane = DevicePane::Rename(RenamePane {
             device: device.clone(),
             input,
             error: None,
@@ -56,14 +56,14 @@ impl DevicesDialog {
 
     pub(super) fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.request.is_none() {
-            self.rename = None;
+            self.pane = DevicePane::List;
             self.rename_focus.focus(window, cx);
             cx.notify();
         }
     }
 
     fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pane) = &mut self.rename else {
+        let DevicePane::Rename(pane) = &mut self.pane else {
             return;
         };
         let value = pane.input.read(cx).value();
@@ -86,7 +86,7 @@ impl DevicesDialog {
             let result = result.await;
             let _ = form.update_in(cx, |form, window, cx| {
                 form.request = None;
-                let Some(pane) = &mut form.rename else {
+                let DevicePane::Rename(pane) = &mut form.pane else {
                     return;
                 };
                 if let Err(error) = result {

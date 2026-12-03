@@ -15,6 +15,11 @@ mod conversation_drafts;
 mod conversation_timeline;
 mod device_name;
 mod device_request_error;
+mod device_revocation;
+mod device_revocation_authorization;
+mod device_revocation_challenge;
+mod device_revocation_error;
+mod device_revocation_progress;
 mod device_verification;
 mod device_verification_attempt;
 mod device_verification_decision;
@@ -98,7 +103,9 @@ mod verification_emoji;
 mod workspace;
 
 pub use account_device::AccountDevice;
-pub use account_devices::{AccountDevices, DeviceChangeFuture, DeviceListFuture};
+pub use account_devices::{
+    AccountDevices, DeviceChangeFuture, DeviceListFuture, DeviceRevocationFuture,
+};
 pub use account_directory::{AccountActivationFuture, AccountDirectory, SavedAccountsFuture};
 pub use account_profile::{
     AccountProfile, LoadDisplayNameFuture, LoadProfilePictureFuture, SaveDisplayNameFuture,
@@ -119,6 +126,11 @@ pub use conversation_drafts::ConversationDrafts;
 pub use conversation_timeline::ConversationTimeline;
 pub use device_name::DeviceName;
 pub use device_request_error::DeviceRequestError;
+pub use device_revocation::DeviceRevocation;
+pub use device_revocation_authorization::DeviceRevocationAuthorization;
+pub use device_revocation_challenge::DeviceRevocationChallenge;
+pub use device_revocation_error::DeviceRevocationError;
+pub use device_revocation_progress::DeviceRevocationProgress;
 pub use device_verification::DeviceVerification;
 pub use device_verification_attempt::DeviceVerificationAttempt;
 pub use device_verification_decision::DeviceVerificationDecision;

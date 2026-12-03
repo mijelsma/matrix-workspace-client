@@ -27,11 +27,13 @@ use matrix_workspace_core::{
     AppearanceStorageUnavailable, AttachmentInfo, AttachmentKind, AuthenticatedAccount,
     ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
     ConversationDraft, ConversationDraftStore, DeviceChangeFuture, DeviceListFuture, DeviceName,
-    DeviceRequestError, DeviceVerification, DeviceVerificationAttempt, DeviceVerificationDecision,
-    DeviceVerificationDecisionFuture, DeviceVerificationNotice, DeviceVerificationNoticeFuture,
-    DeviceVerificationProgress, DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError,
-    DirectChatFuture, DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture,
-    DraftStorageError, EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
+    DeviceRequestError, DeviceRevocation, DeviceRevocationAuthorization, DeviceRevocationChallenge,
+    DeviceRevocationFuture, DeviceRevocationProgress, DeviceVerification,
+    DeviceVerificationAttempt, DeviceVerificationDecision, DeviceVerificationDecisionFuture,
+    DeviceVerificationNotice, DeviceVerificationNoticeFuture, DeviceVerificationProgress,
+    DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError, DirectChatFuture,
+    DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture, DraftStorageError,
+    EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
     GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
     HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
     HomeserverDiscoveryResult, IncomingDeviceVerification, InvitationError, InvitationFuture,
@@ -4718,10 +4720,125 @@ fn current_device_rename_preserves_identity_and_lets_the_user_retry(cx: &mut Tes
     assert!(devices.renames.borrow().is_empty());
 }
 
+#[gpui_kit::test]
+fn revokes_only_the_confirmed_other_device_after_reauthentication(cx: &mut TestAppContext) {
+    let rows = vec![
+        AccountDevice::new(
+            "HERE",
+            Some("Current session"),
+            true,
+            DeviceVerification::Verified,
+            None,
+        ),
+        AccountDevice::new(
+            "PEER",
+            Some("Travel browser"),
+            false,
+            DeviceVerification::Verified,
+            None,
+        ),
+        AccountDevice::new(
+            "THIRD",
+            Some("Other session"),
+            false,
+            DeviceVerification::Verified,
+            None,
+        ),
+    ];
+    let devices = Rc::new(FixtureDevices::with_lists(VecDeque::from([(
+        authenticated_account(),
+        Box::pin(async { Ok(rows) }) as DeviceListFuture,
+    )])));
+    let rooms = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
+    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+        services.with_devices(devices.clone())
+    });
+    cx.simulate_window_resize(window, size(px(360.), px(760.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        choose_account_action("Devices", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find_all_by_label("Actions for device HERE")
+                .is_empty()
+        );
+        window.click(("device-actions", 1usize), cx);
+        window.render_frame(cx);
+        let action = window
+            .find_by_label("Sign out this device")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(action.clone(), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("cancel-device-revocation").focused(),
+            Some(true)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("device-revocation-pane").is_none());
+        assert_eq!(devices.revocation_attempts.get(), 0);
+        window.click(("device-actions", 1usize), cx);
+        window.render_frame(cx);
+        window.click(action, cx);
+        window.render_frame(cx);
+        window.click("confirm-device-revocation", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Matrix password").focused(),
+            Some(true)
+        );
+        assert_eq!(devices.revocation_attempts.get(), 1);
+        window.input("synthetic-wrong-password", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("device-revocation-error").is_some());
+        assert!(window.find_by_label("Matrix password").value().is_none());
+        window.input("synthetic-password", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Actions for device PEER").len(), 0);
+        assert_eq!(
+            window.find_all_by_label("Actions for device THIRD").len(),
+            1
+        );
+        assert_eq!(
+            window
+                .find_all_by_label("Current session, HERE, this device, Verified")
+                .len(),
+            1
+        );
+        assert_eq!(window.find("close-matrix-devices").focused(), Some(true));
+    })
+    .unwrap();
+    assert_eq!(devices.revocation_attempts.get(), 3);
+}
+
 #[derive(Default)]
 struct FixtureDevices {
     lists: RefCell<VecDeque<(AuthenticatedAccount, DeviceListFuture)>>,
     renames: RefCell<VecDeque<Result<(), DeviceRequestError>>>,
+    revocation_attempts: Cell<usize>,
 }
 
 impl FixtureDevices {
@@ -4755,6 +4872,40 @@ impl AccountDevices for FixtureDevices {
             .pop_front()
             .expect("expected rename");
         Box::pin(async move { result })
+    }
+
+    fn begin_device_revocation(&self, request: DeviceRevocation) -> DeviceRevocationFuture {
+        assert_eq!(request.account(), &authenticated_account());
+        assert_eq!(request.current(), "HERE");
+        assert_eq!(request.target(), "PEER");
+        assert_eq!(self.revocation_attempts.replace(1), 0);
+        Box::pin(async move {
+            Ok(DeviceRevocationProgress::Reauthenticate(
+                DeviceRevocationChallenge::new(request, "synthetic-challenge".into(), None, true),
+            ))
+        })
+    }
+
+    fn continue_device_revocation(
+        &self,
+        challenge: &DeviceRevocationChallenge,
+        authorization: DeviceRevocationAuthorization,
+    ) -> DeviceRevocationFuture {
+        let DeviceRevocationAuthorization::Password(password) = authorization else {
+            panic!("expected masked password authorization");
+        };
+        assert_eq!(challenge.revocation().target(), "PEER");
+        assert_eq!(challenge.session(), "synthetic-challenge");
+        let attempts = self.revocation_attempts.get();
+        self.revocation_attempts.set(attempts + 1);
+        let result = if attempts == 1 {
+            assert_eq!(password.as_str(), "synthetic-wrong-password");
+            DeviceRevocationProgress::Reauthenticate(challenge.clone())
+        } else {
+            assert_eq!(password.as_str(), "synthetic-password");
+            DeviceRevocationProgress::Removed
+        };
+        Box::pin(async move { Ok(result) })
     }
 }
 
