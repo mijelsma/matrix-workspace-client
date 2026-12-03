@@ -4,6 +4,7 @@ mod attachment_preview;
 mod composer_emoji;
 mod composer_mentions;
 mod conversation_dialog;
+mod conversation_finder;
 mod draft_persistence;
 mod history_recovery_dialog;
 mod live_rooms;
@@ -71,6 +72,7 @@ pub struct WorkspaceScreen {
     room_member_counts: HashMap<String, u32>,
     status: Option<WorkspaceStatus>,
     sidebar_scroll: ScrollHandle,
+    conversation_finder_focus: FocusHandle,
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
     timeline_focus: FocusHandle,
     composer: Entity<TextareaState>,
@@ -198,6 +200,7 @@ impl WorkspaceScreen {
             timeline_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
             timeline_focus: cx.focus_handle().tab_stop(true),
             sidebar_scroll: ScrollHandle::new(),
+            conversation_finder_focus: cx.focus_handle(),
             composer,
             composer_reply_to: None,
             drafts: ConversationDrafts::default(),
@@ -577,6 +580,16 @@ impl Render for WorkspaceScreen {
         let on_select: SelectRoom = Rc::new(move |room_id, window, cx| {
             entity.update(cx, |screen, cx| screen.select_room(room_id, window, cx));
         });
+        let sidebar_search = has_conversations.then(|| {
+            let style = ButtonCustomVariant::new(cx)
+                .color(rgb(palette.nav_hover).into())
+                .foreground(rgb(palette.nav_text).into())
+                .hover(rgb(palette.nav_active).into())
+                .active(rgb(palette.nav_active).into());
+            self.conversation_finder_trigger(Some(style), cx)
+        });
+        let compact_search =
+            (is_narrow && has_conversations).then(|| self.conversation_finder_trigger(None, cx));
 
         div()
             .id("workspace-shell")
@@ -586,6 +599,7 @@ impl Render for WorkspaceScreen {
                     window.prevent_default();
                     screen.set_narrow_navigation(false, window, cx);
                 }
+                screen.open_finder_from_key(event, window, cx);
             }))
             .size_full()
             .min_w(px(0.))
@@ -619,6 +633,7 @@ impl Render for WorkspaceScreen {
                     SidebarLayout {
                         back,
                         workspace_control: account_menu,
+                        search: sidebar_search,
                         invitations,
                         start_direct_message,
                         channel_actions,
@@ -640,6 +655,7 @@ impl Render for WorkspaceScreen {
                         heading,
                         is_narrow,
                         navigation_control,
+                        compact_search,
                         Some(self.appearance.clone().into_any_element()),
                         palette,
                     ))

@@ -205,6 +205,7 @@ impl Render for ComponentGallery {
                         SidebarLayout {
                             back: None,
                             workspace_control: None,
+                            search: None,
                             invitations: Vec::new(),
                             start_direct_message: None,
                             channel_actions: None,
@@ -229,6 +230,7 @@ impl Render for ComponentGallery {
                             member_count: presentation.room_member_count(&selected_room.id),
                         },
                         is_narrow,
+                        None,
                         None,
                         None,
                         palette,

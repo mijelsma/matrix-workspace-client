@@ -2,11 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, Pixels, ScrollHandle, TestSupportExt as _, Window,
-    assets::IconName,
-    component::{Icon, Sizable as _},
-    div,
-    prelude::*,
-    px, rgb,
+    div, prelude::*, px, rgb,
 };
 use matrix_workspace_core::{Room, RoomKind};
 
@@ -23,6 +19,7 @@ pub type SelectRoom = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub(crate) struct SidebarLayout {
     pub(crate) back: Option<AnyElement>,
     pub(crate) workspace_control: Option<AnyElement>,
+    pub(crate) search: Option<AnyElement>,
     pub(crate) invitations: Vec<AnyElement>,
     pub(crate) start_direct_message: Option<AnyElement>,
     pub(crate) channel_actions: Option<AnyElement>,
@@ -43,6 +40,7 @@ pub(crate) fn conversation_sidebar(
     let SidebarLayout {
         back,
         workspace_control,
+        search,
         invitations,
         start_direct_message,
         channel_actions,
@@ -125,23 +123,13 @@ pub(crate) fn conversation_sidebar(
                 }))
                 .children(back),
         )
-        .child(
+        .children(search.map(|search| {
             div()
                 .mx(px(space::MD))
                 .mt(px(space::MD))
-                .h(px(34.))
                 .flex_shrink_0()
-                .px(px(space::MD))
-                .flex()
-                .items_center()
-                .gap(px(space::SM))
-                .rounded(px(radius::SM))
-                .bg(rgb(palette.nav_hover))
-                .text_color(rgb(palette.nav_muted))
-                .text_size(px(typography::META))
-                .child(Icon::new(IconName::Search).small())
-                .child("Search workspace"),
-        )
+                .child(search)
+        }))
         .children(space_picker.map(|picker| {
             div()
                 .mx(px(space::SM))

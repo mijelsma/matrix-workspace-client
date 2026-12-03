@@ -165,6 +165,12 @@ fn switches_channels_with_tab_enter_and_space(cx: &mut TestAppContext) {
 
         window.press("tab", cx);
         window.render_frame(cx);
+        assert_eq!(
+            window.find("workspace-conversation-search").focused(),
+            Some(true)
+        );
+        window.press("tab", cx);
+        window.render_frame(cx);
         assert_eq!(window.find(("room", 0usize)).focused(), Some(true));
 
         window.press("tab", cx);
@@ -336,6 +342,11 @@ fn narrow_channel_list_returns_focus_and_keeps_each_draft(cx: &mut TestAppContex
         window.input("My general draft", cx);
         window.click("open-channel-navigation", cx);
         window.press("tab", cx);
+        assert_eq!(
+            window.find("workspace-conversation-search").focused(),
+            Some(true)
+        );
+        window.press("tab", cx);
         window.press("tab", cx);
         assert_eq!(window.find_by_label("Open #product").focused(), Some(true));
         window.press("space", cx);
@@ -403,7 +414,7 @@ fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
     .unwrap();
     cx.run_until_parked();
 
-    for _ in 0..5 {
+    for _ in 0..6 {
         cx.update_window(window, |_, window, cx| window.press("tab", cx))
             .unwrap();
         cx.run_until_parked();
@@ -415,7 +426,7 @@ fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
         assert!(
             last.bounds().bottom() <= window.find("conversation-sidebar-list").bounds().bottom()
         );
-        for _ in 0..5 {
+        for _ in 0..6 {
             window.press("shift-tab", cx);
         }
     })
@@ -428,6 +439,11 @@ fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
         assert_eq!(window.find_all("conversation-sidebar").len(), 1);
         assert_eq!(window.find_all("message-composer").len(), 1);
         assert!(window.find_all("back-to-conversation").is_empty());
+        window.press("tab", cx);
+        assert_eq!(
+            window.find("workspace-conversation-search").focused(),
+            Some(true)
+        );
         window.press("tab", cx);
         assert_eq!(window.find(("room", 0usize)).focused(), Some(true));
     })
@@ -563,6 +579,11 @@ fn keyboard_appearance_choice_is_restored_in_a_new_window(cx: &mut TestAppContex
         window.press("tab", cx);
         window.press("tab", cx);
         assert_eq!(
+            window.find("header-conversation-search").focused(),
+            Some(true)
+        );
+        window.press("tab", cx);
+        assert_eq!(
             window.find_by_label("Appearance: System").focused(),
             Some(true)
         );
@@ -601,6 +622,7 @@ fn keeps_the_selected_mode_when_saving_fails_and_allows_retry(cx: &mut TestAppCo
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
+        window.press("tab", cx);
         window.press("tab", cx);
         window.press("tab", cx);
         window.press("enter", cx);
@@ -4302,6 +4324,151 @@ fn keyboard_opens_a_joined_direct_conversation_without_a_channel_prefix(cx: &mut
         window.render_frame(cx);
         assert_eq!(window.find_by_label("Message Maya Chen").value(), Some(""));
         assert!(window.find_all_by_label("Message #Maya Chen").is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn conversation_finder_uses_local_results_and_preserves_a_draft(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!person:example.org", "Shared Person", "", 0, Vec::new())
+                .with_kind(matrix_workspace_core::RoomKind::Direct),
+            Room::new("!group:example.org", "Shared Project", "", 0, Vec::new())
+                .with_kind(matrix_workspace_core::RoomKind::Group),
+        ])
+    }) as FixtureRoomListFuture]);
+    for room in [
+        "!studio:example.org",
+        "!group:example.org",
+        "!studio:example.org",
+    ] {
+        adapter
+            .history
+            .borrow_mut()
+            .push_back((room, Box::pin(async { Ok(RoomHistoryPage::default()) })));
+    }
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(composer, cx);
+        window.input("Keep this conversation draft", cx);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            },
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("workspace-conversation-finder").is_some());
+        assert_eq!(
+            window
+                .find_by_label("Search channels, DMs and groups")
+                .focused(),
+            Some(true),
+        );
+        window.input("missing", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find_by_label("Search channels, DMs and groups")
+                .value(),
+            Some("missing"),
+        );
+        assert!(window.try_find("conversation-finder-empty").is_some());
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        window.input("SHARED", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Open Shared Person, DM").len(), 1);
+        assert_eq!(
+            window.find_all_by_label("Open Shared Project, Group").len(),
+            1
+        );
+        assert!(window.try_find("conversation-finder-empty").is_none());
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("workspace-conversation-finder").is_none());
+        assert_eq!(
+            window.find_by_label("Message Shared Project").focused(),
+            Some(true)
+        );
+        window.click("workspace-conversation-search", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("workspace-conversation-finder").is_none());
+        assert_eq!(
+            window.find("workspace-conversation-search").focused(),
+            Some(true)
+        );
+    })
+    .unwrap();
+    cx.simulate_window_resize(window, size(px(360.), px(760.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("header-conversation-search", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("#StuDio", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Open #studio, Channel").len(), 1);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Keep this conversation draft")
+        );
+        assert_eq!(
+            window.find_by_label("Message #studio").focused(),
+            Some(true)
+        );
     })
     .unwrap();
 }

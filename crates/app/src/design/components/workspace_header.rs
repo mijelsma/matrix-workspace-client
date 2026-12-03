@@ -25,21 +25,17 @@ pub(crate) fn workspace_header(
     heading: WorkspaceHeading,
     narrow: bool,
     navigation_control: Option<AnyElement>,
+    search_control: Option<AnyElement>,
     appearance_control: Option<AnyElement>,
     palette: Palette,
 ) -> impl IntoElement {
-    let (title, subtitle, member_count, has_conversation) = match heading {
-        WorkspaceHeading::Workspace { name, subtitle } => (name, subtitle, None, false),
+    let (title, subtitle, member_count) = match heading {
+        WorkspaceHeading::Workspace { name, subtitle } => (name, subtitle, None),
         WorkspaceHeading::Conversation {
             name,
             topic,
             member_count,
-        } => (
-            name,
-            (!topic.is_empty()).then_some(topic),
-            member_count,
-            true,
-        ),
+        } => (name, (!topic.is_empty()).then_some(topic), member_count),
     };
     let member_action = (!narrow)
         .then(|| member_count.map(|count| format!("{count} members")))
@@ -92,17 +88,13 @@ pub(crate) fn workspace_header(
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(space::SM))
-                .children(
-                    member_action.map(|label| header_action(IconName::Users, Some(label), palette)),
-                )
-                .when(has_conversation, |header| {
-                    header.child(header_action(IconName::Search, None, palette))
-                })
+                .children(member_action.map(|label| header_member_count(label, palette)))
+                .children(search_control)
                 .children(appearance_control),
         )
 }
 
-fn header_action(icon: IconName, label: Option<String>, palette: Palette) -> impl IntoElement {
+fn header_member_count(label: String, palette: Palette) -> impl IntoElement {
     div()
         .h(px(dimension::HEADER_ACTION))
         .min_w(px(dimension::HEADER_ACTION))
@@ -118,6 +110,6 @@ fn header_action(icon: IconName, label: Option<String>, palette: Palette) -> imp
         .text_color(rgb(palette.text_muted))
         .text_size(px(typography::META))
         .hover(|style| style.bg(rgb(palette.surface_hover)))
-        .child(Icon::new(icon).small())
-        .children(label)
+        .child(Icon::new(IconName::Users).small())
+        .child(label)
 }
