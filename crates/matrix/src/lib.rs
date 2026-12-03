@@ -1,8 +1,10 @@
+mod attachment_metadata;
 #[cfg(any(target_family = "wasm", test))]
 mod browser_session_persistence;
 mod create_channel;
 mod create_group;
 mod direct_chat;
+mod download_attachment;
 mod edit_message;
 mod homeserver_input;
 mod homeserver_probe;

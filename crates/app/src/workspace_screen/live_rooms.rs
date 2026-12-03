@@ -10,7 +10,8 @@ use matrix_workspace_core::{
 };
 
 use super::{
-    WorkspaceScreen, attachment_delivery::AttachmentDelivery, message_delivery::MessageDelivery,
+    WorkspaceScreen, attachment_delivery::AttachmentDelivery,
+    attachment_download::AttachmentDownload, message_delivery::MessageDelivery,
     message_reactions::MessageReactions, room_history::RoomHistory,
     room_invitations::RoomInvitations, space_navigation::SpaceNavigation,
 };
@@ -25,6 +26,7 @@ pub(super) struct LiveRooms {
     pub(super) history: RoomHistory,
     pub(super) delivery: MessageDelivery,
     pub(super) attachments: AttachmentDelivery,
+    pub(super) download: AttachmentDownload,
     pub(super) reactions: MessageReactions,
     pub(super) invitations: RoomInvitations,
     pub(super) spaces: SpaceNavigation,
@@ -75,6 +77,7 @@ impl LiveRooms {
             history: RoomHistory::default(),
             delivery: MessageDelivery::default(),
             attachments: AttachmentDelivery::Idle,
+            download: AttachmentDownload::Idle,
             reactions: MessageReactions::default(),
             invitations: RoomInvitations::default(),
             spaces: SpaceNavigation::new(cx),
@@ -156,6 +159,7 @@ impl WorkspaceScreen {
         live.history.clear();
         live.delivery = MessageDelivery::default();
         live.attachments = AttachmentDelivery::Idle;
+        live.download = AttachmentDownload::Idle;
         live.reactions = MessageReactions::default();
         live.invitations = RoomInvitations::default();
         live.spaces.reconcile(Vec::new());

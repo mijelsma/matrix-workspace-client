@@ -2,11 +2,11 @@ use std::{future::Future, pin::Pin};
 
 use crate::{
     AuthenticatedAccount, ChannelCreationError, ChannelJoinError, DirectChatError,
-    EditMessageError, GroupCreationError, InvitationError, InvitationResponse, Message,
-    MessageEdit, MessageReaction, OutgoingAttachment, OutgoingMessageEdit,
-    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, ReactionError, RedactMessageError,
-    Room, RoomDirectory, RoomDirectoryError, RoomHistoryError, RoomHistoryPage, RoomSyncBatch,
-    RoomSyncError, SendAttachmentError, SendTextError,
+    DownloadAttachmentError, EditMessageError, GroupCreationError, InvitationError,
+    InvitationResponse, Message, MessageEdit, MessageReaction, OutgoingAttachment,
+    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText, ReactionError,
+    RedactMessageError, Room, RoomDirectory, RoomDirectoryError, RoomHistoryError, RoomHistoryPage,
+    RoomSyncBatch, RoomSyncError, SendAttachmentError, SendTextError,
 };
 
 pub type RoomDirectoryFuture =
@@ -16,6 +16,8 @@ pub type RoomHistoryFuture =
 
 pub type SendTextFuture = Pin<Box<dyn Future<Output = Result<Message, SendTextError>>>>;
 pub type SendAttachmentFuture = Pin<Box<dyn Future<Output = Result<Message, SendAttachmentError>>>>;
+pub type DownloadAttachmentFuture =
+    Pin<Box<dyn Future<Output = Result<Vec<u8>, DownloadAttachmentError>>>>;
 pub type EditMessageFuture = Pin<Box<dyn Future<Output = Result<MessageEdit, EditMessageError>>>>;
 pub type ReactionFuture = Pin<Box<dyn Future<Output = Result<MessageReaction, ReactionError>>>>;
 pub type RedactMessageFuture = Pin<Box<dyn Future<Output = Result<(), RedactMessageError>>>>;
@@ -46,6 +48,13 @@ pub trait RoomAccess {
         account: AuthenticatedAccount,
         request: OutgoingAttachment,
     ) -> SendAttachmentFuture;
+
+    fn download_attachment(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        event_id: String,
+    ) -> DownloadAttachmentFuture;
 
     fn edit_message(
         &self,

@@ -1,4 +1,5 @@
 mod attachment_delivery;
+mod attachment_download;
 mod conversation_dialog;
 mod history_recovery_dialog;
 mod live_rooms;
@@ -36,9 +37,10 @@ use crate::{
     demo_presentation,
     design::{
         components::{
-            MessageBodyFormat, MessageRowStyle, SelectRoom, SidebarLayout, WorkspaceEmptyState,
-            WorkspaceHeading, composer, conversation_sidebar, message_body_width, message_row,
-            status_banner, workspace_empty_state, workspace_header, workspace_rail,
+            MessageBodyFormat, MessageRowAccessories, MessageRowStyle, SelectRoom, SidebarLayout,
+            WorkspaceEmptyState, WorkspaceHeading, composer, conversation_sidebar,
+            message_body_width, message_row, status_banner, workspace_empty_state,
+            workspace_header, workspace_rail,
         },
         tokens::{breakpoint, color, dimension, typography},
     },
@@ -195,6 +197,7 @@ impl WorkspaceScreen {
         if let Some(live) = &mut self.live_rooms {
             // A file selection belongs to this visit to the conversation.
             live.attachments = attachment_delivery::AttachmentDelivery::Idle;
+            live.download = attachment_download::AttachmentDownload::Idle;
         }
 
         let previous_draft = self.composer_draft(cx);
@@ -330,9 +333,14 @@ impl WorkspaceScreen {
                                             MessageBodyFormat::PreviewMarkdown
                                         },
                                     },
-                                    screen.message_actions(message, narrow, cx),
-                                    screen.message_reply_reference(message, palette, cx),
-                                    screen.message_reaction_chips(message, palette, cx),
+                                    MessageRowAccessories {
+                                        action: screen.message_actions(message, narrow, cx),
+                                        reply: screen.message_reply_reference(message, palette, cx),
+                                        reaction_chips: screen
+                                            .message_reaction_chips(message, palette, cx),
+                                        attachment: screen
+                                            .message_attachment_control(message, palette, cx),
+                                    },
                                 )
                                 .into_any_element()
                             })
@@ -563,6 +571,7 @@ impl Render for WorkspaceScreen {
                                 .flex()
                                 .flex_col()
                                 .children(self.reaction_failure_banner(&room.id, palette, cx))
+                                .children(self.attachment_download_error(palette, cx))
                                 .child(self.render_room_history(
                                     is_narrow,
                                     timeline_width,

@@ -21,8 +21,8 @@ pub use account_session_panel::{
 pub(crate) use composer::{ComposerDelivery, ComposerSubmission, composer};
 pub use homeserver_connection::homeserver_connection;
 pub(crate) use message_row::{
-    MESSAGE_ROW_HOVER_GROUP, MessageBodyFormat, MessageRowStyle, message_body_width, message_row,
-    reaction_pill,
+    MESSAGE_ROW_HOVER_GROUP, MessageBodyFormat, MessageRowAccessories, MessageRowStyle,
+    message_body_width, message_row, reaction_pill,
 };
 pub(crate) use reply_context::ReplyContext;
 pub(crate) use sidebar::{SelectRoom, SidebarLayout, conversation_sidebar};

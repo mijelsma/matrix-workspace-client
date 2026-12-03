@@ -25,22 +25,22 @@ use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
     AppearanceStorageFuture, AppearanceStorageUnavailable, AttachmentInfo, AuthenticatedAccount,
     ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
-    DirectChatError, DirectChatFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
-    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
-    HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
-    HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
-    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, MatrixSpace, Message, MessageEdit, MessageReaction,
-    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
-    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ReactionError,
-    ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
-    RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
-    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
-    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
-    SsoSignInOutcome, WorkspaceSnapshot,
+    DirectChatError, DirectChatFuture, DownloadAttachmentError, DownloadAttachmentFuture,
+    EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
+    GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
+    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
+    HomeserverDiscoveryResult, InvitationError, InvitationFuture, InvitationResponse,
+    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
+    MatrixSpace, Message, MessageEdit, MessageReaction, OutgoingAttachment, OutgoingMessageEdit,
+    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInFuture, ReactionError, ReactionFuture, RedactMessageError,
+    RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
+    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomHistoryPage, RoomInvitation, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline,
+    RoomTimelineUpdate, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture,
+    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignInCapabilities, SignInProvider, SignOutError, SignOutFuture,
+    SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -2273,6 +2273,119 @@ fn attaches_a_file_only_after_confirmation_and_retries_without_losing_the_draft(
 }
 
 #[gpui_kit::test]
+fn saves_an_attachment_only_after_choosing_a_destination_and_retries(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!other:example.org", "other", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async {
+            Ok(RoomHistoryPage {
+                timeline: RoomTimeline {
+                    messages: vec![
+                        Message::new("$file", "@bob:example.org", "09:12", "handoff.txt")
+                            .with_attachment(AttachmentInfo::new("handoff.txt", Some(17))),
+                    ],
+                    ..RoomTimeline::default()
+                },
+                previous: None,
+            })
+        }),
+    ));
+    let results: [DownloadAttachmentFuture; 2] = [
+        Box::pin(async { Err(DownloadAttachmentError::RequestFailed) }),
+        Box::pin(async { Ok(b"Synthetic handoff".to_vec()) }),
+    ];
+    adapter.downloads.borrow_mut().extend(results);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(adapter.downloaded.borrow().is_empty());
+    let save_id = "save-attachment-$file";
+    for _ in 0..24 {
+        let reached = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                if window.find(save_id).focused() == Some(true) {
+                    window.press("enter", cx);
+                    true
+                } else {
+                    window.press("tab", cx);
+                    false
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+        if reached {
+            break;
+        }
+    }
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert!(adapter.downloaded.borrow().is_empty());
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("saved.txt");
+    for retry in [false, true] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.try_find("attachment-download-failed").is_some(),
+                retry
+            );
+            window.click(save_id, cx);
+        })
+        .unwrap();
+        assert!(cx.did_prompt_for_new_path());
+        assert!(!path.exists());
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+    }
+    assert_eq!(std::fs::read(path).unwrap(), b"Synthetic handoff");
+    let cancelled = Rc::new(Cell::new(false));
+    let signal = DropSignal(cancelled.clone());
+    adapter
+        .downloads
+        .borrow_mut()
+        .push_back(Box::pin(async move {
+            let _signal = signal;
+            pending().await
+        }));
+    let stale = directory.path().join("stale.txt");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(save_id, cx);
+    })
+    .unwrap();
+    cx.simulate_new_path_selection(|_| Some(stale.clone()));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cancelled.get());
+    assert!(!stale.exists());
+    let downloaded = adapter.downloaded.borrow();
+    assert_eq!(downloaded.len(), 3);
+    assert_eq!(
+        downloaded[0],
+        ("!studio:example.org".into(), "$file".into())
+    );
+    assert_eq!(downloaded[0], downloaded[1]);
+    assert_eq!(downloaded[0], downloaded[2]);
+}
+
+#[gpui_kit::test]
 fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
     cx: &mut TestAppContext,
 ) {
@@ -4325,6 +4438,8 @@ struct RoomRequests {
     sends: RefCell<VecDeque<SendTextFuture>>,
     uploads: RefCell<VecDeque<SendAttachmentFuture>>,
     uploaded: RefCell<Vec<OutgoingAttachment>>,
+    downloads: RefCell<VecDeque<DownloadAttachmentFuture>>,
+    downloaded: RefCell<Vec<(String, String)>>,
     edits: RefCell<VecDeque<EditMessageFuture>>,
     edited: RefCell<Vec<OutgoingMessageEdit>>,
     deletions: RefCell<VecDeque<RedactMessageFuture>>,
@@ -4406,6 +4521,20 @@ impl RoomAccess for RoomRequests {
             .borrow_mut()
             .pop_front()
             .expect("expected attachment")
+    }
+
+    fn download_attachment(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        event_id: String,
+    ) -> DownloadAttachmentFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.downloaded.borrow_mut().push((room_id, event_id));
+        self.downloads
+            .borrow_mut()
+            .pop_front()
+            .expect("expected download")
     }
 
     fn edit_message(
@@ -4516,6 +4645,8 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         sends: RefCell::default(),
         uploads: RefCell::default(),
         uploaded: RefCell::default(),
+        downloads: RefCell::default(),
+        downloaded: RefCell::default(),
         edits: RefCell::default(),
         edited: RefCell::default(),
         deletions: RefCell::default(),

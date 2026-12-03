@@ -14,18 +14,18 @@ use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AuthenticatedAccount, ChannelCreationError,
     ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture, DirectChatError, DirectChatFuture,
-    EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
-    GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
-    InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingAttachment, OutgoingMessageEdit,
-    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest, ReactionError,
-    ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
-    RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SavedAccountsFuture,
-    SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
-    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError, SignOutFuture,
-    SignOutOutcome,
+    DownloadAttachmentError, DownloadAttachmentFuture, EditMessageError, EditMessageFuture,
+    EncryptionRecovery, GroupCreationError, GroupCreationFuture, HistoryRecoveryError,
+    HistoryRecoveryFuture, HistoryRecoveryRequest, InvitationError, InvitationFuture,
+    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    LocalMatrixDataStatusFuture, OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction,
+    OutgoingReaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, PasswordSignInRequest, ReactionError, ReactionFuture, RedactMessageError,
+    RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess,
+    RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError,
+    RoomSyncFuture, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError,
+    SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut,
+    SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -37,6 +37,7 @@ use crate::{
     create_channel::create_channel,
     create_group::create_group,
     direct_chat::open_direct_chat,
+    download_attachment::download_attachment,
     edit_message::edit_message,
     homeserver_input::validate_homeserver_input,
     join_channel::join_channel,
@@ -308,6 +309,21 @@ impl RoomAccess for MatrixAccountSession {
             send_attachment(client, &account, request).await
         };
         run_sdk_operation(operation, SendAttachmentError::RequestFailed)
+    }
+
+    fn download_attachment(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        event_id: String,
+    ) -> DownloadAttachmentFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(DownloadAttachmentError::Unavailable)?;
+            download_attachment(client, &room_id, &event_id).await
+        };
+        run_sdk_operation(operation, DownloadAttachmentError::RequestFailed)
     }
 
     fn edit_message(

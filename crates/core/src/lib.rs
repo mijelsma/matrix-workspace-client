@@ -10,6 +10,7 @@ mod conversation_drafts;
 mod conversation_timeline;
 mod direct_chat_error;
 mod display_label;
+mod download_attachment_error;
 mod edit_message_error;
 mod encryption_recovery;
 mod formatted_message_body;
@@ -77,6 +78,7 @@ pub use conversation_draft::ConversationDraft;
 pub use conversation_drafts::ConversationDrafts;
 pub use conversation_timeline::ConversationTimeline;
 pub use direct_chat_error::DirectChatError;
+pub use download_attachment_error::DownloadAttachmentError;
 pub use edit_message_error::EditMessageError;
 pub use encryption_recovery::{EncryptionRecovery, HistoryRecoveryFuture};
 pub use formatted_message_body::{FormattedMessageBody, is_message_link};
@@ -111,9 +113,10 @@ pub use reaction_summary::ReactionSummary;
 pub use redact_message_error::RedactMessageError;
 pub use room::Room;
 pub use room_access::{
-    ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, EditMessageFuture,
-    GroupCreationFuture, InvitationFuture, ReactionFuture, RedactMessageFuture, RoomAccess,
-    RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture, SendAttachmentFuture, SendTextFuture,
+    ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, DownloadAttachmentFuture,
+    EditMessageFuture, GroupCreationFuture, InvitationFuture, ReactionFuture, RedactMessageFuture,
+    RoomAccess, RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture, SendAttachmentFuture,
+    SendTextFuture,
 };
 pub use room_directory::RoomDirectory;
 pub use room_directory_error::RoomDirectoryError;

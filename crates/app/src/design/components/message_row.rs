@@ -32,14 +32,20 @@ pub(crate) struct MessageRowStyle {
     pub(crate) format: MessageBodyFormat,
 }
 
+#[derive(Default)]
+pub(crate) struct MessageRowAccessories {
+    pub(crate) action: Option<AnyElement>,
+    pub(crate) reply: Option<AnyElement>,
+    pub(crate) reaction_chips: Vec<AnyElement>,
+    pub(crate) attachment: Option<AnyElement>,
+}
+
 pub(crate) fn message_row(
     index: usize,
     message: Message,
     extras: MessageExtras,
     style: MessageRowStyle,
-    action: Option<AnyElement>,
-    reply: Option<AnyElement>,
-    reaction_chips: Vec<AnyElement>,
+    accessories: MessageRowAccessories,
 ) -> impl IntoElement {
     let MessageRowStyle {
         narrow,
@@ -47,13 +53,21 @@ pub(crate) fn message_row(
         palette,
         format,
     } = style;
+    let MessageRowAccessories {
+        action,
+        reply,
+        reaction_chips,
+        attachment,
+    } = accessories;
     let edited = message.is_edited();
     let redacted = message.is_redacted();
     let (avatar_background, avatar_text) = avatar_colors(&message.sender, palette);
     let sender_initials = initials(message.author_label());
     let available_body_width = available_body_width(narrow, row_width);
     let body_width = message_body_width(narrow, row_width);
-    let body = if let Some(file) = message.attachment() {
+    let body = if let Some(attachment) = attachment {
+        attachment
+    } else if let Some(file) = message.attachment() {
         attachment_card(file, palette).into_any_element()
     } else {
         let body = match (redacted, format) {

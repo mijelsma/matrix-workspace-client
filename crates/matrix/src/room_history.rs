@@ -17,11 +17,14 @@ use matrix_sdk::{
     },
 };
 use matrix_workspace_core::{
-    AttachmentInfo, FormattedMessageBody, Message, MessageEdit, MessageReaction, MessageTimestamp,
+    FormattedMessageBody, Message, MessageEdit, MessageReaction, MessageTimestamp,
     RoomHistoryError, RoomHistoryPage, RoomTimeline,
 };
 
-use crate::{message_authors::apply_message_authors, room_directory::joined_room};
+use crate::{
+    attachment_metadata::read_attachment, message_authors::apply_message_authors,
+    room_directory::joined_room,
+};
 
 const HISTORY_PAGE_SIZE: u32 = 30;
 
@@ -128,7 +131,7 @@ pub(crate) fn project_timeline(
             )
             .replying_to(reply_target.clone())
         };
-        if let Some(attachment) = read_attachment(msgtype) {
+        if let Some((attachment, _)) = read_attachment(msgtype) {
             timeline
                 .messages
                 .push(row(attachment.name()).with_attachment(attachment));
@@ -159,29 +162,6 @@ pub(crate) fn project_timeline(
         );
     }
     timeline
-}
-
-fn read_attachment(msgtype: &MessageType) -> Option<AttachmentInfo> {
-    let (name, size) = match msgtype {
-        MessageType::File(file) => (
-            file.filename(),
-            file.info.as_ref().and_then(|info| info.size),
-        ),
-        MessageType::Image(image) => (
-            image.filename(),
-            image.info.as_ref().and_then(|info| info.size),
-        ),
-        MessageType::Audio(audio) => (
-            audio.filename(),
-            audio.info.as_ref().and_then(|info| info.size),
-        ),
-        MessageType::Video(video) => (
-            video.filename(),
-            video.info.as_ref().and_then(|info| info.size),
-        ),
-        _ => return None,
-    };
-    Some(AttachmentInfo::new(name, size.map(u64::from)))
 }
 
 pub(crate) fn project_message_edit(event: &TimelineEvent) -> Option<MessageEdit> {
