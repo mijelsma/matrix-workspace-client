@@ -1,7 +1,8 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
-    future::pending,
+    future::{Future, pending},
+    pin::Pin,
     rc::Rc,
     task::Poll,
     time::Duration,
@@ -24,11 +25,12 @@ use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
     AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount,
     HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
-    HomeserverDiscoveryResult, JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData,
-    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, Message,
-    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomHistoryError,
-    RoomHistoryFuture, RoomHistoryPage, RoomSyncError, RoomSyncFuture, RoomTimelineUpdate,
+    HomeserverDiscoveryResult, InvitationError, InvitationFuture, InvitationResponse,
+    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
+    Message, OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory,
+    RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage,
+    RoomInvitation, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimelineUpdate,
     SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
     SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
     SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
@@ -1162,7 +1164,8 @@ fn signs_in_with_a_masked_password_on_desktop_and_narrow_layouts(cx: &mut TestAp
                             no_session_sign_out(),
                             no_local_matrix_data(),
                             Some(room_requests([
-                                Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture,
+                                Box::pin(async { Ok(vec![joined_channel()]) })
+                                    as FixtureRoomListFuture,
                             ])),
                             None,
                         ),
@@ -1360,7 +1363,7 @@ fn retries_joined_channels_and_distinguishes_an_empty_result(cx: &mut TestAppCon
     let window = open_restored_workspace(
         cx,
         room_requests([
-            Box::pin(async { Err(JoinedRoomsError::Unavailable) }) as JoinedRoomsFuture,
+            Box::pin(async { Err(RoomDirectoryError::Unavailable) }) as FixtureRoomListFuture,
             Box::pin(async { Ok(Vec::new()) }),
         ]),
     );
@@ -1387,7 +1390,7 @@ fn retries_joined_channels_and_distinguishes_an_empty_result(cx: &mut TestAppCon
 fn clears_joined_channels_on_sign_out(cx: &mut TestAppContext) {
     let window = open_restored_workspace(
         cx,
-        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture]),
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]),
     );
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
@@ -1412,7 +1415,7 @@ fn cancels_joined_channel_loading_on_sign_out(cx: &mut TestAppContext) {
         room_requests([Box::pin(async move {
             let _signal = signal;
             pending().await
-        }) as JoinedRoomsFuture]),
+        }) as FixtureRoomListFuture]),
     );
     cx.run_until_parked();
     assert!(!cancelled.get());
@@ -1443,7 +1446,7 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
                 Vec::new(),
             ),
         ])
-    }) as JoinedRoomsFuture]);
+    }) as FixtureRoomListFuture]);
     let requests: [(&str, RoomHistoryFuture); 5] = [
         (
             "!studio:example.org",
@@ -2028,7 +2031,7 @@ fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
     cx: &mut TestAppContext,
 ) {
     let adapter =
-        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture]);
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
     adapter.history.borrow_mut().push_back((
         "!studio:example.org",
         Box::pin(async {
@@ -2112,7 +2115,7 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
             joined_channel(),
             Room::new("!other:example.org", "other", "", 0, Vec::new()),
         ])
-    }) as JoinedRoomsFuture]);
+    }) as FixtureRoomListFuture]);
     let acknowledged = Message::new(
         "$sent",
         "@alice:example.org",
@@ -2238,7 +2241,7 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
 #[gpui_kit::test]
 fn live_messages_follow_the_bottom_and_preserve_earlier_reading_position(cx: &mut TestAppContext) {
     let adapter =
-        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture]);
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
     let message = |index| Message::new(format!("$message-{index}"), "Fixture", "09:12", "Hello");
     adapter.history.borrow_mut().push_back((
         "!studio:example.org",
@@ -2267,7 +2270,10 @@ fn live_messages_follow_the_bottom_and_preserve_earlier_reading_position(cx: &mu
             .borrow_mut()
             .push_back(Box::pin(std::future::poll_fn(move |cx| {
                 if released.get() > index {
-                    Poll::Ready(Ok(batch.take().expect("deliver the batch once")))
+                    Poll::Ready(Ok(RoomSyncBatch {
+                        timelines: batch.take().expect("deliver the batch once"),
+                        directory: None,
+                    }))
                 } else {
                     waiting.set(Some(cx.waker().clone()));
                     Poll::Pending
@@ -2336,7 +2342,7 @@ fn live_messages_follow_the_bottom_and_preserve_earlier_reading_position(cx: &mu
 #[gpui_kit::test]
 fn reconnects_with_the_draft_and_cancels_live_sync_on_sign_out(cx: &mut TestAppContext) {
     let adapter =
-        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture]);
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
     adapter.history.borrow_mut().push_back((
         "!studio:example.org",
         Box::pin(async { Ok(RoomHistoryPage::default()) }),
@@ -2345,7 +2351,7 @@ fn reconnects_with_the_draft_and_cancels_live_sync_on_sign_out(cx: &mut TestAppC
     let signal = DropSignal(cancelled.clone());
     let updates: [RoomSyncFuture; 3] = [
         Box::pin(async { Err(RoomSyncError::Unavailable) }),
-        Box::pin(async { Ok(Vec::new()) }),
+        Box::pin(async { Ok(RoomSyncBatch::default()) }),
         Box::pin(async move {
             let _signal = signal;
             pending().await
@@ -2399,7 +2405,7 @@ fn keyboard_opens_a_joined_direct_conversation_without_a_channel_prefix(cx: &mut
                 .with_kind(matrix_workspace_core::RoomKind::Direct),
             joined_channel(),
         ])
-    }) as JoinedRoomsFuture]);
+    }) as FixtureRoomListFuture]);
     for room in ["!studio:example.org", "!maya:example.org"] {
         adapter
             .history
@@ -2441,7 +2447,7 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
         fail_next: Cell::new(true),
     });
     let rooms = room_requests([
-        Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture,
+        Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture,
         Box::pin(async {
             Ok(vec![Room::new(
                 "!other:second.test",
@@ -2542,7 +2548,7 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
 
 #[gpui_kit::test]
 fn opens_and_cancels_adding_an_account_from_narrow_navigation(cx: &mut TestAppContext) {
-    let rooms = room_requests([Box::pin(async { Ok(Vec::new()) }) as JoinedRoomsFuture]);
+    let rooms = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
     let directory = Rc::new(FixtureAccountDirectory {
         accounts: vec![authenticated_account()],
         fail_next: Cell::new(false),
@@ -2611,22 +2617,192 @@ impl AccountDirectory for FixtureAccountDirectory {
     }
 }
 
+#[gpui_kit::test]
+fn newly_received_invitation_retries_then_adds_the_room(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let released = Rc::new(Cell::new(false));
+    let waiting = Rc::new(Cell::new(None));
+    adapter
+        .updates
+        .borrow_mut()
+        .push_back(Box::pin(std::future::poll_fn({
+            let released = released.clone();
+            let waiting = waiting.clone();
+            move |cx| {
+                if released.get() {
+                    Poll::Ready(Ok(RoomSyncBatch {
+                        directory: Some(RoomDirectory {
+                            joined: vec![joined_channel()],
+                            invitations: vec![launch_invitation()],
+                        }),
+                        timelines: Vec::new(),
+                    }))
+                } else {
+                    waiting.set(Some(cx.waker().clone()));
+                    Poll::Pending
+                }
+            }
+        })));
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async { Ok(RoomHistoryPage::default()) }),
+    ));
+    let responses: [InvitationFuture; 2] = [
+        Box::pin(async { Err(InvitationError::RequestFailed) }),
+        Box::pin(async {
+            Ok(Some(Room::new(
+                "!launch:example.org",
+                "Launch",
+                "",
+                0,
+                Vec::new(),
+            )))
+        }),
+    ];
+    adapter.invitation_actions.borrow_mut().extend(responses);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+        assert!(window.try_find("room-invitations").is_none());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    released.set(true);
+    waiting.take().expect("wait for a sync invitation").wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("room-invitations").is_some());
+        assert!(window.find_by_label("Message #studio").value().is_some());
+        let accept = window
+            .find_by_label("Accept invitation to Launch")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(accept, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find_by_label("Could not respond. Try again.")
+                .label()
+                .is_some()
+        );
+        let accept = window
+            .find_by_label("Accept invitation to Launch")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(accept, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("room-invitations").is_none());
+        assert_eq!(window.find_all_by_label("Open #Launch").len(), 1);
+        assert!(window.find_by_label("Message #studio").value().is_some());
+    })
+    .unwrap();
+    assert_eq!(
+        adapter.responded.borrow().as_slice(),
+        &[
+            ("!launch:example.org".into(), InvitationResponse::Accept),
+            ("!launch:example.org".into(), InvitationResponse::Accept),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn sign_out_cancels_the_active_invitation_request(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
+    adapter.invitations.borrow_mut().push(launch_invitation());
+    let cancelled = Rc::new(Cell::new(false));
+    let signal = DropSignal(cancelled.clone());
+    adapter
+        .invitation_actions
+        .borrow_mut()
+        .push_back(Box::pin(async move {
+            let _signal = signal;
+            pending().await
+        }));
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let decline = window
+            .find_by_label("Decline invitation to Launch")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(decline, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        adapter.responded.borrow().as_slice(),
+        &[("!launch:example.org".into(), InvitationResponse::Decline)]
+    );
+    assert!(!cancelled.get());
+    cx.update_window(window, |_, window, cx| {
+        window.click("matrix-sign-out", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cancelled.get());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("room-invitations").is_none());
+    })
+    .unwrap();
+}
+
+fn launch_invitation() -> RoomInvitation {
+    RoomInvitation {
+        room_id: "!launch:example.org".into(),
+        name: "Launch".into(),
+        inviter: Some("@maya:example.org".into()),
+    }
+}
+
+type FixtureRoomListFuture = Pin<Box<dyn Future<Output = Result<Vec<Room>, RoomDirectoryError>>>>;
+
 struct RoomRequests {
-    rooms: RefCell<VecDeque<JoinedRoomsFuture>>,
+    rooms: RefCell<VecDeque<FixtureRoomListFuture>>,
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
     sends: RefCell<VecDeque<SendTextFuture>>,
     sent: RefCell<Vec<OutgoingText>>,
     updates: RefCell<VecDeque<RoomSyncFuture>>,
+    invitations: RefCell<Vec<RoomInvitation>>,
+    invitation_actions: RefCell<VecDeque<InvitationFuture>>,
+    responded: RefCell<Vec<(String, InvitationResponse)>>,
     expected_accounts: RefCell<Vec<AuthenticatedAccount>>,
 }
 
 impl RoomAccess for RoomRequests {
-    fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture {
+    fn load_room_directory(&self, account: AuthenticatedAccount) -> RoomDirectoryFuture {
         assert!(self.expected_accounts.borrow().contains(&account));
-        self.rooms
+        let rooms = self
+            .rooms
             .borrow_mut()
             .pop_front()
-            .expect("expected room request")
+            .expect("expected room request");
+        let invitations = self.invitations.borrow().clone();
+        Box::pin(async move {
+            Ok(RoomDirectory {
+                joined: rooms.await?,
+                invitations,
+            })
+        })
     }
 
     fn load_recent_messages(
@@ -2660,15 +2836,31 @@ impl RoomAccess for RoomRequests {
             .pop_front()
             .unwrap_or_else(|| Box::pin(pending()))
     }
+    fn respond_to_invitation(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        response: InvitationResponse,
+    ) -> InvitationFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.responded.borrow_mut().push((room_id, response));
+        self.invitation_actions
+            .borrow_mut()
+            .pop_front()
+            .expect("expected an invitation response")
+    }
 }
 
-fn room_requests(requests: impl IntoIterator<Item = JoinedRoomsFuture>) -> Rc<RoomRequests> {
+fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> Rc<RoomRequests> {
     Rc::new(RoomRequests {
         rooms: RefCell::new(requests.into_iter().collect()),
         history: RefCell::default(),
         sends: RefCell::default(),
         sent: RefCell::default(),
         updates: RefCell::default(),
+        invitations: RefCell::default(),
+        invitation_actions: RefCell::default(),
+        responded: RefCell::default(),
         expected_accounts: RefCell::new(vec![authenticated_account()]),
     })
 }

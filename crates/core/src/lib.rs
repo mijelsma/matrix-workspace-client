@@ -6,7 +6,8 @@ mod conversation_drafts;
 mod homeserver_discovery;
 mod homeserver_discovery_error;
 mod homeserver_discovery_result;
-mod joined_rooms_error;
+mod invitation_error;
+mod invitation_response;
 mod local_matrix_data;
 mod local_matrix_data_error;
 mod local_matrix_data_status;
@@ -17,9 +18,13 @@ mod password_sign_in_error;
 mod password_sign_in_request;
 mod room;
 mod room_access;
+mod room_directory;
+mod room_directory_error;
 mod room_history_error;
 mod room_history_page;
+mod room_invitation;
 mod room_kind;
+mod room_sync_batch;
 mod room_sync_error;
 mod room_timeline_update;
 mod send_text_error;
@@ -43,7 +48,8 @@ pub use conversation_drafts::ConversationDrafts;
 pub use homeserver_discovery::{HomeserverDiscovery, HomeserverDiscoveryFuture};
 pub use homeserver_discovery_error::HomeserverDiscoveryError;
 pub use homeserver_discovery_result::HomeserverDiscoveryResult;
-pub use joined_rooms_error::JoinedRoomsError;
+pub use invitation_error::InvitationError;
+pub use invitation_response::InvitationResponse;
 pub use local_matrix_data::{
     LocalMatrixData, LocalMatrixDataStatusFuture, RemoveLocalMatrixDataFuture,
 };
@@ -56,11 +62,16 @@ pub use password_sign_in_error::PasswordSignInError;
 pub use password_sign_in_request::PasswordSignInRequest;
 pub use room::Room;
 pub use room_access::{
-    JoinedRoomsFuture, RoomAccess, RoomHistoryFuture, RoomSyncFuture, SendTextFuture,
+    InvitationFuture, RoomAccess, RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture,
+    SendTextFuture,
 };
+pub use room_directory::RoomDirectory;
+pub use room_directory_error::RoomDirectoryError;
 pub use room_history_error::RoomHistoryError;
 pub use room_history_page::RoomHistoryPage;
+pub use room_invitation::RoomInvitation;
 pub use room_kind::RoomKind;
+pub use room_sync_batch::RoomSyncBatch;
 pub use room_sync_error::RoomSyncError;
 pub use room_timeline_update::RoomTimelineUpdate;
 pub use send_text_error::SendTextError;

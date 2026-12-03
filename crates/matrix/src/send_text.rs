@@ -4,7 +4,7 @@ use matrix_sdk::{
 };
 use matrix_workspace_core::{AuthenticatedAccount, Message, OutgoingText, SendTextError};
 
-use crate::{joined_rooms::joined_room, room_history::message_timestamp};
+use crate::{room_directory::joined_room, room_history::message_timestamp};
 
 pub(crate) async fn send_text(
     client: Client,

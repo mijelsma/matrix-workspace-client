@@ -14,7 +14,7 @@ use matrix_sdk::{
 };
 use matrix_workspace_core::{Message, RoomHistoryError, RoomHistoryPage};
 
-use crate::joined_rooms::joined_room;
+use crate::room_directory::joined_room;
 
 const RECENT_EVENT_LIMIT: u32 = 30;
 

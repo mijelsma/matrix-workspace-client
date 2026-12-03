@@ -226,6 +226,7 @@ impl Render for ComponentGallery {
                         SidebarLayout {
                             back: None,
                             workspace_control: None,
+                            invitations: Vec::new(),
                             palette,
                             scroll: self.sidebar_scroll.clone(),
                         },

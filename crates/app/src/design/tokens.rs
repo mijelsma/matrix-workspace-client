@@ -124,6 +124,7 @@ pub mod dimension {
     pub const CONVERSATION_ROW_NARROW: f32 = 36.;
     pub const MESSAGE_ROW_MIN: f32 = 64.;
     pub const MESSAGE_ROW_MAX: f32 = 166.;
+    pub const INVITATION_LIST_MAX: f32 = 176.;
     pub const MESSAGE_LINE: f32 = 21.;
     pub const MESSAGE_ACCESSORIES: f32 = 30.;
 }

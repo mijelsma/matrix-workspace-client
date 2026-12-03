@@ -5,11 +5,14 @@ use gpui_kit::{
     Task, Window, component::button::Button, px,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, ConversationDrafts, JoinedRoomsError, RoomAccess, RoomSyncError,
-    RoomTimelineUpdate,
+    AuthenticatedAccount, ConversationDrafts, RoomAccess, RoomDirectoryError, RoomSyncBatch,
+    RoomSyncError,
 };
 
-use super::{WorkspaceScreen, message_delivery::MessageDelivery, room_history::RoomHistory};
+use super::{
+    WorkspaceScreen, message_delivery::MessageDelivery, room_history::RoomHistory,
+    room_invitations::RoomInvitations,
+};
 use crate::{
     WorkspaceStatus, design::components::WorkspaceEmptyState,
     workspace_connection::WorkspaceConnection,
@@ -19,6 +22,7 @@ pub(super) struct LiveRooms {
     pub(super) source: Rc<dyn RoomAccess>,
     pub(super) history: RoomHistory,
     pub(super) delivery: MessageDelivery,
+    pub(super) invitations: RoomInvitations,
     account: Option<AuthenticatedAccount>,
     phase: LoadPhase,
     request_id: u64,
@@ -39,7 +43,7 @@ enum LoadPhase {
     Idle,
     Loading { _task: Task<()> },
     Ready,
-    Failed(JoinedRoomsError),
+    Failed(RoomDirectoryError),
 }
 
 impl LiveRooms {
@@ -58,6 +62,7 @@ impl LiveRooms {
             source,
             history: RoomHistory::default(),
             delivery: MessageDelivery::default(),
+            invitations: RoomInvitations::default(),
             account: None,
             phase: LoadPhase::Idle,
             request_id: 0,
@@ -128,6 +133,7 @@ impl WorkspaceScreen {
         live.sync_status = None;
         live.history.clear();
         live.delivery = MessageDelivery::default();
+        live.invitations = RoomInvitations::default();
         live.resume_room = None;
         self.workspace.replace_rooms(Vec::new());
         self.drafts = ConversationDrafts::default();
@@ -155,7 +161,7 @@ impl WorkspaceScreen {
         live.request_id = live.request_id.wrapping_add(1);
         let request_id = live.request_id;
         let task = cx.spawn_in(window, async move |screen, cx| {
-            let result = source.load_joined_rooms(account.clone()).await;
+            let result = source.load_room_directory(account.clone()).await;
             let _ = screen.update_in(cx, |screen, window, cx| {
                 // Account notifications and task completion can arrive in either order.
                 if screen.active_account(cx) != Some(&account) {
@@ -169,8 +175,9 @@ impl WorkspaceScreen {
                     return;
                 };
                 live.phase = match result {
-                    Ok(rooms) => {
-                        screen.workspace.replace_rooms(rooms);
+                    Ok(directory) => {
+                        screen.workspace.replace_rooms(directory.joined);
+                        live.invitations.reconcile(directory.invitations);
                         LoadPhase::Ready
                     }
                     Err(error) => LoadPhase::Failed(error),
@@ -228,7 +235,7 @@ impl WorkspaceScreen {
         account: &AuthenticatedAccount,
         request_id: u64,
         status: Option<WorkspaceStatus>,
-        updates: Option<Vec<RoomTimelineUpdate>>,
+        updates: Option<RoomSyncBatch>,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.active_account(cx) != Some(account) {
@@ -243,9 +250,23 @@ impl WorkspaceScreen {
         };
         let mut changed = live.sync_status != status;
         live.sync_status = status;
+        let RoomSyncBatch {
+            directory,
+            timelines,
+        } = updates.unwrap_or_default();
+        if let Some(directory) = directory {
+            let was_selected = self.workspace.selected_room().is_some();
+            self.workspace.reconcile_rooms(directory.joined);
+            live.invitations.reconcile(directory.invitations);
+            if was_selected && self.workspace.selected_room().is_none() {
+                live.history.clear();
+            }
+            changed = true;
+        }
         if let Some(room) = self.workspace.selected_room()
-            && let Some(updates) = updates
-            && let Some(update) = updates.into_iter().find(|update| update.room_id == room.id)
+            && let Some(update) = timelines
+                .into_iter()
+                .find(|update| update.room_id == room.id)
             && let Some(len) = live
                 .history
                 .record_update(&update.room_id, true, update.timeline)
@@ -275,8 +296,8 @@ impl WorkspaceScreen {
             Some(LoadPhase::Loading { .. }) => WorkspaceEmptyState::LoadingChannels,
             Some(LoadPhase::Failed(error)) => WorkspaceEmptyState::ChannelsUnavailable {
                 detail: match error {
-                    JoinedRoomsError::SessionChanged => "The active Matrix session changed.",
-                    JoinedRoomsError::Unavailable => {
+                    RoomDirectoryError::SessionChanged => "The active Matrix session changed.",
+                    RoomDirectoryError::Unavailable => {
                         "The homeserver could not provide your channels."
                     }
                 },

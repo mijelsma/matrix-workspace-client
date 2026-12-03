@@ -12,13 +12,14 @@ use std::sync::Mutex;
 
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
-    AccountActivationFuture, AccountDirectory, AuthenticatedAccount, JoinedRoomsError,
-    JoinedRoomsFuture, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, PasswordSignInRequest, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
-    RoomAccess, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
-    SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    AccountActivationFuture, AccountDirectory, AuthenticatedAccount, InvitationError,
+    InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
+    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingText, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
+    RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SavedAccountsFuture,
+    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -28,9 +29,10 @@ use crate::NativeSessionPersistence as PlatformSessionPersistence;
 use crate::{
     PersistentClientError, PersistentMatrixClient,
     homeserver_input::validate_homeserver_input,
-    joined_rooms::load_joined_rooms,
     open_persistent_client,
+    room_directory::load_room_directory,
     room_history::load_recent_messages,
+    room_invitations::respond_to_invitation,
     room_sync::sync_room_updates,
     sdk_operation::run_sdk_operation,
     send_text::send_text,
@@ -244,14 +246,14 @@ impl AccountDirectory for MatrixAccountSession {
 }
 
 impl RoomAccess for MatrixAccountSession {
-    fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture {
+    fn load_room_directory(&self, account: AuthenticatedAccount) -> RoomDirectoryFuture {
         let authenticated_client = self.authenticated_client.clone();
         let operation = async move {
             let client = active_client(&authenticated_client, &account)
-                .ok_or(JoinedRoomsError::SessionChanged)?;
-            load_joined_rooms(client).await
+                .ok_or(RoomDirectoryError::SessionChanged)?;
+            load_room_directory(client).await
         };
-        run_sdk_operation(operation, JoinedRoomsError::Unavailable)
+        run_sdk_operation(operation, RoomDirectoryError::Unavailable)
     }
 
     fn load_recent_messages(
@@ -286,6 +288,20 @@ impl RoomAccess for MatrixAccountSession {
             sync_room_updates(client).await
         };
         run_sdk_operation(operation, RoomSyncError::Unavailable)
+    }
+    fn respond_to_invitation(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        response: InvitationResponse,
+    ) -> InvitationFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(InvitationError::Unavailable)?;
+            respond_to_invitation(client, room_id, response).await
+        };
+        run_sdk_operation(operation, InvitationError::RequestFailed)
     }
 }
 
@@ -565,8 +581,8 @@ mod tests {
         assert_ne!(first.homeserver(), second.homeserver());
         assert_eq!(session.saved_accounts().await.unwrap(), accounts);
         assert_eq!(
-            session.load_joined_rooms(first.clone()).await,
-            Err(JoinedRoomsError::SessionChanged)
+            session.load_room_directory(first.clone()).await,
+            Err(RoomDirectoryError::SessionChanged)
         );
 
         assert_eq!(
@@ -574,8 +590,8 @@ mod tests {
             *first
         );
         assert_eq!(
-            session.load_joined_rooms(second.clone()).await,
-            Err(JoinedRoomsError::SessionChanged)
+            session.load_room_directory(second.clone()).await,
+            Err(RoomDirectoryError::SessionChanged)
         );
         drop(session);
 
@@ -902,12 +918,12 @@ mod tests {
         let account = session.authenticate(request).await.expect("mock login");
         let wrong_account = AuthenticatedAccount::new("@bob:example.org".into(), server.uri());
         assert_eq!(
-            session.load_joined_rooms(wrong_account).await,
-            Err(JoinedRoomsError::SessionChanged),
+            session.load_room_directory(wrong_account).await,
+            Err(RoomDirectoryError::SessionChanged),
         );
         assert_eq!(
-            session.load_joined_rooms(account.clone()).await,
-            Err(JoinedRoomsError::Unavailable),
+            session.load_room_directory(account.clone()).await,
+            Err(RoomDirectoryError::Unavailable),
         );
 
         Mock::given(method("GET"))
@@ -946,6 +962,11 @@ mod tests {
                                 {"type":"m.room.create","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$space","content":{"creator":"@alice:example.org","room_version":"10","type":"m.space"}}
                             ]}
                         }
+                    },"invite":{
+                        "!invite:example.org":{"invite_state":{"events":[
+                            {"type":"m.room.name","state_key":"","sender":"@bob:example.org","content":{"name":"Launch invite"}},
+                            {"type":"m.room.member","state_key":"@alice:example.org","sender":"@bob:example.org","content":{"membership":"invite"}}
+                        ]}}
                     }}
                 }"#,
                 "application/json",
@@ -953,10 +974,19 @@ mod tests {
             .mount(&server)
             .await;
 
-        let rooms = session
-            .load_joined_rooms(account.clone())
+        let directory = session
+            .load_room_directory(account.clone())
             .await
-            .expect("SDK should project the joined channels");
+            .expect("SDK should project the joined conversations and invitations");
+        assert_eq!(
+            directory.invitations,
+            vec![matrix_workspace_core::RoomInvitation {
+                room_id: "!invite:example.org".into(),
+                name: "Launch invite".into(),
+                inviter: Some("@bob:example.org".into()),
+            }],
+        );
+        let rooms = directory.joined;
         assert_eq!(rooms.len(), 3);
         assert_eq!(rooms[0].name, "Apple");
         assert_eq!(rooms[0].kind, matrix_workspace_core::RoomKind::Channel);

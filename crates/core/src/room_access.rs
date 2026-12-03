@@ -1,21 +1,23 @@
 use std::{future::Future, pin::Pin};
 
 use crate::{
-    AuthenticatedAccount, JoinedRoomsError, Message, OutgoingText, Room, RoomHistoryError,
-    RoomHistoryPage, RoomSyncError, RoomTimelineUpdate, SendTextError,
+    AuthenticatedAccount, InvitationError, InvitationResponse, Message, OutgoingText, Room,
+    RoomDirectory, RoomDirectoryError, RoomHistoryError, RoomHistoryPage, RoomSyncBatch,
+    RoomSyncError, SendTextError,
 };
 
-pub type JoinedRoomsFuture = Pin<Box<dyn Future<Output = Result<Vec<Room>, JoinedRoomsError>>>>;
+pub type RoomDirectoryFuture =
+    Pin<Box<dyn Future<Output = Result<RoomDirectory, RoomDirectoryError>>>>;
 pub type RoomHistoryFuture =
     Pin<Box<dyn Future<Output = Result<RoomHistoryPage, RoomHistoryError>>>>;
 
 pub type SendTextFuture = Pin<Box<dyn Future<Output = Result<Message, SendTextError>>>>;
-pub type RoomSyncFuture =
-    Pin<Box<dyn Future<Output = Result<Vec<RoomTimelineUpdate>, RoomSyncError>>>>;
+pub type RoomSyncFuture = Pin<Box<dyn Future<Output = Result<RoomSyncBatch, RoomSyncError>>>>;
+pub type InvitationFuture = Pin<Box<dyn Future<Output = Result<Option<Room>, InvitationError>>>>;
 
 /// Provides conversation operations under the active account.
 pub trait RoomAccess {
-    fn load_joined_rooms(&self, account: AuthenticatedAccount) -> JoinedRoomsFuture;
+    fn load_room_directory(&self, account: AuthenticatedAccount) -> RoomDirectoryFuture;
 
     fn load_recent_messages(
         &self,
@@ -26,4 +28,11 @@ pub trait RoomAccess {
     fn send_text(&self, account: AuthenticatedAccount, request: OutgoingText) -> SendTextFuture;
 
     fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture;
+
+    fn respond_to_invitation(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        response: InvitationResponse,
+    ) -> InvitationFuture;
 }

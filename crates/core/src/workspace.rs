@@ -39,6 +39,19 @@ impl WorkspaceSnapshot {
         self.selected_room_id = None;
     }
 
+    pub fn reconcile_rooms(&mut self, rooms: Vec<Room>) {
+        self.rooms = rooms;
+        if self.selected_room().is_none() {
+            self.selected_room_id = None;
+        }
+    }
+
+    pub fn add_room(&mut self, room: Room) {
+        if !self.rooms.iter().any(|existing| existing.id == room.id) {
+            self.rooms.push(room);
+        }
+    }
+
     pub fn selected_room(&self) -> Option<&Room> {
         self.selected_room_id
             .as_deref()

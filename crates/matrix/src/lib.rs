@@ -2,14 +2,15 @@
 mod browser_session_persistence;
 mod homeserver_input;
 mod homeserver_probe;
-mod joined_rooms;
 mod matrix_account_session;
 mod matrix_homeserver_discovery;
 #[cfg(not(target_family = "wasm"))]
 mod native_session_persistence;
 mod persistent_client;
 mod persistent_client_error;
+mod room_directory;
 mod room_history;
+mod room_invitations;
 mod room_sync;
 mod sdk_operation;
 mod send_text;

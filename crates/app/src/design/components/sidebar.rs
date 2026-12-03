@@ -21,6 +21,7 @@ pub type SelectRoom = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub(crate) struct SidebarLayout {
     pub(crate) back: Option<AnyElement>,
     pub(crate) workspace_control: Option<AnyElement>,
+    pub(crate) invitations: Vec<AnyElement>,
     pub(crate) palette: Palette,
     pub(crate) scroll: ScrollHandle,
 }
@@ -37,6 +38,7 @@ pub(crate) fn conversation_sidebar(
     let SidebarLayout {
         back,
         workspace_control,
+        invitations,
         palette,
         scroll,
     } = layout;
@@ -122,6 +124,29 @@ pub(crate) fn conversation_sidebar(
                 .child(Icon::new(IconName::Search).small())
                 .child("Search workspace"),
         )
+        .when(!invitations.is_empty(), |sidebar| {
+            sidebar.child(
+                div()
+                    .id("room-invitations")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .max_h(px(dimension::INVITATION_LIST_MAX))
+                    .overflow_y_scroll()
+                    .gap(px(space::XS))
+                    .child(
+                        div()
+                            .px(px(space::LG))
+                            .pt(px(space::LG))
+                            .text_size(px(typography::SECTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.nav_muted))
+                            .child("Invitations"),
+                    )
+                    .children(invitations),
+            )
+        })
         .child(
             div()
                 .px(px(space::LG))

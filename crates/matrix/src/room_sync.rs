@@ -1,13 +1,16 @@
 use std::time::Duration;
 
 use matrix_sdk::{Client, Error, config::SyncSettings};
-use matrix_workspace_core::{RoomSyncError, RoomTimelineUpdate};
+use matrix_workspace_core::{RoomSyncBatch, RoomSyncError, RoomTimelineUpdate};
 
-use crate::{room_history::project_timeline, session_refresh::session_was_rejected};
+use crate::{
+    room_directory::{project_directory, visible_memberships},
+    room_history::project_timeline,
+    session_refresh::session_was_rejected,
+};
 
-pub(crate) async fn sync_room_updates(
-    client: Client,
-) -> Result<Vec<RoomTimelineUpdate>, RoomSyncError> {
+pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, RoomSyncError> {
+    let before = visible_memberships(&client);
     // Reuse the SDK's since token, including the initial room-state sync.
     // The full response also advances device lists and key exchanges.
     let update = client
@@ -17,7 +20,12 @@ pub(crate) async fn sync_room_updates(
             Error::Http(error) if session_was_rejected(&error) => RoomSyncError::SessionExpired,
             _ => RoomSyncError::Unavailable,
         })?;
-    Ok(update
+    let directory = if before == visible_memberships(&client) {
+        None
+    } else {
+        Some(project_directory(&client).await)
+    };
+    let timelines = update
         .rooms
         .joined
         .into_iter()
@@ -30,5 +38,9 @@ pub(crate) async fn sync_room_updates(
                 },
             )
         })
-        .collect())
+        .collect();
+    Ok(RoomSyncBatch {
+        directory,
+        timelines,
+    })
 }

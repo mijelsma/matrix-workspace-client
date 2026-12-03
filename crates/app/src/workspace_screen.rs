@@ -1,6 +1,7 @@
 mod live_rooms;
 mod message_delivery;
 mod room_history;
+mod room_invitations;
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -343,8 +344,9 @@ impl Render for WorkspaceScreen {
             )
         });
         let has_accounts = account_menu.is_some();
-        let navigation_open =
-            is_narrow && (has_conversations || has_accounts) && self.narrow_navigation.is_open;
+        let invitations = self.invitation_rows(palette, cx);
+        let can_navigate = has_conversations || has_accounts || !invitations.is_empty();
+        let navigation_open = is_narrow && can_navigate && self.narrow_navigation.is_open;
         let back = navigation_open.then(|| {
             Button::new("back-to-conversation")
                 .compact()
@@ -357,18 +359,17 @@ impl Render for WorkspaceScreen {
                 }))
                 .into_any_element()
         });
-        let navigation_control =
-            (is_narrow && !navigation_open && (has_conversations || has_accounts)).then(|| {
-                Button::new("open-channel-navigation")
-                    .compact()
-                    .icon(IconName::Menu)
-                    .accessibility_label("Browse channels")
-                    .track_focus(&self.narrow_navigation.trigger_focus)
-                    .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
-                        screen.set_narrow_navigation(true, window, cx);
-                    }))
-                    .into_any_element()
-            });
+        let navigation_control = (is_narrow && !navigation_open && can_navigate).then(|| {
+            Button::new("open-channel-navigation")
+                .compact()
+                .icon(IconName::Menu)
+                .accessibility_label("Browse channels")
+                .track_focus(&self.narrow_navigation.trigger_focus)
+                .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
+                    screen.set_narrow_navigation(true, window, cx);
+                }))
+                .into_any_element()
+        });
         let timeline_width = if is_wide {
             width
                 - px(crate::design::tokens::dimension::WORKSPACE_RAIL)
@@ -449,6 +450,7 @@ impl Render for WorkspaceScreen {
                     SidebarLayout {
                         back,
                         workspace_control: account_menu,
+                        invitations,
                         palette,
                         scroll: self.sidebar_scroll.clone(),
                     },
