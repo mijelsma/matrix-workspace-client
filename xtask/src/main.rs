@@ -1,3 +1,5 @@
+mod package;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -19,19 +21,21 @@ const PROJECT_SKILLS: [&str; 7] = [
 ];
 
 fn main() -> Result<(), Box<dyn Error>> {
-    match env::args().nth(1).as_deref() {
+    let mut args = env::args().skip(1);
+    match args.next().as_deref() {
         Some("fast") => fast(),
         Some("ci") => ci(),
         Some("architecture") => architecture(),
         Some("skills") => skills(),
         Some("wasm") => wasm(),
+        Some("package") => package::run(args),
         Some(command) => Err(format!("unknown xtask command: {command}\n\n{}", usage()).into()),
         None => Err(usage().into()),
     }
 }
 
 fn usage() -> &'static str {
-    "usage: cargo xtask <fast|ci|architecture|skills|wasm>"
+    "usage: cargo xtask <fast|ci|architecture|skills|wasm|package>"
 }
 
 fn fast() -> Result<(), Box<dyn Error>> {
