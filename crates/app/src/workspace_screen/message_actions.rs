@@ -13,6 +13,7 @@ use matrix_workspace_core::{AuthenticatedAccount, Message};
 use super::WorkspaceScreen;
 use crate::design::tokens::dimension;
 
+#[derive(Clone)]
 pub(super) struct MessageActionTarget {
     pub(super) account: AuthenticatedAccount,
     pub(super) room_id: String,
@@ -33,6 +34,7 @@ impl MessageActionTarget {
 enum MessageAction {
     Edit,
     Delete,
+    Reply,
 }
 
 impl WorkspaceScreen {
@@ -64,16 +66,24 @@ impl WorkspaceScreen {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let account = self.active_account(cx)?;
-        if message.is_redacted() || account.user_id() != message.sender {
+        if message.is_redacted() {
             return None;
         }
-        let target = message.id.clone();
+        let owned = account.user_id() == message.sender;
+        let target = MessageActionTarget {
+            account: account.clone(),
+            room_id: self.workspace.selected_room()?.id.clone(),
+            message_id: message.id.clone(),
+        };
         let screen = cx.weak_entity();
         let label = "Message actions";
-        let button = Button::new(SharedString::from(format!("message-actions-{target}")))
-            .ghost()
-            .icon(IconName::Ellipsis)
-            .accessibility_label(label);
+        let button = Button::new(SharedString::from(format!(
+            "message-actions-{}",
+            target.message_id
+        )))
+        .ghost()
+        .icon(IconName::Ellipsis)
+        .accessibility_label(label);
         let button = if narrow {
             button.size(px(dimension::MESSAGE_ACTION))
         } else {
@@ -85,7 +95,11 @@ impl WorkspaceScreen {
                     for (label, action) in [
                         ("Edit message", MessageAction::Edit),
                         ("Delete message", MessageAction::Delete),
+                        ("Reply to message", MessageAction::Reply),
                     ] {
+                        if !owned && !matches!(action, MessageAction::Reply) {
+                            continue;
+                        }
                         let target = target.clone();
                         let screen = screen.clone();
                         menu =
@@ -94,12 +108,21 @@ impl WorkspaceScreen {
                                 let screen = screen.clone();
                                 // Finish dismissing the menu before the dialog takes focus.
                                 window.defer(cx, move |window, cx| {
-                                    let _ = screen.update(cx, |screen, cx| match action {
-                                        MessageAction::Edit => {
-                                            screen.open_message_edit(target, window, cx)
+                                    let _ = screen.update(cx, |screen, cx| {
+                                        if !target.is_current(screen, cx) {
+                                            return;
                                         }
-                                        MessageAction::Delete => {
-                                            screen.open_message_deletion(target, window, cx)
+                                        let id = target.message_id;
+                                        match action {
+                                            MessageAction::Edit => {
+                                                screen.open_message_edit(id, window, cx)
+                                            }
+                                            MessageAction::Delete => {
+                                                screen.open_message_deletion(id, window, cx)
+                                            }
+                                            MessageAction::Reply => {
+                                                screen.start_message_reply(id, window, cx)
+                                            }
                                         }
                                     });
                                 });

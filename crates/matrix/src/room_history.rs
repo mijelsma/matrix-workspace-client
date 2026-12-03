@@ -10,7 +10,7 @@ use matrix_sdk::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent,
             room::message::{
                 MessageFormat, MessageType, OriginalSyncRoomMessageEvent, Relation,
-                TextMessageEventContent,
+                TextMessageEventContent, sanitize::remove_plain_reply_fallback,
             },
         },
         room_version_rules::RedactionRules,
@@ -99,15 +99,25 @@ pub(crate) fn project_timeline(
         let MessageType::Text(text) = &message.content.msgtype else {
             continue;
         };
+        let reply_target = match &message.content.relates_to {
+            Some(Relation::Reply(reply)) => Some(reply.in_reply_to.event_id.to_string()),
+            _ => None,
+        };
+        let body = if reply_target.is_some() {
+            remove_plain_reply_fallback(&text.body)
+        } else {
+            &text.body
+        };
         let timestamp = event.timestamp.map(message_timestamp).unwrap_or_default();
         timeline.messages.push(
             Message::new(
                 message.event_id.to_string(),
                 message.sender.to_string(),
                 timestamp,
-                &text.body,
+                body,
             )
-            .with_formatted_body(formatted_text(text)),
+            .with_formatted_body(formatted_text(text))
+            .replying_to(reply_target),
         );
         timeline.edits.extend(
             message
@@ -242,5 +252,39 @@ mod tests {
         assert_eq!(v11.redactions, ["$stripped", "$latest"]);
         assert!(v11.edits.is_empty());
         assert!(v11.messages.is_empty());
+    }
+
+    #[test]
+    fn projects_reply_references_without_duplicating_legacy_fallback_quotes() {
+        let content = json!({
+            "msgtype": "m.text",
+            "body": "> <@alice:example.org> Earlier message\n\nSynthetic reply",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "<mx-reply><blockquote>Earlier message</blockquote></mx-reply><strong>Synthetic reply</strong>",
+            "m.relates_to": {"m.in_reply_to": {"event_id": "$original"}},
+        });
+        let reply = json!({
+            "type": "m.room.message", "event_id": "$reply", "origin_server_ts": 500,
+            "sender": "@bob:example.org", "content": content,
+        });
+        let projected = project_timeline([timeline_event(&reply)], &RedactionRules::V11);
+        let message = &projected.messages[0];
+        assert_eq!(message.reply_to(), Some("$original"));
+        assert_eq!(message.body(), "Synthetic reply");
+        assert_eq!(
+            message.formatted_body().map(FormattedMessageBody::html),
+            Some("<strong>Synthetic reply</strong>")
+        );
+        let mut ordinary = reply;
+        ordinary["content"]
+            .as_object_mut()
+            .unwrap()
+            .remove("m.relates_to");
+        let projected = project_timeline([timeline_event(&ordinary)], &RedactionRules::V11);
+        assert!(
+            projected.messages[0]
+                .body()
+                .starts_with("> <@alice:example.org>")
+        );
     }
 }

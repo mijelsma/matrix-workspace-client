@@ -269,6 +269,7 @@ impl Render for ComponentGallery {
                                 format: MessageBodyFormat::PreviewMarkdown,
                             },
                             None,
+                            None,
                         )),
                     )
                     .child(composer(

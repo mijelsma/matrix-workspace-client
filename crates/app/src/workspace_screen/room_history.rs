@@ -60,14 +60,18 @@ impl EarlierHistory {
 
 impl RoomHistory {
     pub(super) fn message(&self, id: &str) -> Option<&Message> {
+        self.messages().iter().find(|message| message.id == id)
+    }
+
+    pub(super) fn message_index(&self, id: &str) -> Option<usize> {
+        self.messages().iter().position(|message| message.id == id)
+    }
+
+    pub(super) fn messages(&self) -> &[Message] {
         let HistoryPhase::Loaded(loaded) = &self.phase else {
-            return None;
+            return &[];
         };
-        loaded
-            .timeline
-            .messages()
-            .iter()
-            .find(|message| message.id == id)
+        loaded.timeline.messages()
     }
 
     pub(super) fn apply_edit(&mut self, edit: MessageEdit) -> bool {
@@ -241,7 +245,7 @@ impl WorkspaceScreen {
         };
         live.history.phase = phase;
         if let Some(last) = last {
-            self.scroll_to_latest_message(last);
+            self.scroll_to_message(last);
         }
     }
 
@@ -296,10 +300,14 @@ impl WorkspaceScreen {
         self.timeline_scroll.set_offset(offset);
     }
 
-    pub(super) fn scroll_to_latest_message(&self, index: usize) {
+    pub(super) fn scroll_to_message(&self, index: usize) {
         // The live timeline reserves its first row for paging controls.
         self.timeline_scroll
             .scroll_to_item(index + 1, ScrollStrategy::Top);
+    }
+
+    pub(super) fn timeline_is_at_latest(&self) -> bool {
+        self.timeline_scroll.max_offset().y + self.timeline_scroll.offset().y <= px(2.)
     }
 
     pub(super) fn render_earlier_history(

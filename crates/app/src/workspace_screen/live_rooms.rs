@@ -2,11 +2,11 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
     App, ClickEvent, Context, Entity, IntoElement, ScrollHandle, Subscription, Task, Window,
-    component::button::Button, px,
+    component::button::Button,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, ConversationDrafts, EncryptionRecovery, RoomAccess, RoomDirectoryError,
-    RoomSyncBatch, RoomSyncError,
+    AuthenticatedAccount, ConversationDraft, ConversationDrafts, EncryptionRecovery, RoomAccess,
+    RoomDirectoryError, RoomSyncBatch, RoomSyncError,
 };
 
 use super::{
@@ -117,8 +117,13 @@ impl WorkspaceScreen {
             if account.is_some() {
                 let selected_room = self.workspace.selected_room().map(|room| room.id.clone());
                 if let Some(room_id) = &selected_room {
-                    self.drafts
-                        .remember(room_id.clone(), self.composer.read(cx).value().to_string());
+                    self.drafts.remember(
+                        room_id.clone(),
+                        ConversationDraft::new(
+                            self.composer.read(cx).value().to_string(),
+                            self.composer_reply_to.take(),
+                        ),
+                    );
                 }
                 live.delivery.interrupt();
                 live.inactive_workspaces.insert(
@@ -146,6 +151,7 @@ impl WorkspaceScreen {
         live.spaces.reconcile(Vec::new());
         live.resume_room = None;
         self.workspace.replace_rooms(Vec::new());
+        self.composer_reply_to = None;
         self.drafts = ConversationDrafts::default();
         if let Some(resume) = resume {
             live.resume_room = resume.selected_room;
@@ -269,6 +275,7 @@ impl WorkspaceScreen {
         } = updates.unwrap_or_default();
         if let Some(directory) = directory {
             let previous_prompt = self.workspace.selected_room().map(message_prompt);
+            let previous_room = self.workspace.selected_room().map(|room| room.id.clone());
             self.workspace.reconcile_rooms(directory.joined);
             live.invitations.reconcile(directory.invitations);
             live.spaces.reconcile(directory.spaces);
@@ -279,6 +286,17 @@ impl WorkspaceScreen {
                         .update(cx, |state, cx| state.set_placeholder(prompt, window, cx));
                 } else {
                     live.history.clear();
+                    if let Some(room_id) = previous_room {
+                        self.drafts.remember(
+                            room_id,
+                            ConversationDraft::new(
+                                self.composer.read(cx).value().to_string(),
+                                self.composer_reply_to.take(),
+                            ),
+                        );
+                    }
+                    self.composer
+                        .update(cx, |state, cx| state.set_value("", window, cx));
                 }
             }
             changed = true;
@@ -293,10 +311,10 @@ impl WorkspaceScreen {
         {
             // GPUI clamps the deferred scroll after the next layout. Keep
             // the offset as-is while the reader is viewing earlier messages.
-            if self.timeline_scroll.max_offset().y + self.timeline_scroll.offset().y <= px(2.)
+            if self.timeline_is_at_latest()
                 && let Some(last) = len.checked_sub(1)
             {
-                self.scroll_to_latest_message(last);
+                self.scroll_to_message(last);
             }
             changed = true;
         }

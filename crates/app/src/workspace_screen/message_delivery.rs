@@ -1,10 +1,13 @@
 use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::{Context, Task, Window};
-use matrix_workspace_core::{AuthenticatedAccount, Message, OutgoingText, SendTextError};
+use matrix_workspace_core::{
+    AuthenticatedAccount, ConversationDraft, Message, OutgoingText, SendTextError,
+};
 
 use super::WorkspaceScreen;
 use crate::design::components::{ComposerDelivery, ComposerSubmission};
+use crate::design::tokens::color::Palette;
 
 #[derive(Default)]
 pub(super) struct MessageDelivery {
@@ -31,9 +34,17 @@ impl MessageDelivery {
 }
 
 impl WorkspaceScreen {
+    pub(super) fn composer_draft(&self, cx: &Context<Self>) -> ConversationDraft {
+        ConversationDraft::new(
+            self.composer.read(cx).value().to_string(),
+            self.composer_reply_to.clone(),
+        )
+    }
+
     pub(super) fn composer_submission(
         &self,
         room_id: &str,
+        palette: Palette,
         cx: &Context<Self>,
     ) -> Option<ComposerSubmission> {
         let delivery = &self.current_live_rooms(cx)?.delivery;
@@ -52,6 +63,7 @@ impl WorkspaceScreen {
         Some(ComposerSubmission {
             state,
             can_send,
+            reply: self.composer_reply_reference(palette, cx),
             submit: Rc::new(move |window, cx| {
                 screen.update(cx, |screen, cx| screen.send_composer(window, cx))
             }),
@@ -68,20 +80,20 @@ impl WorkspaceScreen {
         let Some(room_id) = self.workspace.selected_room().map(|room| room.id.clone()) else {
             return;
         };
+        let draft = self.composer_draft(cx);
         let Some(live) = &mut self.live_rooms else {
             return;
         };
         if live.delivery.pending.is_some() {
             return;
         }
-        let body = self.composer.read(cx).value().to_string();
         let request = live
             .delivery
             .failed
             .get(&room_id)
-            .filter(|(request, _)| request.body() == body)
+            .filter(|(request, _)| request.draft() == &draft)
             .map(|(request, _)| request.clone())
-            .or_else(|| OutgoingText::new(room_id.clone(), body));
+            .or_else(|| OutgoingText::from_draft(room_id.clone(), draft));
         let Some(request) = request else { return };
         live.delivery.failed.remove(&room_id);
         let source = live.source.clone();
@@ -132,11 +144,12 @@ impl WorkspaceScreen {
                     .history
                     .record_sent(request.room_id(), selected, message)
                 {
-                    self.scroll_to_latest_message(last);
+                    self.scroll_to_message(last);
                 }
                 if !selected {
-                    self.drafts.clear_sent(request.room_id(), request.body());
-                } else if self.composer.read(cx).value().as_str() == request.body() {
+                    self.drafts.clear_sent(request.room_id(), request.draft());
+                } else if &self.composer_draft(cx) == request.draft() {
+                    self.composer_reply_to = None;
                     self.composer
                         .update(cx, |state, cx| state.set_value("", window, cx));
                 }

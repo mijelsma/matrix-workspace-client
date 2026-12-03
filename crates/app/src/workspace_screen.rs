@@ -5,6 +5,7 @@ mod message_actions;
 mod message_delete_dialog;
 mod message_delivery;
 mod message_edit_dialog;
+mod message_reply;
 mod room_history;
 mod room_invitations;
 mod space_navigation;
@@ -60,6 +61,7 @@ pub struct WorkspaceScreen {
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
     timeline_focus: FocusHandle,
     composer: Entity<TextareaState>,
+    composer_reply_to: Option<String>,
     drafts: ConversationDrafts,
     connection: Option<Entity<WorkspaceConnection>>,
     live_rooms: Option<LiveRooms>,
@@ -169,6 +171,7 @@ impl WorkspaceScreen {
             timeline_focus: cx.focus_handle().tab_stop(true),
             sidebar_scroll: ScrollHandle::new(),
             composer,
+            composer_reply_to: None,
             drafts: ConversationDrafts::default(),
             connection,
             live_rooms,
@@ -188,15 +191,13 @@ impl WorkspaceScreen {
             return;
         }
 
-        let draft = self.drafts.switch(
-            previous_room,
-            self.composer.read(cx).value().to_string(),
-            &room_id,
-        );
+        let previous_draft = self.composer_draft(cx);
+        let draft = self.drafts.switch(previous_room, previous_draft, &room_id);
+        self.composer_reply_to = draft.reply_to;
         let placeholder = selected_room_placeholder(&self.workspace);
         self.composer.update(cx, |state, cx| {
             // Loading a draft clears the previous conversation's undo and IME state.
-            state.set_value(draft, window, cx);
+            state.set_value(draft.text, window, cx);
             state.set_placeholder(placeholder, window, cx);
         });
         self.load_room_history(window, cx);
@@ -314,6 +315,7 @@ impl WorkspaceScreen {
                                         },
                                     },
                                     screen.message_actions(message, narrow, cx),
+                                    screen.message_reply_reference(message, palette, cx),
                                 )
                                 .into_any_element()
                             })
@@ -537,7 +539,7 @@ impl Render for WorkspaceScreen {
                     .children(self.connection.clone())
                     .child(match selected_room {
                         Some(room) if self.live_rooms.is_some() => {
-                            let submission = self.composer_submission(&room.id, cx);
+                            let submission = self.composer_submission(&room.id, palette, cx);
                             div()
                                 .min_h(px(0.))
                                 .flex_1()
@@ -597,7 +599,12 @@ fn timeline_message_height(
     let has_accessories = extras
         .get(&message.id)
         .is_some_and(MessageExtras::has_accessories);
-    px(timeline_row_height(message, narrow, width, has_accessories))
+    let reply_height = if message.reply_to().is_some() {
+        dimension::MESSAGE_REPLY_CONTEXT + crate::design::tokens::space::XS
+    } else {
+        0.
+    };
+    px(timeline_row_height(message, narrow, width, has_accessories) + reply_height)
 }
 
 fn timeline_row_height(

@@ -7,6 +7,7 @@ pub struct Message {
     pub timestamp: String,
     body: String,
     formatted: Option<FormattedMessageBody>,
+    reply_to: Option<String>,
     edits: Vec<MessageEdit>,
     redacted: bool,
 }
@@ -24,6 +25,7 @@ impl Message {
             timestamp: timestamp.into(),
             body: body.into(),
             formatted: None,
+            reply_to: None,
             edits: Vec::new(),
             redacted: false,
         }
@@ -43,6 +45,15 @@ impl Message {
         self.edits
             .last()
             .map_or(self.formatted.as_ref(), |edit| edit.formatted.as_ref())
+    }
+
+    pub fn replying_to(mut self, event_id: Option<String>) -> Self {
+        self.reply_to = event_id;
+        self
+    }
+
+    pub fn reply_to(&self) -> Option<&str> {
+        self.reply_to.as_deref()
     }
 
     pub fn is_edited(&self) -> bool {
@@ -78,6 +89,7 @@ impl Message {
         }
         self.body.clear();
         self.formatted = None;
+        self.reply_to = None;
         self.edits.clear();
         self.redacted = true;
         true

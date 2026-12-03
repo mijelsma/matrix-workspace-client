@@ -31,6 +31,7 @@ pub(crate) fn message_row(
     extras: MessageExtras,
     style: MessageRowStyle,
     action: Option<AnyElement>,
+    reply: Option<AnyElement>,
 ) -> impl IntoElement {
     let MessageRowStyle {
         narrow,
@@ -98,6 +99,7 @@ pub(crate) fn message_row(
                         .child("Edited")
                 })),
         )
+        .children(reply)
         .child(
             body.link(|link, _| is_message_link(link.url.as_str()).then(|| link.clone()))
                 .on_link_click(|url, _, _, cx| {

@@ -2278,6 +2278,127 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
 }
 
 #[gpui_kit::test]
+fn replies_keep_their_draft_context_and_jump_to_the_original_message(cx: &mut TestAppContext) {
+    let studio = "!studio:example.org";
+    let engineering = "!engineering:example.org";
+    let adapter = room_requests([Box::pin(async move {
+        Ok(vec![
+            joined_channel(),
+            Room::new(engineering, "engineering", "Build status", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    for room in [studio, engineering, studio] {
+        adapter.history.borrow_mut().push_back((
+            room,
+            Box::pin(async move {
+                let mut page = RoomHistoryPage::default();
+                if room == studio {
+                    page.timeline.messages.push(Message::new(
+                        "$peer",
+                        "@bob:example.org",
+                        "09:12",
+                        "Original peer message",
+                    ));
+                }
+                Ok(page)
+            }),
+        ));
+    }
+    adapter
+        .sends
+        .borrow_mut()
+        .push_back(Box::pin(async { Err(SendTextError::RequestFailed) }));
+    adapter.sends.borrow_mut().push_back(Box::pin(async {
+        Ok(
+            Message::new("$reply", "@alice:example.org", "09:14", "My draft reply")
+                .replying_to(Some("$peer".into())),
+        )
+    }));
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+    let reference = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        window.click("message-actions-$peer", cx);
+        window.render_frame(cx);
+        assert!(window.find_all_by_label("Edit message").is_empty());
+        assert!(window.find_all_by_label("Delete message").is_empty());
+        window.press("down", cx);
+        window.press("enter", cx);
+    };
+    cx.update_window(window, |_, window, cx| reference(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #studio").focused(),
+            Some(true)
+        );
+        window.input("My draft reply", cx);
+        window.click("cancel-reply-reference", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("cancel-reply-reference").is_none());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("My draft reply")
+        );
+        reference(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 1usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("cancel-reply-reference").is_none());
+        assert_eq!(
+            window.find_by_label("Message #engineering").value(),
+            Some("")
+        );
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("cancel-reply-reference").is_some());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("My draft reply")
+        );
+        window.click("composer-send", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("composer-send-failed").is_some());
+        assert!(window.try_find("cancel-reply-reference").is_some());
+        window.click("composer-send", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("cancel-reply-reference").is_none());
+        assert!(window.try_find("composer-send-failed").is_none());
+        assert_eq!(window.find_by_label("Message #studio").value(), Some(""));
+        window.click("reply-reference-$reply", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("timeline").focused(), Some(true));
+        assert!(window.try_find(("message-content", 0usize)).is_some());
+    })
+    .unwrap();
+    let requests = adapter.sent.borrow();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].draft().reply_to.as_deref(), Some("$peer"));
+    assert_eq!(requests[0].transaction_id(), requests[1].transaction_id());
+}
+
+#[gpui_kit::test]
 fn confirms_message_deletion_and_can_retry_without_hiding_an_unremoved_message(
     cx: &mut TestAppContext,
 ) {
@@ -2328,7 +2449,6 @@ fn confirms_message_deletion_and_can_retry_without_hiding_an_unremoved_message(
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("cancel-message-deletion").focused(), Some(true));
-        assert!(window.try_find("message-actions-$peer").is_none());
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("delete-message-dialog").is_none());
@@ -2412,7 +2532,6 @@ fn edits_own_messages_and_keeps_drafts_and_edit_text_on_retry(cx: &mut TestAppCo
     cx.run_until_parked();
     let open_editor = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
         window.render_frame(cx);
-        assert!(window.try_find("message-actions-$peer").is_none());
         window.click("message-actions-$own", cx);
         window.render_frame(cx);
         window.press("down", cx);

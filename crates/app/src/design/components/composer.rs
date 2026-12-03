@@ -6,7 +6,8 @@ use gpui_kit::component::{
     input::{Textarea, TextareaState},
 };
 use gpui_kit::{
-    App, Entity, IntoElement, Role, TestSupportExt as _, Window, div, prelude::*, px, rgb,
+    AnyElement, App, Entity, IntoElement, Role, TestSupportExt as _, Window, div, prelude::*, px,
+    rgb,
 };
 use matrix_workspace_core::SendTextError;
 
@@ -24,6 +25,7 @@ type SubmitMessage = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) struct ComposerSubmission {
     pub(crate) state: ComposerDelivery,
     pub(crate) can_send: bool,
+    pub(crate) reply: Option<AnyElement>,
     pub(crate) submit: SubmitMessage,
 }
 
@@ -34,6 +36,10 @@ pub(crate) fn composer(
     palette: Palette,
     submission: Option<ComposerSubmission>,
 ) -> impl IntoElement {
+    let mut submission = submission;
+    let reply = submission
+        .as_mut()
+        .and_then(|submission| submission.reply.take());
     let delivery = submission
         .as_ref()
         .map_or(ComposerDelivery::Idle, |submission| submission.state);
@@ -45,6 +51,9 @@ pub(crate) fn composer(
             }
             SendTextError::PermissionDenied => {
                 "The homeserver denied this send. Your draft is still here."
+            }
+            SendTextError::ReplyUnavailable => {
+                "The original message is unavailable. You can remove the reply reference and send your draft."
             }
             SendTextError::RequestFailed => {
                 "The message could not be sent. Your draft is still here."
@@ -97,6 +106,7 @@ pub(crate) fn composer(
                 .border_1()
                 .border_color(rgb(palette.border_strong))
                 .bg(rgb(palette.surface))
+                .children(reply)
                 .child(
                     Textarea::new(&state)
                         .appearance(false)

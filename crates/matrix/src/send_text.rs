@@ -1,8 +1,12 @@
 use matrix_sdk::{
     Client,
+    room::reply::{EnforceThread, Reply, ReplyError},
     ruma::{
-        MilliSecondsSinceUnixEpoch,
-        events::room::message::{FormattedBody, RoomMessageEventContent},
+        EventId, MilliSecondsSinceUnixEpoch,
+        events::room::message::{
+            AddMentions, FormattedBody, RoomMessageEventContent,
+            RoomMessageEventContentWithoutRelation,
+        },
     },
 };
 use matrix_workspace_core::{
@@ -18,6 +22,24 @@ pub(crate) async fn send_text(
 ) -> Result<Message, SendTextError> {
     let room = joined_room(&client, request.room_id()).ok_or(SendTextError::RoomUnavailable)?;
     let (content, formatted) = outgoing_message_content(request.body());
+    let content = if let Some(target) = &request.draft().reply_to {
+        let event_id = EventId::parse(target).map_err(|_| SendTextError::ReplyUnavailable)?;
+        room.make_reply_event(
+            RoomMessageEventContentWithoutRelation::new(content.msgtype),
+            Reply {
+                event_id,
+                enforce_thread: EnforceThread::Unthreaded,
+                add_mentions: AddMentions::No,
+            },
+        )
+        .await
+        .map_err(|error| match error {
+            ReplyError::Fetch(_) => SendTextError::RequestFailed,
+            _ => SendTextError::ReplyUnavailable,
+        })?
+    } else {
+        content
+    };
     let result = room
         .send(content)
         .with_transaction_id(request.transaction_id().into())
@@ -32,13 +54,15 @@ pub(crate) async fn send_text(
                 SendTextError::RequestFailed
             }
         })?;
+    let draft = request.into_draft();
     Ok(Message::new(
         result.response.event_id.to_string(),
         account.user_id(),
         message_timestamp(MilliSecondsSinceUnixEpoch::now()),
-        request.into_body(),
+        draft.text,
     )
-    .with_formatted_body(formatted))
+    .with_formatted_body(formatted)
+    .replying_to(draft.reply_to))
 }
 
 pub(crate) fn outgoing_message_content(

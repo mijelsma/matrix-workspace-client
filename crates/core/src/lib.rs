@@ -4,6 +4,7 @@ mod appearance_preference_store;
 mod authenticated_account;
 mod channel_creation_error;
 mod channel_join_error;
+mod conversation_draft;
 mod conversation_drafts;
 mod conversation_timeline;
 mod direct_chat_error;
@@ -62,6 +63,7 @@ pub use appearance_preference_store::{
 pub use authenticated_account::AuthenticatedAccount;
 pub use channel_creation_error::ChannelCreationError;
 pub use channel_join_error::ChannelJoinError;
+pub use conversation_draft::ConversationDraft;
 pub use conversation_drafts::ConversationDrafts;
 pub use conversation_timeline::ConversationTimeline;
 pub use direct_chat_error::DirectChatError;

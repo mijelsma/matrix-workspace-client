@@ -2,5 +2,6 @@
 pub enum SendTextError {
     RoomUnavailable,
     PermissionDenied,
+    ReplyUnavailable,
     RequestFailed,
 }
