@@ -421,7 +421,12 @@ impl Render for WorkspaceScreen {
                         Some(self.appearance.clone().into_any_element()),
                         palette,
                     ))
-                    .children(self.status.map(|status| status_banner(status, palette)))
+                    .children(
+                        self.current_live_rooms(cx)
+                            .and_then(|live| live.sync_status)
+                            .or(self.status)
+                            .map(|status| status_banner(status, palette)),
+                    )
                     .children(self.connection.clone())
                     .child(match selected_room {
                         Some(room) if self.live_rooms.is_some() => {

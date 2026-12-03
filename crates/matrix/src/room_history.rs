@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use matrix_sdk::{
     Client,
+    deserialized_responses::TimelineEvent,
     room::MessagesOptions,
     ruma::{
         MilliSecondsSinceUnixEpoch,
@@ -31,13 +32,16 @@ pub(crate) async fn load_recent_messages(
         .map_err(|_| RoomHistoryError::RequestFailed)?;
 
     page.chunk.truncate(RECENT_EVENT_LIMIT as usize);
-    let has_unavailable_encrypted_events = page.chunk.iter().any(|event| event.kind.is_utd());
+    Ok(project_timeline(page.chunk.into_iter().rev()))
+}
+
+pub(crate) fn project_timeline(events: impl IntoIterator<Item = TimelineEvent>) -> RoomHistoryPage {
+    let mut has_unavailable_encrypted_events = false;
     let mut seen = HashSet::new();
-    let messages = page
-        .chunk
+    let messages = events
         .into_iter()
-        .rev()
         .filter_map(|event| {
+            has_unavailable_encrypted_events |= event.kind.is_utd();
             let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) =
                 event.raw().deserialize().ok()?
             else {
@@ -62,10 +66,10 @@ pub(crate) async fn load_recent_messages(
             ))
         })
         .collect();
-    Ok(RoomHistoryPage {
+    RoomHistoryPage {
         messages,
         has_unavailable_encrypted_events,
-    })
+    }
 }
 
 pub(crate) fn message_timestamp(timestamp: MilliSecondsSinceUnixEpoch) -> String {

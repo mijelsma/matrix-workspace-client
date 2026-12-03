@@ -17,7 +17,7 @@ use crate::{
 pub(super) struct RoomHistory {
     request_id: u64,
     phase: HistoryPhase,
-    awaiting_history: HashMap<String, Vec<Message>>,
+    awaiting_history: HashMap<String, RoomHistoryPage>,
 }
 
 #[derive(Default)]
@@ -43,22 +43,49 @@ impl RoomHistory {
         selected: bool,
         message: Message,
     ) -> Option<usize> {
+        self.record_update(
+            room_id,
+            selected,
+            RoomHistoryPage {
+                messages: vec![message],
+                has_unavailable_encrypted_events: false,
+            },
+        )
+        .and_then(|len| len.checked_sub(1))
+    }
+
+    pub(super) fn record_update(
+        &mut self,
+        room_id: &str,
+        selected: bool,
+        incoming: RoomHistoryPage,
+    ) -> Option<usize> {
         if selected && let HistoryPhase::Loaded(page) = &mut self.phase {
-            append_if_absent(&mut page.messages, message);
-            return page.messages.len().checked_sub(1);
+            return merge_timeline(page, incoming).then_some(page.messages.len());
         }
-        append_if_absent(
+        merge_timeline(
             self.awaiting_history.entry(room_id.to_owned()).or_default(),
-            message,
+            incoming,
         );
         None
     }
 }
 
-fn append_if_absent(messages: &mut Vec<Message>, message: Message) {
-    if !messages.iter().any(|existing| existing.id == message.id) {
-        messages.push(message);
+fn merge_timeline(page: &mut RoomHistoryPage, incoming: RoomHistoryPage) -> bool {
+    let before = page.messages.len();
+    for message in incoming.messages {
+        if !page
+            .messages
+            .iter()
+            .any(|existing| existing.id == message.id)
+        {
+            page.messages.push(message);
+        }
     }
+    let warnings_changed =
+        !page.has_unavailable_encrypted_events && incoming.has_unavailable_encrypted_events;
+    page.has_unavailable_encrypted_events |= incoming.has_unavailable_encrypted_events;
+    warnings_changed || page.messages.len() != before
 }
 
 impl WorkspaceScreen {
@@ -95,13 +122,8 @@ impl WorkspaceScreen {
                 };
                 live.history.phase = match result {
                     Ok(mut page) => {
-                        for sent in live
-                            .history
-                            .awaiting_history
-                            .remove(&room_id)
-                            .unwrap_or_default()
-                        {
-                            append_if_absent(&mut page.messages, sent);
+                        if let Some(pending) = live.history.awaiting_history.remove(&room_id) {
+                            merge_timeline(&mut page, pending);
                         }
                         if let Some(last) = page.messages.len().checked_sub(1) {
                             screen

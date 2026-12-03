@@ -10,14 +10,15 @@ use std::rc::Rc as Shared;
 use std::sync::Arc as Shared;
 use std::sync::Mutex;
 
-use matrix_sdk::{Client, ClientBuildError, Error, HttpError, RefreshTokenError};
+use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AuthenticatedAccount, JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData,
     LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingText,
     PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
     RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomHistoryError,
-    RoomHistoryFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SendTextError, SendTextFuture,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError,
+    SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -25,9 +26,15 @@ use crate::{BrowserSessionPersistence, BrowserSessionPersistenceError};
 #[cfg(not(target_family = "wasm"))]
 use crate::{NativeSessionPersistence, NativeSessionPersistenceError};
 use crate::{
-    PersistentClientError, homeserver_input::validate_homeserver_input,
-    joined_rooms::load_joined_rooms, open_persistent_client, room_history::load_recent_messages,
-    sdk_operation::run_sdk_operation, send_text::send_text, session_refresh::SessionRefresh,
+    PersistentClientError,
+    homeserver_input::validate_homeserver_input,
+    joined_rooms::load_joined_rooms,
+    open_persistent_client,
+    room_history::load_recent_messages,
+    room_sync::sync_room_updates,
+    sdk_operation::run_sdk_operation,
+    send_text::send_text,
+    session_refresh::{SessionRefresh, session_was_rejected},
 };
 
 /// Owns the active Matrix SDK client across authentication and restoration.
@@ -283,6 +290,16 @@ impl RoomAccess for MatrixAccountSession {
         };
         run_sdk_operation(operation, SendTextError::RequestFailed)
     }
+
+    fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(RoomSyncError::SessionChanged)?;
+            sync_room_updates(client).await
+        };
+        run_sdk_operation(operation, RoomSyncError::Unavailable)
+    }
 }
 
 impl SessionSignOut for MatrixAccountSession {
@@ -481,18 +498,6 @@ async fn validate_restored_account(
         // A transport failure leaves the locally restored session intact. Sync
         // owns reconnecting and will later surface a rejected access token.
         Err(_) => Ok(()),
-    }
-}
-
-fn session_was_rejected(error: &HttpError) -> bool {
-    match error {
-        HttpError::RefreshToken(RefreshTokenError::RefreshTokenRequired) => true,
-        HttpError::RefreshToken(RefreshTokenError::MatrixAuth(error)) => error
-            .as_client_api_error()
-            .is_some_and(|error| matches!(error.status_code.as_u16(), 400 | 401 | 403)),
-        _ => error
-            .as_client_api_error()
-            .is_some_and(|error| error.status_code.as_u16() == 401),
     }
 }
 

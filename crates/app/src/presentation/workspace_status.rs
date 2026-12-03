@@ -4,4 +4,5 @@ pub enum WorkspaceStatus {
     Offline,
     Error,
     EncryptedHistory,
+    SessionExpired,
 }

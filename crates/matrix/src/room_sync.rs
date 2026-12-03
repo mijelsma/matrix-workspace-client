@@ -1,0 +1,34 @@
+use std::time::Duration;
+
+use matrix_sdk::{Client, Error, config::SyncSettings};
+use matrix_workspace_core::{RoomSyncError, RoomTimelineUpdate};
+
+use crate::{room_history::project_timeline, session_refresh::session_was_rejected};
+
+pub(crate) async fn sync_room_updates(
+    client: Client,
+) -> Result<Vec<RoomTimelineUpdate>, RoomSyncError> {
+    // Reuse the SDK's since token, including the initial room-state sync.
+    // The full response also advances device lists and key exchanges.
+    let update = client
+        .sync_once(SyncSettings::new().timeout(Duration::from_secs(25)))
+        .await
+        .map_err(|error| match error {
+            Error::Http(error) if session_was_rejected(&error) => RoomSyncError::SessionExpired,
+            _ => RoomSyncError::Unavailable,
+        })?;
+    Ok(update
+        .rooms
+        .joined
+        .into_iter()
+        .filter_map(|(room, update)| {
+            let timeline = project_timeline(update.timeline.events);
+            (!timeline.messages.is_empty() || timeline.has_unavailable_encrypted_events).then(
+                || RoomTimelineUpdate {
+                    room_id: room.into(),
+                    timeline,
+                },
+            )
+        })
+        .collect())
+}

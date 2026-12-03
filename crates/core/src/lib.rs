@@ -18,6 +18,8 @@ mod room;
 mod room_access;
 mod room_history_error;
 mod room_history_page;
+mod room_sync_error;
+mod room_timeline_update;
 mod send_text_error;
 mod session_restore_error;
 mod session_restorer;
@@ -50,9 +52,13 @@ pub use password_authenticator::{PasswordAuthenticator, PasswordSignInFuture};
 pub use password_sign_in_error::PasswordSignInError;
 pub use password_sign_in_request::PasswordSignInRequest;
 pub use room::Room;
-pub use room_access::{JoinedRoomsFuture, RoomAccess, RoomHistoryFuture, SendTextFuture};
+pub use room_access::{
+    JoinedRoomsFuture, RoomAccess, RoomHistoryFuture, RoomSyncFuture, SendTextFuture,
+};
 pub use room_history_error::RoomHistoryError;
 pub use room_history_page::RoomHistoryPage;
+pub use room_sync_error::RoomSyncError;
+pub use room_timeline_update::RoomTimelineUpdate;
 pub use send_text_error::SendTextError;
 pub use session_restore_error::SessionRestoreError;
 pub use session_restorer::{SessionRestoreFuture, SessionRestorer};

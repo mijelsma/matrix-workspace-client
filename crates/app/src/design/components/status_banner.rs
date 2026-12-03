@@ -19,6 +19,12 @@ pub fn status_banner(kind: WorkspaceStatus, palette: Palette) -> impl IntoElemen
             "↻",
             "You're offline · drafts remain available while we reconnect",
         ),
+        WorkspaceStatus::SessionExpired => (
+            palette.danger_soft,
+            palette.danger,
+            "!",
+            "Matrix session expired · sign out to sign in again",
+        ),
         WorkspaceStatus::Error => (
             palette.danger_soft,
             palette.danger,

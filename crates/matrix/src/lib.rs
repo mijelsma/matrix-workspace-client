@@ -10,6 +10,7 @@ mod native_session_persistence;
 mod persistent_client;
 mod persistent_client_error;
 mod room_history;
+mod room_sync;
 mod sdk_operation;
 mod send_text;
 mod session_record;

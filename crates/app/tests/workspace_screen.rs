@@ -3,6 +3,8 @@ use std::{
     collections::VecDeque,
     future::pending,
     rc::Rc,
+    task::Poll,
+    time::Duration,
 };
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _};
@@ -26,10 +28,10 @@ use matrix_workspace_core::{
     LocalMatrixDataStatus, LocalMatrixDataStatusFuture, Message, OutgoingText,
     PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus,
     RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomHistoryError, RoomHistoryFuture,
-    RoomHistoryPage, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
-    SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
-    WorkspaceSnapshot,
+    RoomHistoryPage, RoomSyncError, RoomSyncFuture, RoomTimelineUpdate, SendTextError,
+    SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut,
+    SignInCapabilities, SignInProvider, SignOutError, SignOutFuture, SignOutOutcome,
+    SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -2220,11 +2222,168 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
     .expect("reconcile the acknowledgement with the server echo");
 }
 
+#[gpui_kit::test]
+fn live_messages_follow_the_bottom_and_preserve_earlier_reading_position(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture]);
+    let message = |index| Message::new(format!("$message-{index}"), "Fixture", "09:12", "Hello");
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async move {
+            Ok(RoomHistoryPage {
+                messages: (0..45).map(message).collect(),
+                ..RoomHistoryPage::default()
+            })
+        }),
+    ));
+    let visible_updates = [vec![message(44), message(45)], vec![message(46)]];
+    let released = Rc::new(Cell::new(0));
+    let waiting = Rc::new(Cell::new(None));
+    for (index, messages) in visible_updates.into_iter().enumerate() {
+        let released = released.clone();
+        let waiting = waiting.clone();
+        let mut batch = Some(vec![RoomTimelineUpdate {
+            room_id: "!studio:example.org".into(),
+            timeline: RoomHistoryPage {
+                messages,
+                ..RoomHistoryPage::default()
+            },
+        }]);
+        adapter
+            .updates
+            .borrow_mut()
+            .push_back(Box::pin(std::future::poll_fn(move |cx| {
+                if released.get() > index {
+                    Poll::Ready(Ok(batch.take().expect("deliver the batch once")))
+                } else {
+                    waiting.set(Some(cx.waker().clone()));
+                    Poll::Pending
+                }
+            })));
+    }
+
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .expect("open channel");
+    cx.run_until_parked();
+    let before = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("message-content", 44usize)).is_some());
+            window.scroll(
+                "timeline",
+                ScrollDelta::Pixels(point(px(0.), px(25_000.))),
+                cx,
+            );
+            window.render_frame(cx);
+            let visible = mounted_message_indices(window, 45);
+            assert!(visible.contains(&0));
+            visible
+        })
+        .expect("read earlier messages");
+
+    released.set(1);
+    waiting
+        .take()
+        .expect("sync is waiting for its first batch")
+        .wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(mounted_message_indices(window, 47), before);
+        window.scroll(
+            "timeline",
+            ScrollDelta::Pixels(point(px(0.), px(-25_000.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.try_find(("message-content", 45usize)).is_some());
+        assert!(window.try_find(("message-content", 46usize)).is_none());
+    })
+    .expect("apply one new row and preserve scroll");
+
+    released.set(2);
+    waiting
+        .take()
+        .expect("sync is waiting for its next batch")
+        .wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("message-content", 46usize)).is_some());
+        assert!(window.try_find(("message-content", 47usize)).is_none());
+    })
+    .expect("follow new messages when at the bottom");
+}
+
+#[gpui_kit::test]
+fn reconnects_with_the_draft_and_cancels_live_sync_on_sign_out(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as JoinedRoomsFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async { Ok(RoomHistoryPage::default()) }),
+    ));
+    let cancelled = Rc::new(Cell::new(false));
+    let signal = DropSignal(cancelled.clone());
+    let updates: [RoomSyncFuture; 3] = [
+        Box::pin(async { Err(RoomSyncError::Unavailable) }),
+        Box::pin(async { Ok(Vec::new()) }),
+        Box::pin(async move {
+            let _signal = signal;
+            pending().await
+        }),
+    ];
+    adapter.updates.borrow_mut().extend(updates);
+    let window = open_restored_workspace(cx, adapter);
+    let offline = ("status-banner", WorkspaceStatus::Offline as usize);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(offline).is_some());
+        window.click(("room", 0usize), cx);
+    })
+    .expect("open the channel while reconnecting");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(input, cx);
+        window.input("Keep this draft offline", cx);
+    })
+    .expect("write a draft offline");
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(offline).is_none());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Keep this draft offline")
+        );
+        assert!(!cancelled.get());
+        window.click("matrix-sign-out", cx);
+    })
+    .expect("show connectivity again and keep the draft until sign-out");
+    cx.run_until_parked();
+    assert!(cancelled.get());
+}
+
 struct RoomRequests {
     rooms: RefCell<VecDeque<JoinedRoomsFuture>>,
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
     sends: RefCell<VecDeque<SendTextFuture>>,
     sent: RefCell<Vec<OutgoingText>>,
+    updates: RefCell<VecDeque<RoomSyncFuture>>,
 }
 
 impl RoomAccess for RoomRequests {
@@ -2259,6 +2418,14 @@ impl RoomAccess for RoomRequests {
             .pop_front()
             .expect("expected text submission")
     }
+
+    fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture {
+        assert_eq!(account, authenticated_account());
+        self.updates
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| Box::pin(pending()))
+    }
 }
 
 fn room_requests(requests: impl IntoIterator<Item = JoinedRoomsFuture>) -> Rc<RoomRequests> {
@@ -2267,6 +2434,7 @@ fn room_requests(requests: impl IntoIterator<Item = JoinedRoomsFuture>) -> Rc<Ro
         history: RefCell::default(),
         sends: RefCell::default(),
         sent: RefCell::default(),
+        updates: RefCell::default(),
     })
 }
 

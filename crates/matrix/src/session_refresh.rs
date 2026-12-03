@@ -4,7 +4,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use matrix_sdk::{Client, SessionMeta, authentication::SessionTokens};
+use matrix_sdk::{
+    Client, HttpError, RefreshTokenError, SessionMeta, authentication::SessionTokens,
+};
 use sha2::{Digest as _, Sha256};
 
 #[cfg(target_family = "wasm")]
@@ -128,4 +130,16 @@ impl From<&SessionTokens> for TokenFingerprint {
 
 fn credential_error() -> Box<dyn Error + Send + Sync> {
     io::Error::other("Matrix session credentials could not be updated").into()
+}
+
+pub(crate) fn session_was_rejected(error: &HttpError) -> bool {
+    match error {
+        HttpError::RefreshToken(RefreshTokenError::RefreshTokenRequired) => true,
+        HttpError::RefreshToken(RefreshTokenError::MatrixAuth(error)) => error
+            .as_client_api_error()
+            .is_some_and(|error| matches!(error.status_code.as_u16(), 400 | 401 | 403)),
+        _ => error
+            .as_client_api_error()
+            .is_some_and(|error| error.status_code.as_u16() == 401),
+    }
 }

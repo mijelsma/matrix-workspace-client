@@ -1,15 +1,19 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, IntoElement, ScrollHandle, Subscription, Task, Window,
-    component::button::Button,
+    App, ClickEvent, Context, Entity, IntoElement, ScrollHandle, ScrollStrategy, Subscription,
+    Task, Window, component::button::Button, px,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, ConversationDrafts, JoinedRoomsError, RoomAccess,
+    AuthenticatedAccount, ConversationDrafts, JoinedRoomsError, RoomAccess, RoomSyncError,
+    RoomTimelineUpdate,
 };
 
 use super::{WorkspaceScreen, message_delivery::MessageDelivery, room_history::RoomHistory};
-use crate::{design::components::WorkspaceEmptyState, workspace_connection::WorkspaceConnection};
+use crate::{
+    WorkspaceStatus, design::components::WorkspaceEmptyState,
+    workspace_connection::WorkspaceConnection,
+};
 
 pub(super) struct LiveRooms {
     pub(super) source: Rc<dyn RoomAccess>,
@@ -18,6 +22,8 @@ pub(super) struct LiveRooms {
     account: Option<AuthenticatedAccount>,
     phase: LoadPhase,
     request_id: u64,
+    sync: Option<Task<()>>,
+    pub(super) sync_status: Option<WorkspaceStatus>,
     _observe_account: Subscription,
 }
 
@@ -47,6 +53,8 @@ impl LiveRooms {
             account: None,
             phase: LoadPhase::Idle,
             request_id: 0,
+            sync: None,
+            sync_status: None,
             _observe_account: observe_account,
         }
     }
@@ -83,6 +91,8 @@ impl WorkspaceScreen {
         }
         live.account = account;
         live.phase = LoadPhase::Idle;
+        live.sync = None;
+        live.sync_status = None;
         live.history.clear();
         live.delivery = MessageDelivery::default();
         self.workspace.replace_rooms(Vec::new());
@@ -126,10 +136,92 @@ impl WorkspaceScreen {
                     }
                     Err(error) => LoadPhase::Failed(error),
                 };
+                if matches!(live.phase, LoadPhase::Ready) {
+                    screen.start_room_updates(account, request_id, cx);
+                }
                 cx.notify();
             });
         });
         live.phase = LoadPhase::Loading { _task: task };
+    }
+
+    fn start_room_updates(
+        &mut self,
+        account: AuthenticatedAccount,
+        request_id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = &mut self.live_rooms else {
+            return;
+        };
+        let source = live.source.clone();
+        live.sync = Some(cx.spawn(async move |screen, cx| {
+            let mut retry = Duration::from_secs(2);
+            loop {
+                let result = source.sync_room_updates(account.clone()).await;
+                let status = match &result {
+                    Ok(_) => None,
+                    Err(RoomSyncError::SessionChanged) => break,
+                    Err(RoomSyncError::SessionExpired) => Some(WorkspaceStatus::SessionExpired),
+                    Err(RoomSyncError::Unavailable) => Some(WorkspaceStatus::Offline),
+                };
+                let current = screen.update(cx, |screen, cx| {
+                    screen.apply_room_updates(&account, request_id, status, result.ok(), cx)
+                });
+                if !matches!(current, Ok(true)) || status == Some(WorkspaceStatus::SessionExpired) {
+                    break;
+                }
+                if status == Some(WorkspaceStatus::Offline) {
+                    cx.background_executor().timer(retry).await;
+                    retry = (retry * 2).min(Duration::from_secs(30));
+                } else {
+                    retry = Duration::from_secs(2);
+                }
+            }
+        }));
+    }
+
+    fn apply_room_updates(
+        &mut self,
+        account: &AuthenticatedAccount,
+        request_id: u64,
+        status: Option<WorkspaceStatus>,
+        updates: Option<Vec<RoomTimelineUpdate>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.active_account(cx) != Some(account) {
+            return false;
+        }
+        let Some(live) = self
+            .live_rooms
+            .as_mut()
+            .filter(|live| live.request_id == request_id)
+        else {
+            return false;
+        };
+        let mut changed = live.sync_status != status;
+        live.sync_status = status;
+        if let Some(room) = self.workspace.selected_room()
+            && let Some(updates) = updates
+            && let Some(update) = updates.into_iter().find(|update| update.room_id == room.id)
+            && let Some(len) = live
+                .history
+                .record_update(&update.room_id, true, update.timeline)
+        {
+            // GPUI clamps the deferred scroll after the next layout. Keep
+            // the offset as-is while the reader is viewing earlier messages.
+            if self.timeline_scroll.max_offset().y + self.timeline_scroll.offset().y <= px(2.)
+                && let Some(last) = len.checked_sub(1)
+            {
+                self.timeline_scroll
+                    .scroll_to_item(last, ScrollStrategy::Top);
+            }
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+        true
     }
 
     pub(super) fn channel_empty_state(
