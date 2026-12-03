@@ -9,6 +9,7 @@ mod draft_persistence;
 mod history_recovery_dialog;
 mod live_rooms;
 mod message_actions;
+mod message_alert_history;
 mod message_delete_dialog;
 mod message_delivery;
 mod message_edit_dialog;

@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use matrix_workspace_core::{
     AccountDevices, AccountDirectory, AccountProfile, ConversationDraftStore, DeviceVerifier,
-    EncryptionRecovery, LocalMatrixData, PasswordAuthenticator, RoomAccess, SessionRestorer,
-    SessionSignOut, SsoAuthenticator,
+    EncryptionRecovery, LocalMatrixData, MessageAlertBackend, PasswordAuthenticator, RoomAccess,
+    SessionRestorer, SessionSignOut, SsoAuthenticator,
 };
 
 /// Application ports used by the account-session area of the workspace.
@@ -20,6 +20,7 @@ pub struct AccountSessionServices {
     pub(crate) devices: Option<Rc<dyn AccountDevices>>,
     pub(crate) device_verifier: Option<Rc<dyn DeviceVerifier>>,
     pub(crate) draft_store: Option<Rc<dyn ConversationDraftStore>>,
+    pub(crate) message_alerts: Option<Rc<dyn MessageAlertBackend>>,
 }
 
 impl AccountSessionServices {
@@ -44,6 +45,7 @@ impl AccountSessionServices {
             devices: None,
             device_verifier: None,
             draft_store: None,
+            message_alerts: None,
         }
     }
 
@@ -74,6 +76,11 @@ impl AccountSessionServices {
 
     pub fn with_draft_store(mut self, draft_store: Rc<dyn ConversationDraftStore>) -> Self {
         self.draft_store = Some(draft_store);
+        self
+    }
+
+    pub fn with_message_alerts(mut self, backend: Rc<dyn MessageAlertBackend>) -> Self {
+        self.message_alerts = Some(backend);
         self
     }
 }

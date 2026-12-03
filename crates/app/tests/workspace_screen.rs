@@ -4750,6 +4750,149 @@ fn choose_account_action(label: &str, window: &mut gpui_kit::Window, cx: &mut gp
 }
 
 #[gpui_kit::test]
+fn browser_alert_settings_require_permission_and_account_opt_in(cx: &mut TestAppContext) {
+    use matrix_workspace_core::{
+        IncomingMessageAlert, MessageAlertBackend, MessageAlertFuture, MessageAlertPermission,
+    };
+
+    struct Alerts {
+        permission: Cell<MessageAlertPermission>,
+        enabled: RefCell<HashMap<AuthenticatedAccount, bool>>,
+        requests: Cell<usize>,
+        delivered: Cell<usize>,
+    }
+
+    impl MessageAlertBackend for Alerts {
+        fn load_enabled(&self, account: AuthenticatedAccount) -> MessageAlertFuture<Option<bool>> {
+            let enabled = self
+                .enabled
+                .borrow()
+                .get(&account)
+                .copied()
+                .unwrap_or(false);
+            Box::pin(async move { Some(enabled) })
+        }
+
+        fn save_enabled(
+            &self,
+            account: AuthenticatedAccount,
+            enabled: bool,
+        ) -> MessageAlertFuture<bool> {
+            self.enabled.borrow_mut().insert(account, enabled);
+            Box::pin(async { true })
+        }
+
+        fn permission(&self) -> MessageAlertPermission {
+            self.permission.get()
+        }
+
+        fn request_permission(&self) -> MessageAlertFuture<MessageAlertPermission> {
+            self.requests.set(self.requests.get() + 1);
+            self.permission.set(MessageAlertPermission::Granted);
+            Box::pin(async { MessageAlertPermission::Granted })
+        }
+
+        fn show(&self) {
+            self.delivered.set(self.delivered.get() + 1);
+        }
+    }
+
+    let backend = Rc::new(Alerts {
+        permission: Cell::new(MessageAlertPermission::Blocked),
+        enabled: RefCell::default(),
+        requests: Cell::new(0),
+        delivered: Cell::new(0),
+    });
+    let rooms =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let release = Rc::new(Cell::new(false));
+    let waiting = Rc::new(Cell::new(None::<Waker>));
+    rooms.updates.borrow_mut().push_back(Box::pin(poll_fn({
+        let release = release.clone();
+        let waiting = waiting.clone();
+        move |cx| {
+            if !release.get() {
+                waiting.set(Some(cx.waker().clone()));
+                return Poll::Pending;
+            }
+            Poll::Ready(Ok(RoomSyncBatch {
+                message_alerts: vec![IncomingMessageAlert {
+                    room_id: "!studio:example.org".into(),
+                    event_id: "$new-notification".into(),
+                }],
+                ..RoomSyncBatch::default()
+            }))
+        }
+    })));
+    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+        services.with_message_alerts(backend.clone())
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        choose_account_action("Notifications", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("message-alert-setting-status").label(),
+            Some("Notifications are blocked in your device or browser settings.")
+        );
+        window.click("toggle-message-alerts", cx);
+        window.press("escape", cx);
+    })
+    .unwrap();
+    assert_eq!(backend.requests.get(), 0);
+    assert!(
+        !backend
+            .enabled
+            .borrow()
+            .contains_key(&authenticated_account())
+    );
+
+    backend.permission.set(MessageAlertPermission::Requestable);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        choose_account_action("Notifications", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("toggle-message-alerts", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(backend.requests.get(), 1);
+    assert_eq!(
+        backend.enabled.borrow().get(&authenticated_account()),
+        Some(&true)
+    );
+    release.set(true);
+    waiting.take().unwrap().wake();
+    cx.run_until_parked();
+    assert_eq!(backend.delivered.get(), 1);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("message-alert-setting-status").label(),
+            Some("Message alerts are on for this account.")
+        );
+        window.click("toggle-message-alerts", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        backend.enabled.borrow().get(&authenticated_account()),
+        Some(&false)
+    );
+    assert_eq!(backend.requests.get(), 1);
+}
+
+#[gpui_kit::test]
 fn device_list_retries_scrolls_and_isolates_accounts(cx: &mut TestAppContext) {
     let first = authenticated_account();
     let second =

@@ -1,8 +1,15 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
-use matrix_sdk::{Client, Error, config::SyncSettings, ruma::serde::Raw, sync::State};
+use matrix_sdk::{
+    Client, Error,
+    config::SyncSettings,
+    deserialized_responses::RawAnySyncOrStrippedTimelineEvent,
+    ruma::{push::Action, serde::Raw},
+    sync::State,
+};
 use matrix_workspace_core::{
-    MatrixDataSource, RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomTimelineUpdate,
+    IncomingMessageAlert, MatrixDataSource, RoomReadUpdate, RoomSyncBatch, RoomSyncError,
+    RoomTimelineUpdate,
 };
 
 use crate::{
@@ -19,7 +26,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
     let before = visible_memberships(&client);
     // Reuse the SDK's since token, including the initial room-state sync.
     // The full response also advances device lists and key exchanges.
-    let update = client
+    let mut update = client
         .sync_once(SyncSettings::new().timeout(Duration::from_secs(25)))
         .await
         .map_err(|error| match error {
@@ -62,7 +69,8 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
     let mut timelines = Vec::new();
     let mut read_updates = Vec::new();
     let mut typing_updates = Vec::new();
-    for (room_id, update) in update.rooms.joined {
+    let mut message_alerts = Vec::new();
+    for (room_id, joined) in update.rooms.joined {
         let Some(room) = client.get_room(&room_id) else {
             continue;
         };
@@ -71,10 +79,46 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
                 room_id: room_id.to_string(),
                 state: project_room_read_state(&room).await,
             });
-            typing_updates.extend(project_room_typing(&room, &update.ephemeral).await);
+            typing_updates.extend(project_room_typing(&room, &joined.ephemeral).await);
         }
-        let mut timeline = project_timeline(update.timeline.events, &redaction_rules(&room));
-        timeline.public_receipts = sync_receipts(&room, &update.ephemeral).await;
+        let mut timeline = project_timeline(joined.timeline.events, &redaction_rules(&room));
+        timeline.public_receipts = sync_receipts(&room, &joined.ephemeral).await;
+        if !room.is_space()
+            && let Some(decisions) = update.notifications.remove(&room_id)
+        {
+            let candidates: HashSet<_> = decisions
+                .into_iter()
+                .filter_map(|decision| {
+                    if !decision
+                        .actions
+                        .iter()
+                        .any(|action| matches!(action, Action::Notify))
+                    {
+                        return None;
+                    }
+                    let RawAnySyncOrStrippedTimelineEvent::Sync(event) = decision.event else {
+                        return None;
+                    };
+                    event.get_field::<String>("event_id").ok().flatten()
+                })
+                .collect();
+            // Only alert for messages we can show. Matching the projected row
+            // also excludes state events, edits, and encrypted events we cannot decrypt.
+            message_alerts.extend(
+                timeline
+                    .messages
+                    .iter()
+                    .filter(|message| {
+                        message.sender != room.own_user_id().as_str()
+                            && candidates.contains(&message.id)
+                            && !timeline.redactions.contains(&message.id)
+                    })
+                    .map(|message| IncomingMessageAlert {
+                        room_id: room_id.to_string(),
+                        event_id: message.id.clone(),
+                    }),
+            );
+        }
         if !timeline.messages.is_empty()
             || !timeline.edits.is_empty()
             || !timeline.reactions.is_empty()
@@ -94,6 +138,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
         timelines,
         read_updates,
         typing_updates,
+        message_alerts,
     })
 }
 

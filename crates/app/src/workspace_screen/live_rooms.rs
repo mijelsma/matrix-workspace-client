@@ -13,10 +13,10 @@ use matrix_workspace_core::{
 use super::{
     WorkspaceScreen, attachment_delivery::AttachmentDelivery,
     attachment_download::AttachmentDownload, composer_mentions::ComposerMentionPicker,
-    draft_persistence::PersistentDrafts, message_delivery::MessageDelivery,
-    message_reactions::MessageReactions, read_progress::ReadProgress, room_history::RoomHistory,
-    room_invitations::RoomInvitations, space_navigation::SpaceNavigation,
-    typing_presence::TypingPresence,
+    draft_persistence::PersistentDrafts, message_alert_history::MessageAlertHistory,
+    message_delivery::MessageDelivery, message_reactions::MessageReactions,
+    read_progress::ReadProgress, room_history::RoomHistory, room_invitations::RoomInvitations,
+    space_navigation::SpaceNavigation, typing_presence::TypingPresence,
 };
 use crate::{
     WorkspaceStatus, design::components::WorkspaceEmptyState, presentation::message_prompt,
@@ -42,6 +42,7 @@ pub(super) struct LiveRooms {
     request_id: u64,
     sync: Option<Task<()>>,
     pub(super) sync_status: Option<WorkspaceStatus>,
+    message_alerts: MessageAlertHistory,
     inactive_workspaces: HashMap<AuthenticatedAccount, InactiveWorkspace>,
     resume_room: Option<String>,
     _observe_account: Subscription,
@@ -103,6 +104,7 @@ impl LiveRooms {
             request_id: 0,
             sync: None,
             sync_status: None,
+            message_alerts: MessageAlertHistory::default(),
             inactive_workspaces: HashMap::new(),
             resume_room: None,
             _observe_account: observe_account,
@@ -177,6 +179,7 @@ impl WorkspaceScreen {
         live.phase = LoadPhase::Idle;
         live.sync = None;
         live.sync_status = None;
+        live.message_alerts = MessageAlertHistory::default();
         live.history.clear();
         live.delivery = MessageDelivery::default();
         live.clear_attachment_transfers();
@@ -318,6 +321,7 @@ impl WorkspaceScreen {
             timelines,
             read_updates,
             typing_updates,
+            message_alerts,
         } = updates.unwrap_or_default();
         if let Some(directory) = directory {
             let previous_prompt = self.workspace.selected_room().map(message_prompt);
@@ -352,6 +356,19 @@ impl WorkspaceScreen {
             changed = true;
         }
         changed |= self.workspace.update_room_read_states(read_updates);
+        let visible_room = if window.is_window_active() && !self.narrow_navigation.is_open {
+            self.workspace.selected_room().map(|room| room.id.as_str())
+        } else {
+            None
+        };
+        if live.message_alerts.should_alert(
+            message_alerts,
+            visible_room,
+            status.is_none() && !reconnecting,
+        ) && let Some(connection) = &self.connection
+        {
+            connection.read(cx).show_message_alert(account);
+        }
         if let Some(room) = self.workspace.selected_room()
             && let Some(update) = typing_updates
                 .into_iter()

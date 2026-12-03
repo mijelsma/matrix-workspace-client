@@ -1,7 +1,8 @@
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-pub(crate) fn account_id(homeserver: &str, user_id: &str) -> String {
+/// Stable storage scope for a Matrix account on its resolved homeserver.
+pub fn account_id(homeserver: &str, user_id: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(homeserver.as_bytes());
     digest.update([0]);

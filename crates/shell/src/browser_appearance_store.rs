@@ -3,6 +3,8 @@ use matrix_workspace_core::{
     AppearanceStorageUnavailable,
 };
 
+use crate::browser_storage::local_storage;
+
 pub(crate) struct AppearanceStore;
 
 impl AppearanceStore {
@@ -14,7 +16,8 @@ impl AppearanceStore {
 impl AppearancePreferenceStore for AppearanceStore {
     fn load(&self) -> AppearanceStorageFuture<AppearancePreference> {
         Box::pin(async {
-            let value = storage()?
+            let value = local_storage()
+                .ok_or(AppearanceStorageUnavailable)?
                 .get_item(STORAGE_KEY)
                 .map_err(|_| AppearanceStorageUnavailable)?;
             Ok(value.as_deref().map_or(
@@ -26,7 +29,8 @@ impl AppearancePreferenceStore for AppearanceStore {
 
     fn save(&self, preference: AppearancePreference) -> AppearanceStorageFuture<()> {
         Box::pin(async move {
-            storage()?
+            local_storage()
+                .ok_or(AppearanceStorageUnavailable)?
                 .set_item(STORAGE_KEY, preference.storage_value())
                 .map_err(|_| AppearanceStorageUnavailable)
         })
@@ -34,9 +38,3 @@ impl AppearancePreferenceStore for AppearanceStore {
 }
 
 const STORAGE_KEY: &str = "matrix-workspace-client.appearance";
-
-fn storage() -> Result<web_sys::Storage, AppearanceStorageUnavailable> {
-    web_sys::window()
-        .and_then(|window| window.local_storage().ok().flatten())
-        .ok_or(AppearanceStorageUnavailable)
-}

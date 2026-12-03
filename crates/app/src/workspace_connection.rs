@@ -1,6 +1,7 @@
 mod account_switcher;
 mod devices_dialog;
 mod incoming_verifications;
+mod message_alerts;
 mod profile_dialog;
 mod profile_picture_dialog;
 mod retained_data_dialog;
@@ -35,6 +36,7 @@ use crate::{
 };
 use account_switcher::AccountSwitcher;
 use incoming_verifications::IncomingVerifications;
+use message_alerts::MessageAlerts;
 
 pub(crate) struct WorkspaceConnection {
     homeserver_discovery: Rc<dyn HomeserverDiscovery>,
@@ -61,6 +63,8 @@ pub(crate) struct WorkspaceConnection {
     device_verifier: Option<Rc<dyn DeviceVerifier>>,
     incoming_verifications: Option<IncomingVerifications>,
     _verification_scope: Option<Subscription>,
+    message_alerts: Option<MessageAlerts>,
+    _message_alert_account: Option<Subscription>,
     suspended_account: Option<AuthenticatedAccount>,
 }
 
@@ -81,6 +85,7 @@ impl WorkspaceConnection {
             profile,
             devices,
             device_verifier,
+            message_alerts,
             ..
         } = account_session_services;
         let homeserver_input = cx.new(|cx| {
@@ -96,6 +101,9 @@ impl WorkspaceConnection {
         let verification_scope = device_verifier
             .as_ref()
             .map(|_| cx.observe_self(|connection, cx| connection.track_verification_account(cx)));
+        let message_alert_account = message_alerts
+            .as_ref()
+            .map(|_| cx.observe_self(|connection, cx| connection.track_message_alert_account(cx)));
         let session_restore_request = Some(cx.spawn(async move |connection, cx| {
             let result = session_restorer.restore().await;
             let _ = connection.update(cx, |connection, cx| {
@@ -133,6 +141,8 @@ impl WorkspaceConnection {
             device_verifier,
             incoming_verifications: None,
             _verification_scope: verification_scope,
+            message_alerts: message_alerts.map(MessageAlerts::new),
+            _message_alert_account: message_alert_account,
             suspended_account: None,
         }
     }

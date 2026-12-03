@@ -5627,12 +5627,14 @@ dependencies = [
  "directories",
  "epaint_default_fonts",
  "gpui-kit",
+ "js-sys",
  "matrix-workspace-client",
  "matrix-workspace-core",
  "matrix-workspace-matrix",
  "tempfile",
  "tokio",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

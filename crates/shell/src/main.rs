@@ -3,6 +3,10 @@
 #[cfg_attr(target_family = "wasm", path = "browser_appearance_store.rs")]
 #[cfg_attr(not(target_family = "wasm"), path = "native_appearance_store.rs")]
 mod appearance_store;
+#[cfg(target_family = "wasm")]
+mod browser_message_alerts;
+#[cfg(target_family = "wasm")]
+mod browser_storage;
 #[cfg(not(target_family = "wasm"))]
 mod native_runtime;
 mod workspace_assets;
@@ -85,23 +89,28 @@ fn run(launch: LaunchOptions) {
                         .expect("an empty workspace is valid");
                     gpui_kit::open_window(window_options, cx, |window, cx| {
                         cx.new(|cx| {
+                            let services = AccountSessionServices::new(
+                                account_session.clone(),
+                                account_session.clone(),
+                                account_session.clone(),
+                                account_session.clone(),
+                                Some(account_session.clone()),
+                                sso_authenticator,
+                            )
+                            .with_encryption_recovery(account_session.clone())
+                            .with_profile(account_session.clone())
+                            .with_devices(account_session.clone())
+                            .with_device_verifier(account_session.clone())
+                            .with_draft_store(account_session.clone())
+                            .with_account_directory(account_session);
+                            #[cfg(target_family = "wasm")]
+                            let services = services.with_message_alerts(Rc::new(
+                                browser_message_alerts::BrowserMessageAlerts,
+                            ));
                             WorkspaceScreen::new(
                                 WorkspacePresentation::new(workspace),
                                 Rc::new(MatrixHomeserverDiscovery),
-                                AccountSessionServices::new(
-                                    account_session.clone(),
-                                    account_session.clone(),
-                                    account_session.clone(),
-                                    account_session.clone(),
-                                    Some(account_session.clone()),
-                                    sso_authenticator,
-                                )
-                                .with_encryption_recovery(account_session.clone())
-                                .with_profile(account_session.clone())
-                                .with_devices(account_session.clone())
-                                .with_device_verifier(account_session.clone())
-                                .with_draft_store(account_session.clone())
-                                .with_account_directory(account_session),
+                                services,
                                 appearance_store,
                                 window,
                                 cx,
