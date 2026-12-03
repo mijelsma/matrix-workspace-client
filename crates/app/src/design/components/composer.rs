@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::SendTextError;
 
+use super::emoji_trigger;
 use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
 #[derive(Clone, Copy)]
@@ -28,7 +29,7 @@ pub(crate) struct ComposerSubmission {
     pub(crate) file_button: Option<&'static str>,
     pub(crate) file_error: Option<&'static str>,
     pub(crate) draft_error: Option<&'static str>,
-    pub(crate) attach: AnyElement,
+    pub(crate) actions: Vec<AnyElement>,
     pub(crate) attachment: Option<AnyElement>,
     pub(crate) reply: Option<AnyElement>,
     pub(crate) typing: Option<String>,
@@ -58,10 +59,10 @@ pub(crate) fn composer(
     let can_send = submission
         .as_ref()
         .is_some_and(|submission| submission.can_send);
-    let (attach, attachment, reply, typing, submit) =
-        submission.map_or((None, None, None, None, None), |submission| {
+    let (actions, attachment, reply, typing, submit) =
+        submission.map_or((Vec::new(), None, None, None, None), |submission| {
             (
-                Some(submission.attach),
+                submission.actions,
                 submission.attachment,
                 submission.reply,
                 submission.typing,
@@ -173,7 +174,7 @@ pub(crate) fn composer(
                                 .flex()
                                 .items_center()
                                 .gap(px(space::XS))
-                                .children(attach)
+                                .children(actions)
                                 .children(typing.map(|label| {
                                     div()
                                         .id("composer-typing-status")
@@ -190,7 +191,7 @@ pub(crate) fn composer(
                                     actions
                                         .child(Button::new("composer-add").compact().label("+"))
                                         .child(Button::new("composer-format").compact().label("Aa"))
-                                        .child(Button::new("composer-emoji").compact().label("☺"))
+                                        .child(emoji_trigger().disabled(true))
                                 }),
                         )
                         .child(

@@ -3,6 +3,7 @@ mod attachment_card;
 mod avatar;
 pub(crate) use attachment_card::attachment_card;
 mod composer;
+mod emoji_choices;
 mod homeserver_connection;
 mod message_row;
 mod reply_context;
@@ -21,6 +22,7 @@ pub use account_session_panel::{
     LocalDataAction, SubmitPasswordSignIn, SubmitSignOut, account_session_panel,
 };
 pub(crate) use composer::{ComposerDelivery, ComposerSubmission, composer};
+pub(crate) use emoji_choices::{emoji_choices, emoji_trigger};
 pub use homeserver_connection::homeserver_connection;
 pub(crate) use message_row::{
     MESSAGE_ROW_HOVER_GROUP, MessageBodyFormat, MessageHeader, MessageRowAccessories,

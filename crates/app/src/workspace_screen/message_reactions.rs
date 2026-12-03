@@ -4,7 +4,6 @@ use gpui_kit::{
         Disableable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
     },
-    div,
     prelude::*,
     px,
 };
@@ -17,21 +16,10 @@ use super::{WorkspaceScreen, message_actions::MessageActionTarget};
 use crate::{
     WorkspaceStatus,
     design::{
-        components::{reaction_pill, status_banner},
+        components::{emoji_choices, reaction_pill, status_banner},
         tokens::{color::Palette, space},
     },
 };
-
-const EMOJI: &[(&str, &str)] = &[
-    ("👍", "Thumbs up"),
-    ("❤️", "Heart"),
-    ("🎉", "Celebrate"),
-    ("👀", "Eyes"),
-    ("😂", "Laugh"),
-    ("✅", "Check mark"),
-    ("🙌", "Raised hands"),
-    ("🚀", "Rocket"),
-];
 
 #[derive(Default)]
 pub(super) struct MessageReactions {
@@ -113,37 +101,27 @@ impl WorkspaceScreen {
     ) {
         let screen = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, _| {
+            let screen = screen.clone();
+            let target = target.clone();
             dialog
                 .title("React with emoji")
                 .max_w(window.viewport_size().width - px(space::XL))
                 .on_ok(|_, _, _| false)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(space::SM))
-                        .children(EMOJI.iter().map(|&(emoji, label)| {
-                            let screen = screen.clone();
-                            let target = target.clone();
-                            Button::new(SharedString::from(format!("reaction-choice-{label}")))
-                                .outline()
-                                .size(px(44.))
-                                .label(emoji)
-                                .accessibility_label(label)
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    let _ = screen.update(cx, |screen, cx| {
-                                        screen.change_reaction(
-                                            target.clone(),
-                                            emoji,
-                                            ReactionGesture::Picker,
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                })
-                        })),
-                )
+                .child(emoji_choices(
+                    "reaction-choice",
+                    move |emoji, window, cx| {
+                        window.close_dialog(cx);
+                        let _ = screen.update(cx, |screen, cx| {
+                            screen.change_reaction(
+                                target.clone(),
+                                emoji,
+                                ReactionGesture::Picker,
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                ))
         });
     }
 

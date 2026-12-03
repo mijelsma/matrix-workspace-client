@@ -2214,6 +2214,84 @@ fn restores_the_saved_reply_and_keeps_new_text_when_a_read_arrives_late(cx: &mut
 }
 
 #[gpui_kit::test]
+fn composer_emoji_replaces_a_selection_and_preserves_a_saved_reply(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let store = Rc::new(FixtureDraftStore::default());
+    let key = (authenticated_account(), "!studio:example.org".into());
+    let reply = "$previous".to_owned();
+    store.drafts.borrow_mut().insert(
+        key.clone(),
+        ConversationDraft::new("Hello 🌍".into(), Some(reply.clone())),
+    );
+    let window = open_restored_workspace_with_services(cx, adapter, |services| {
+        services.with_draft_store(store.clone())
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(input, cx);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        window.press("tab", cx);
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("composer-emoji").focused(), Some(true));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("composer-emoji-choice-Thumbs up").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("composer-emoji-choice-Thumbs up").is_none());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Hello 🌍")
+        );
+        assert_eq!(window.find("composer-emoji").focused(), Some(true));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("composer-emoji-choice-Thumbs up").focused(),
+            Some(true)
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Message #studio").value(), Some("👍"));
+        assert_eq!(
+            window.find_by_label("Message #studio").focused(),
+            Some(true)
+        );
+        assert_eq!(window.find_all_by_label("Remove reply reference").len(), 1);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        store.drafts.borrow().get(&key),
+        Some(&ConversationDraft::new("👍".into(), Some(reply)))
+    );
+}
+
+#[gpui_kit::test]
 fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
     cx: &mut TestAppContext,
 ) {

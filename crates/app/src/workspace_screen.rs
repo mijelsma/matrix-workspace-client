@@ -1,6 +1,7 @@
 mod attachment_delivery;
 mod attachment_download;
 mod attachment_preview;
+mod composer_emoji;
 mod conversation_dialog;
 mod draft_persistence;
 mod history_recovery_dialog;
