@@ -3,9 +3,40 @@
 //! Production composition must provide real application snapshots instead of
 //! treating this module as a fallback when an integration is unavailable.
 
-use matrix_workspace_core::{Message, MessageTimestamp, Room, WorkspaceSnapshot};
+use matrix_workspace_core::{MatrixSpace, Message, MessageTimestamp, Room, WorkspaceSnapshot};
 
 use crate::{DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus};
+
+pub(crate) fn demo_spaces() -> Vec<MatrixSpace> {
+    [
+        (
+            "!company:example.org",
+            "Company",
+            vec!["!general:example.org"],
+        ),
+        (
+            "!delivery:example.org",
+            "Product & Engineering",
+            vec![
+                "!product:example.org",
+                "!design-team:example.org",
+                "!engineering:example.org",
+            ],
+        ),
+        (
+            "!design-team:example.org",
+            "Design",
+            vec!["!design:example.org"],
+        ),
+    ]
+    .into_iter()
+    .map(|(id, name, children)| MatrixSpace {
+        id: id.into(),
+        name: name.into(),
+        child_ids: children.into_iter().map(str::to_owned).collect(),
+    })
+    .collect()
+}
 
 pub fn demo_presentation() -> WorkspacePresentation {
     let morning = |minute: u64| {

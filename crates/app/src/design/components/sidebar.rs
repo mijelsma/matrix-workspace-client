@@ -7,7 +7,8 @@ use gpui_kit::{
 use matrix_workspace_core::{Room, RoomKind};
 
 use super::{
-    SidebarSpaceChild, SidebarSpaceScope, avatar::sidebar_avatar, sidebar_room_row::SidebarRoomRow,
+    SidebarChannelRow, SidebarSpaces, avatar::sidebar_avatar, sidebar_room_row::SidebarRoomRow,
+    sidebar_space_row::SidebarSpaceRow,
 };
 use crate::{
     DirectMessageItem,
@@ -23,7 +24,7 @@ pub(crate) struct SidebarLayout {
     pub(crate) invitations: Vec<AnyElement>,
     pub(crate) start_direct_message: Option<AnyElement>,
     pub(crate) channel_actions: Option<AnyElement>,
-    pub(crate) space_scope: Option<SidebarSpaceScope>,
+    pub(crate) spaces: Option<SidebarSpaces>,
     pub(crate) palette: Palette,
     pub(crate) scroll: ScrollHandle,
 }
@@ -44,7 +45,7 @@ pub(crate) fn conversation_sidebar(
         invitations,
         start_direct_message,
         channel_actions,
-        space_scope,
+        spaces,
         palette,
         scroll,
     } = layout;
@@ -57,21 +58,28 @@ pub(crate) fn conversation_sidebar(
     let (channels, direct_rooms): (Vec<_>, Vec<_>) = rooms
         .into_iter()
         .partition(|room| room.kind == RoomKind::Channel);
-    let (space_picker, space_children) =
-        space_scope.map_or((None, None), |scope| (Some(scope.picker), scope.children));
-    let space_empty = space_children.as_ref().is_some_and(Vec::is_empty);
-    let channels = space_children.unwrap_or_else(|| {
-        channels
-            .into_iter()
-            .map(SidebarSpaceChild::Channel)
-            .collect()
-    });
-    let channel_count = channels.len() + usize::from(space_empty);
+    let (channels, on_toggle) = match spaces {
+        Some(spaces) => (spaces.rows, Some(spaces.on_toggle)),
+        None => (
+            channels
+                .into_iter()
+                .map(SidebarChannelRow::ungrouped_channel)
+                .collect(),
+            None,
+        ),
+    };
+    let channel_row_count = channels.len();
+    let channel_count = channels
+        .iter()
+        .filter(|row| matches!(row, SidebarChannelRow::Channel { .. }))
+        .count();
     let has_direct_messages =
         !direct_rooms.is_empty() || !direct_messages.is_empty() || start_direct_message.is_some();
-    let row = |index, scroll_index, room: Room| SidebarRoomRow {
+    let row = |index, scroll_index, room: Room, depth, focus_scope| SidebarRoomRow {
         index,
         scroll_index,
+        depth,
+        focus_scope,
         is_selected: selected_room_id.as_deref() == Some(room.id.as_str()),
         room,
         on_select: on_select.clone(),
@@ -130,14 +138,6 @@ pub(crate) fn conversation_sidebar(
                 .flex_shrink_0()
                 .child(search)
         }))
-        .children(space_picker.map(|picker| {
-            div()
-                .mx(px(space::SM))
-                .mt(px(space::MD))
-                .flex()
-                .flex_shrink_0()
-                .child(picker)
-        }))
         .when(!invitations.is_empty(), |sidebar| {
             sidebar.child(
                 div()
@@ -186,27 +186,67 @@ pub(crate) fn conversation_sidebar(
                 .flex_col()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .when(space_empty, |sidebar| {
-                    sidebar.child(
-                        div()
-                            .px(px(space::LG))
-                            .py(px(space::SM))
-                            .text_size(px(typography::META))
-                            .text_color(rgb(palette.nav_muted))
-                            .child("No joined channels in this Space"),
-                    )
-                })
-                .children(
+                .children({
+                    let mut room_index = 0;
                     channels
                         .into_iter()
                         .enumerate()
-                        .map(|(index, item)| match item {
-                            SidebarSpaceChild::Channel(room) => {
-                                row(index, index, room).into_any_element()
+                        .filter_map(|(index, item)| match item {
+                            SidebarChannelRow::Channel {
+                                room,
+                                depth,
+                                focus_scope,
+                            } => {
+                                let channel = row(room_index, index, room, depth, focus_scope);
+                                room_index += 1;
+                                Some(channel.into_any_element())
                             }
-                            SidebarSpaceChild::Space(space) => space,
-                        }),
-                )
+                            SidebarChannelRow::Space {
+                                id,
+                                name,
+                                depth,
+                                expanded,
+                            } => on_toggle.as_ref().map(|on_toggle| {
+                                SidebarSpaceRow {
+                                    id,
+                                    name,
+                                    depth,
+                                    expanded,
+                                    index,
+                                    on_toggle: on_toggle.clone(),
+                                    palette,
+                                    scroll: scroll.clone(),
+                                    height: row_height,
+                                }
+                                .into_any_element()
+                            }),
+                            SidebarChannelRow::EmptySpace { depth } => Some(
+                                div()
+                                    .pl(px(space::LG + dimension::space_indent(depth)))
+                                    .py(px(space::SM))
+                                    .flex_shrink_0()
+                                    .text_size(px(typography::META))
+                                    .text_color(rgb(palette.nav_muted))
+                                    .child("No joined channels")
+                                    .into_any_element(),
+                            ),
+                            SidebarChannelRow::UngroupedHeading => Some(
+                                div()
+                                    .id("ungrouped-channel-heading")
+                                    .test_support()
+                                    .px(px(space::LG))
+                                    .pt(px(space::SM))
+                                    .pb(px(space::XS))
+                                    .flex_shrink_0()
+                                    .text_size(px(typography::SECTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(palette.nav_muted))
+                                    .child("Ungrouped")
+                                    .into_any_element(),
+                            ),
+                        })
+                        .collect::<Vec<_>>()
+                })
                 .when(has_direct_messages, |sidebar| {
                     sidebar
                         .child(
@@ -226,9 +266,14 @@ pub(crate) fn conversation_sidebar(
                                 .children(start_direct_message),
                         )
                         .children(direct_rooms.into_iter().enumerate().map(|(index, room)| {
-                            let index = channel_count + index;
                             // The section heading is also a child of the scroll container.
-                            row(index, index + 1, room)
+                            row(
+                                channel_count + index,
+                                channel_row_count + index + 1,
+                                room,
+                                0,
+                                String::new(),
+                            )
                         }))
                         .children(
                             direct_messages

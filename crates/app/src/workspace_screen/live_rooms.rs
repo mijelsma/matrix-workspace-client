@@ -16,7 +16,7 @@ use super::{
     draft_persistence::PersistentDrafts, message_alert_history::MessageAlertHistory,
     message_delivery::MessageDelivery, message_reactions::MessageReactions,
     read_progress::ReadProgress, room_history::RoomHistory, room_invitations::RoomInvitations,
-    space_navigation::SpaceNavigation, typing_presence::TypingPresence,
+    typing_presence::TypingPresence,
 };
 use crate::{
     WorkspaceStatus, design::components::WorkspaceEmptyState, presentation::message_prompt,
@@ -36,7 +36,6 @@ pub(super) struct LiveRooms {
     pub(super) typing: TypingPresence,
     pub(super) reactions: MessageReactions,
     pub(super) invitations: RoomInvitations,
-    pub(super) spaces: SpaceNavigation,
     account: Option<AuthenticatedAccount>,
     phase: LoadPhase,
     request_id: u64,
@@ -98,7 +97,6 @@ impl LiveRooms {
             typing: TypingPresence::default(),
             reactions: MessageReactions::default(),
             invitations: RoomInvitations::default(),
-            spaces: SpaceNavigation::new(cx),
             account: None,
             phase: LoadPhase::Idle,
             request_id: 0,
@@ -187,7 +185,7 @@ impl WorkspaceScreen {
         live.typing = TypingPresence::default();
         live.reactions = MessageReactions::default();
         live.invitations = RoomInvitations::default();
-        live.spaces.reconcile(Vec::new());
+        self.space_navigation = Default::default();
         live.resume_room = None;
         self.workspace.replace_rooms(Vec::new());
         self.composer_reply_to = None;
@@ -237,7 +235,7 @@ impl WorkspaceScreen {
                         }
                         screen.workspace.replace_rooms(directory.joined);
                         live.invitations.reconcile(directory.invitations);
-                        live.spaces.reconcile(directory.spaces);
+                        screen.space_navigation.reconcile(directory.spaces);
                         LoadPhase::Ready
                     }
                     Err(error) => LoadPhase::Failed(error),
@@ -334,7 +332,7 @@ impl WorkspaceScreen {
             let previous_room = self.workspace.selected_room().map(|room| room.id.clone());
             self.workspace.reconcile_rooms(directory.joined);
             live.invitations.reconcile(directory.invitations);
-            live.spaces.reconcile(directory.spaces);
+            self.space_navigation.reconcile(directory.spaces);
             let prompt = self.workspace.selected_room().map(message_prompt);
             if prompt != previous_prompt {
                 if let Some(prompt) = prompt {

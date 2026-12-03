@@ -4666,6 +4666,12 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
         Box::pin(async { Ok(vec![joined_channel()]) }),
     ]);
     rooms.expected_accounts.borrow_mut().push(second);
+    let first_space = MatrixSpace {
+        id: "!team:example.org".into(),
+        name: "First team".into(),
+        child_ids: vec!["!studio:example.org".into()],
+    };
+    rooms.spaces.borrow_mut().push(first_space.clone());
     for id in [
         "!studio:example.org",
         "!other:second.test",
@@ -4683,12 +4689,13 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
         pending().await
     }));
 
-    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+    let window = open_restored_workspace_with_services(cx, rooms.clone(), |services| {
         services.with_account_directory(directory)
     });
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
+        window.find_by_label("Collapse Space First team");
         window.click(("room", 0usize), cx);
     })
     .unwrap();
@@ -4718,6 +4725,11 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
             Some("First account draft")
         );
         assert!(!cancelled.get());
+        *rooms.spaces.borrow_mut() = vec![MatrixSpace {
+            id: "!team:second.test".into(),
+            name: "Second team".into(),
+            child_ids: vec!["!other:second.test".into()],
+        }];
         open_account_picker(window, cx);
         window.press("down", cx);
         window.press("down", cx);
@@ -4730,6 +4742,12 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
         window.render_frame(cx);
         assert!(window.try_find("account-activation-failed").is_none());
         assert!(window.find_all_by_label("Message #studio").is_empty());
+        assert!(
+            window
+                .find_all_by_label("Collapse Space First team")
+                .is_empty()
+        );
+        window.find_by_label("Collapse Space Second team");
         window.click(("room", 0usize), cx);
     })
     .unwrap();
@@ -4737,6 +4755,7 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_by_label("Message #other").value(), Some(""));
+        *rooms.spaces.borrow_mut() = vec![first_space];
         open_account_picker(window, cx);
         window.press("down", cx);
         window.press("enter", cx);
@@ -4750,6 +4769,12 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
             Some("First account draft")
         );
         assert!(window.find_all_by_label("Message #other").is_empty());
+        assert!(
+            window
+                .find_all_by_label("Collapse Space Second team")
+                .is_empty()
+        );
+        window.find_by_label("Collapse Space First team");
     })
     .unwrap();
 }
@@ -6801,21 +6826,40 @@ fn joins_by_alias_from_the_keyboard_and_preserves_input_after_a_refusal(cx: &mut
 }
 
 #[gpui_kit::test]
-fn browses_joined_spaces_without_changing_the_open_conversation(cx: &mut TestAppContext) {
+fn groups_spaces_and_reveals_nested_channels_without_losing_drafts(cx: &mut TestAppContext) {
     let adapter = room_requests([Box::pin(async {
         Ok(vec![
             joined_channel(),
-            Room::new("!support:example.org", "support", "", 0, Vec::new()),
+            Room::new("!oncall:example.org", "on-call", "", 0, Vec::new()),
+            Room::new(
+                "!operations-general:example.org",
+                "general",
+                "",
+                0,
+                Vec::new(),
+            ),
+            Room::new("!product-general:example.org", "general", "", 0, Vec::new()),
+            Room::new("!ungrouped:example.org", "lounge", "", 0, Vec::new()),
+            Room::new("!person:example.org", "Synthetic Person", "", 0, Vec::new())
+                .with_kind(matrix_workspace_core::RoomKind::Direct),
         ])
     }) as FixtureRoomListFuture]);
     adapter.spaces.borrow_mut().extend([
         MatrixSpace {
+            id: "!product:example.org".into(),
+            name: "Product".into(),
+            child_ids: vec![
+                "!studio:example.org".into(),
+                "!product-general:example.org".into(),
+            ],
+        },
+        MatrixSpace {
             id: "!operations:example.org".into(),
             name: "Operations".into(),
             child_ids: vec![
+                "!operations-general:example.org".into(),
                 "!studio:example.org".into(),
                 "!nested:example.org".into(),
-                "!hidden:example.org".into(),
             ],
         },
         MatrixSpace {
@@ -6823,18 +6867,40 @@ fn browses_joined_spaces_without_changing_the_open_conversation(cx: &mut TestApp
             name: "Nested".into(),
             child_ids: vec![
                 "!operations:example.org".into(),
-                "!support:example.org".into(),
+                "!oncall:example.org".into(),
             ],
         },
+        MatrixSpace {
+            id: "!empty:example.org".into(),
+            name: "Empty".into(),
+            child_ids: vec!["!not-joined:example.org".into()],
+        },
     ]);
-    adapter.history.borrow_mut().push_back((
+    for room_id in [
         "!studio:example.org",
-        Box::pin(async { Ok(RoomHistoryPage::default()) }),
-    ));
+        "!oncall:example.org",
+        "!studio:example.org",
+    ] {
+        adapter
+            .history
+            .borrow_mut()
+            .push_back((room_id, Box::pin(async { Ok(RoomHistoryPage::default()) })));
+    }
     let window = open_restored_workspace(cx, adapter);
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find("workspace-space-picker").is_none());
+        assert_eq!(window.find_all_by_label("Open #general").len(), 2);
+        assert_eq!(window.find_all_by_label("Open #studio").len(), 2);
+        assert_eq!(
+            window.find_all_by_label("Collapse Space Operations").len(),
+            1
+        );
+        assert_eq!(window.find_all_by_label("Collapse Space Nested").len(), 1);
+        window.find("ungrouped-channel-heading");
+        window.find_by_label("Open #lounge");
+        window.find_by_label("Open Synthetic Person");
         window.click(("room", 0usize), cx);
     })
     .unwrap();
@@ -6847,45 +6913,65 @@ fn browses_joined_spaces_without_changing_the_open_conversation(cx: &mut TestApp
             .last()
             .unwrap()
             .clone();
-        window.within("message-composer").click(composer, cx);
+        window.click(composer, cx);
         window.input("Keep the open draft", cx);
-        window.click("workspace-space-picker", cx);
+        let operations = window
+            .find_by_label("Collapse Space Operations")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(operations, cx);
         window.render_frame(cx);
-        window.press("down", cx);
-        window.press("down", cx);
+        assert_eq!(
+            window.find_by_label("Expand Space Operations").focused(),
+            Some(true)
+        );
+        assert!(window.find_all_by_label("Open #on-call").is_empty());
+        assert_eq!(window.find_all_by_label("Open #studio").len(), 1);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Keep the open draft")
+        );
+        window.press("space", cx);
+        window.render_frame(cx);
+        window.find_by_label("Open #on-call");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.find_all_by_label("Open #on-call").is_empty());
+        window.click("workspace-conversation-search", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("on-call", cx);
+        window.render_frame(cx);
         window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(
-            window
-                .find_by_label("Matrix Spaces. Showing Operations")
-                .focused()
-                .unwrap()
+        window.find_by_label("Open #on-call");
+        assert_eq!(
+            window.find_by_label("Message #on-call").focused(),
+            Some(true)
         );
-        assert!(window.find_all_by_label("Open #support").is_empty());
-        let nested = window
-            .find_by_label("Browse Space Nested")
-            .path()
-            .last()
-            .unwrap()
-            .clone();
-        window.click(nested, cx);
+    })
+    .unwrap();
+    cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-channel-navigation", cx);
+        window.render_frame(cx);
+        window.find_by_label("Collapse Space Nested");
+        window.click(("room", 0usize), cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(
-            window
-                .find_by_label("Matrix Spaces. Showing Nested")
-                .focused()
-                .unwrap()
-        );
-        assert!(window.find_all_by_label("Open #studio").is_empty());
-        assert_eq!(window.find_all_by_label("Open #support").len(), 1);
         assert_eq!(
             window.find_by_label("Message #studio").value(),
             Some("Keep the open draft")

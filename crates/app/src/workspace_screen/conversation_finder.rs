@@ -172,11 +172,8 @@ impl ConversationFinder {
             {
                 return;
             }
-            let Some(room) = screen.workspace.rooms().iter().find(|room| room.id == id) else {
+            if !screen.workspace.rooms().iter().any(|room| room.id == id) {
                 return;
-            };
-            if let Some(live) = &mut screen.live_rooms {
-                live.spaces.reveal_room(room);
             }
             screen.select_room(id, window, cx);
             screen.focus_composer(window, cx);

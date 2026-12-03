@@ -209,7 +209,7 @@ impl Render for ComponentGallery {
                             invitations: Vec::new(),
                             start_direct_message: None,
                             channel_actions: None,
-                            space_scope: None,
+                            spaces: None,
                             palette,
                             scroll: self.sidebar_scroll.clone(),
                         },

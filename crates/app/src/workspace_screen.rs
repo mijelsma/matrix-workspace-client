@@ -43,7 +43,7 @@ use crate::{
     AccountSessionServices, DirectMessageItem, MessageExtras, WorkspacePresentation,
     WorkspaceStatus,
     appearance_settings::AppearanceSettings,
-    demo_presentation,
+    demo::{demo_presentation, demo_spaces},
     design::{
         components::{
             MessageBodyFormat, MessageHeader, MessageRowAccessories, MessageRowStyle, SelectRoom,
@@ -58,6 +58,7 @@ use crate::{
     workspace_connection::WorkspaceConnection,
 };
 use live_rooms::LiveRooms;
+use space_navigation::SpaceNavigation;
 use timeline_layout::TimelineRowLayout;
 
 pub struct WorkspaceScreen {
@@ -73,6 +74,7 @@ pub struct WorkspaceScreen {
     room_member_counts: HashMap<String, u32>,
     status: Option<WorkspaceStatus>,
     sidebar_scroll: ScrollHandle,
+    space_navigation: SpaceNavigation,
     conversation_finder_focus: FocusHandle,
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
     timeline_focus: FocusHandle,
@@ -123,14 +125,16 @@ impl WorkspaceScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(
+        let mut screen = Self::build(
             demo_presentation(),
             None,
             None,
             appearance_store,
             window,
             cx,
-        )
+        );
+        screen.space_navigation.reconcile(demo_spaces());
+        screen
     }
 
     fn build(
@@ -201,6 +205,7 @@ impl WorkspaceScreen {
             timeline_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
             timeline_focus: cx.focus_handle().tab_stop(true),
             sidebar_scroll: ScrollHandle::new(),
+            space_navigation: SpaceNavigation::default(),
             conversation_finder_focus: cx.focus_handle(),
             composer,
             composer_reply_to: None,
@@ -215,11 +220,15 @@ impl WorkspaceScreen {
             return;
         }
         let previous_room = self.workspace.selected_room().map(|room| room.id.clone());
-        if previous_room.as_deref() == Some(room_id.as_str()) {
-            self.set_narrow_navigation(false, window, cx);
+        if self.workspace.select_room(&room_id).is_err() {
             return;
         }
-        if self.workspace.select_room(&room_id).is_err() {
+        if let Some(room) = self.workspace.selected_room() {
+            self.space_navigation.reveal_room(room);
+        }
+        if previous_room.as_deref() == Some(room_id.as_str()) {
+            self.set_narrow_navigation(false, window, cx);
+            cx.notify();
             return;
         }
         if let Some(live) = &mut self.live_rooms {
@@ -523,7 +532,7 @@ impl Render for WorkspaceScreen {
         });
         let has_accounts = account_menu.is_some();
         let invitations = self.invitation_rows(palette, cx);
-        let space_scope = self.space_controls(nav_button, cx);
+        let spaces = self.sidebar_spaces(cx);
         let (channel_actions, start_direct_message) = self.conversation_actions(nav_button, cx);
         let can_navigate = has_conversations
             || has_accounts
@@ -640,7 +649,7 @@ impl Render for WorkspaceScreen {
                         invitations,
                         start_direct_message,
                         channel_actions,
-                        space_scope,
+                        spaces,
                         palette,
                         scroll: self.sidebar_scroll.clone(),
                     },

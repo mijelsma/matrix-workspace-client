@@ -135,6 +135,11 @@ pub mod dimension {
     pub(crate) const PROFILE_AVATAR: f32 = 64.;
     pub const CONVERSATION_ROW: f32 = 28.;
     pub const CONVERSATION_ROW_NARROW: f32 = 36.;
+
+    pub fn space_indent(depth: usize) -> f32 {
+        // Keep room names readable even when joined Spaces are deeply nested.
+        depth.min(5) as f32 * super::space::MD
+    }
     pub const MESSAGE_ROW_MIN: f32 = 64.;
     pub const HISTORY_CONTROL_ROW: f32 = 38.;
     pub const MESSAGE_ACTION: f32 = 36.;

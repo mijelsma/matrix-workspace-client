@@ -1,6 +1,5 @@
 use gpui_kit::{
-    App, FocusHandle, FontWeight, IntoElement, Pixels, RenderOnce, ScrollHandle, Subscription,
-    Window,
+    App, FontWeight, IntoElement, Pixels, RenderOnce, ScrollHandle, SharedString, Window,
     assets::IconName,
     base::Button,
     component::{Icon, Sizable as _},
@@ -13,9 +12,10 @@ use matrix_workspace_core::{Room, RoomKind};
 use super::{
     avatar::{initials, sidebar_avatar},
     sidebar::SelectRoom,
+    sidebar_row_focus::sidebar_row_focus,
 };
 use crate::{
-    design::tokens::{color::Palette, radius, space, typography},
+    design::tokens::{color::Palette, dimension, radius, space, typography},
     presentation::conversation_label,
 };
 
@@ -23,6 +23,8 @@ use crate::{
 pub(super) struct SidebarRoomRow {
     pub(super) index: usize,
     pub(super) scroll_index: usize,
+    pub(super) focus_scope: String,
+    pub(super) depth: usize,
     pub(super) room: Room,
     pub(super) is_selected: bool,
     pub(super) on_select: SelectRoom,
@@ -31,16 +33,13 @@ pub(super) struct SidebarRoomRow {
     pub(super) height: Pixels,
 }
 
-struct RowFocus {
-    handle: FocusHandle,
-    _reveal: Subscription,
-}
-
 impl RenderOnce for SidebarRoomRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             index,
             scroll_index,
+            focus_scope,
+            depth,
             room,
             is_selected,
             on_select,
@@ -48,27 +47,16 @@ impl RenderOnce for SidebarRoomRow {
             scroll,
             height,
         } = self;
-        let focus = window.use_keyed_state(("sidebar-room-focus", index), cx, |window, cx| {
-            let handle = cx.focus_handle();
-            let reveal = window.on_focus_in(&handle, cx, move |window, cx| {
-                scroll.scroll_to_item(scroll_index);
-                // Focus listeners run during drawing. Schedule the reveal
-                // after this frame so the scroll range can be recomputed.
-                window.defer(cx, |window, _| window.refresh());
-            });
-            RowFocus {
-                handle,
-                _reveal: reveal,
-            }
-        });
-        let focus = &focus.read(cx).handle;
+        let key = SharedString::from(format!("sidebar-room-focus:{} {}", room.id, focus_scope));
+        let focus = sidebar_row_focus(key, scroll, scroll_index, window, cx);
         Button::new(("room", index))
-            .track_focus(focus)
+            .track_focus(&focus)
             .accessibility_label(format!("Open {}", conversation_label(&room)))
             .mx(px(space::SM))
             .h(height)
             .flex_shrink_0()
             .px(px(space::SM))
+            .pl(px(space::SM + dimension::space_indent(depth)))
             .flex()
             .items_center()
             .justify_between()
