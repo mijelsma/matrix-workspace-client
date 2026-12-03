@@ -1,3 +1,4 @@
+mod mac_release_configuration;
 mod package;
 
 use std::{

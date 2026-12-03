@@ -9,6 +9,8 @@ mod browser_message_alerts;
 mod browser_storage;
 #[cfg(target_os = "macos")]
 mod macos_message_alerts;
+#[cfg(target_os = "macos")]
+mod macos_updates;
 #[cfg(not(target_family = "wasm"))]
 mod native_preference_file;
 #[cfg(not(target_family = "wasm"))]
@@ -62,6 +64,8 @@ fn run(launch: LaunchOptions) {
             #[cfg(target_family = "wasm")]
             load_web_fonts(cx);
             gpui_kit::init(cx);
+            #[cfg(target_os = "macos")]
+            macos_updates::configure_menu(cx);
             #[cfg(target_family = "wasm")]
             gpui_kit::component::Theme::update(cx, |theme| {
                 theme.font_family = "Ubuntu".into();

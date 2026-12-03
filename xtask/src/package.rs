@@ -9,17 +9,25 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use super::{CheckError, cargo, repository_root};
+use super::{
+    CheckError, cargo, mac_release_configuration::MacReleaseConfiguration, repository_root,
+};
 
 const PACKAGE: &str = "matrix-workspace-shell";
 const EXECUTABLE: &str = "matrix-workspace-client";
 const DISPLAY_NAME: &str = "Matrix Workspace Client";
 const BUNDLE_ID: &str = "com.jelsmadevelopment.matrix-workspace-client";
+const SPARKLE_SHA256: &str = "c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c";
+const PACKAGE_USAGE: &str = "usage: cargo xtask package [--release-config <file>]";
 
 pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
-    if args.next().is_some() {
-        return Err("usage: cargo xtask package".into());
-    }
+    let release = match (args.next().as_deref(), args.next(), args.next()) {
+        (None, None, None) => None,
+        (Some("--release-config"), Some(path), None) => {
+            Some(MacReleaseConfiguration::read(Path::new(&path))?)
+        }
+        _ => return Err(PACKAGE_USAGE.into()),
+    };
     if !cfg!(target_os = "macos") {
         return Err("local macOS packaging requires a macOS host".into());
     }
@@ -62,7 +70,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
             .env("CARGO_TARGET_DIR", &build),
     )?;
     let binary = build.join(&target).join("release").join(EXECUTABLE);
-    assemble_mac_bundle(&payload, &binary, &version)?;
+    assemble_mac_bundle(&payload, &binary, &version, release.as_ref())?;
     fs::copy(source.path().join("LICENSE"), payload.join("LICENSE"))?;
     fs::copy(
         source
@@ -76,7 +84,9 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
         "commit": revision,
         "target": target,
         "profile": "release",
-        "signature": "ad-hoc",
+        "signature": if release.is_some() { "developer-id" } else { "ad-hoc" },
+        "channel": release.as_ref().map(MacReleaseConfiguration::channel),
+        "build_number": release.as_ref().map(|config| config.build_number),
     });
     fs::write(
         payload.join("candidate.json"),
@@ -85,14 +95,20 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
 
     let archive_name = format!("{name}.tar.gz");
     let archive = candidate.path().join(&archive_name);
+    // Sparkle expects the updated app at the archive root.
+    let (archive_directory, archive_entry) = if release.is_some() {
+        (payload.as_path(), ".")
+    } else {
+        (staging.path(), name.as_str())
+    };
     run_command(
         "archive candidate",
         Command::new("tar")
             .arg("-czf")
             .arg(&archive)
             .arg("-C")
-            .arg(staging.path())
-            .arg(&name),
+            .arg(archive_directory)
+            .arg(archive_entry),
     )?;
     let checksum = checksum(&archive)?;
     fs::write(
@@ -160,42 +176,118 @@ fn package_version(source: &Path) -> Result<String, Box<dyn Error>> {
         .ok_or_else(|| "workspace client version not found".into())
 }
 
-fn assemble_mac_bundle(payload: &Path, binary: &Path, version: &str) -> Result<(), Box<dyn Error>> {
+fn assemble_mac_bundle(
+    payload: &Path,
+    binary: &Path,
+    version: &str,
+    release: Option<&MacReleaseConfiguration>,
+) -> Result<(), Box<dyn Error>> {
     let bundle = payload.join(format!("{DISPLAY_NAME}.app"));
     let contents = bundle.join("Contents");
     fs::create_dir_all(contents.join("MacOS"))?;
     fs::copy(binary, contents.join("MacOS").join(EXECUTABLE))?;
-    fs::write(
-        contents.join("Info.plist"),
-        format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key><string>{EXECUTABLE}</string>
-  <key>CFBundleIdentifier</key><string>{BUNDLE_ID}</string>
-  <key>CFBundleName</key><string>{DISPLAY_NAME}</string>
-  <key>CFBundleDisplayName</key><string>{DISPLAY_NAME}</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>{version}</string>
-  <key>CFBundleVersion</key><string>{version}</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-"#
-        ),
-    )?;
+    let mut info = json!({
+        "CFBundleExecutable": EXECUTABLE,
+        "CFBundleIdentifier": BUNDLE_ID,
+        "CFBundleName": DISPLAY_NAME,
+        "CFBundleDisplayName": DISPLAY_NAME,
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version.split(['-', '+']).next().unwrap_or(version),
+        "CFBundleVersion": version,
+        "NSHighResolutionCapable": true,
+    });
+    if let Some(release) = release {
+        info["CFBundleVersion"] = json!(release.build_number.to_string());
+        info["SUFeedURL"] = json!(release.update_feed);
+        info["SUPublicEDKey"] = json!(release.update_public_key);
+        info["SURequireSignedFeed"] = json!(true);
+        info["SUVerifyUpdateBeforeExtraction"] = json!(true);
+        info["SUEnableAutomaticChecks"] = json!(true);
+        info["SUAllowsAutomaticUpdates"] = json!(false);
+        info["SUAutomaticallyUpdate"] = json!(false);
+    }
+    let plist = contents.join("Info.plist");
+    fs::write(&plist, serde_json::to_vec(&info)?)?;
     run_command(
-        "sign local macOS bundle",
-        Command::new("codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(&bundle),
+        "write the bundle property list",
+        Command::new("plutil").args(["-convert", "xml1"]).arg(plist),
     )?;
+    if let Some(release) = release {
+        embed_sparkle(&contents, release)?;
+        sign_for_distribution(&bundle, &release.developer_id)?;
+    } else {
+        run_command(
+            "sign local macOS bundle",
+            Command::new("codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&bundle),
+        )?;
+    }
     run_command(
-        "verify local macOS bundle",
+        "verify macOS bundle and embedded code",
         Command::new("codesign")
-            .args(["--verify", "--strict"])
+            .args(["--verify", "--strict", "--deep"])
             .arg(bundle),
+    )
+}
+
+fn embed_sparkle(contents: &Path, release: &MacReleaseConfiguration) -> Result<(), Box<dyn Error>> {
+    if checksum(&release.sparkle_archive)? != SPARKLE_SHA256 {
+        return Err("the Sparkle archive does not match the pinned 2.10.0 release".into());
+    }
+    let unpacked = tempfile::tempdir()?;
+    run_command(
+        "extract the verified Sparkle release",
+        Command::new("tar")
+            .arg("-xf")
+            .arg(&release.sparkle_archive)
+            .arg("-C")
+            .arg(unpacked.path()),
+    )?;
+    let resources = contents.join("Resources");
+    fs::create_dir(&resources)?;
+    fs::copy(
+        unpacked.path().join("LICENSE"),
+        resources.join("LICENSE-SPARKLE"),
+    )?;
+    let frameworks = contents.join("Frameworks");
+    fs::create_dir(&frameworks)?;
+    let framework = frameworks.join("Sparkle.framework");
+    run_command(
+        "embed Sparkle.framework",
+        Command::new("ditto")
+            .arg(unpacked.path().join("Sparkle.framework"))
+            .arg(&framework),
+    )?;
+    let version = framework.join("Versions/B");
+    sign_for_distribution(&version.join("Autoupdate"), &release.developer_id)?;
+    sign_for_distribution(&version.join("Updater.app"), &release.developer_id)?;
+    let services = version.join("XPCServices");
+    if services.is_dir() {
+        for entry in fs::read_dir(services)? {
+            let bundle = entry?.path();
+            if bundle.extension().is_some_and(|ext| ext == "xpc") {
+                sign_for_distribution(&bundle, &release.developer_id)?;
+            }
+        }
+    }
+    sign_for_distribution(&framework, &release.developer_id)
+}
+
+fn sign_for_distribution(path: &Path, identity: &str) -> Result<(), Box<dyn Error>> {
+    run_command(
+        "sign macOS distribution code",
+        Command::new("codesign")
+            .args([
+                "--force",
+                "--timestamp",
+                "--preserve-metadata=entitlements",
+                "--options",
+                "runtime",
+                "--sign",
+                identity,
+            ])
+            .arg(path),
     )
 }
 
