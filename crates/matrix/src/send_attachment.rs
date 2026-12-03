@@ -7,7 +7,7 @@ use matrix_sdk::{
     ruma::{MilliSecondsSinceUnixEpoch, UInt},
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, Message, OutgoingAttachment, SendAttachmentError,
+    AttachmentKind, AuthenticatedAccount, Message, OutgoingAttachment, SendAttachmentError,
 };
 
 use crate::{
@@ -46,6 +46,11 @@ pub(crate) async fn send_attachment(
         }),
         _ => SdkAttachmentInfo::File(BaseFileInfo { size }),
     };
+    let file = if matches!(&info, SdkAttachmentInfo::Image(_)) {
+        file.clone().with_kind(AttachmentKind::Image)
+    } else {
+        file.clone()
+    };
     let config = AttachmentConfig::new()
         .info(info)
         .txn_id(request.transaction_id().into());
@@ -73,7 +78,7 @@ pub(crate) async fn send_attachment(
         message_timestamp(MilliSecondsSinceUnixEpoch::now()),
         file.name(),
     )
-    .with_attachment(file.clone());
+    .with_attachment(file);
     let name = cached_message_author(&room, account.user_id()).await;
     message.set_display_name(name.as_deref());
     Ok(message)

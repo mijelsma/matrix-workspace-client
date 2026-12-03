@@ -8,7 +8,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use matrix_workspace_core::{AuthenticatedAccount, Message};
+use matrix_workspace_core::{AttachmentInfo, AuthenticatedAccount, Message};
 
 use super::WorkspaceScreen;
 use crate::design::{components::MESSAGE_ROW_HOVER_GROUP, tokens::dimension};
@@ -27,6 +27,21 @@ impl MessageActionTarget {
                 .workspace
                 .selected_room()
                 .is_some_and(|room| room.id == self.room_id)
+    }
+
+    pub(super) fn current_attachment<'a>(
+        &self,
+        screen: &'a WorkspaceScreen,
+        cx: &'a App,
+    ) -> Option<&'a AttachmentInfo> {
+        if !self.is_current(screen, cx) {
+            return None;
+        }
+        screen
+            .current_live_rooms(cx)?
+            .history
+            .message(&self.message_id)?
+            .attachment()
     }
 }
 

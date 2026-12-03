@@ -9,7 +9,7 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use matrix_workspace_core::{DownloadAttachmentError, Message};
+use matrix_workspace_core::{AttachmentKind, DownloadAttachmentError, Message};
 
 use super::{WorkspaceScreen, message_actions::MessageActionTarget};
 use crate::{
@@ -49,6 +49,22 @@ impl WorkspaceScreen {
         } else {
             format!("Save {}", file.name())
         };
+        let preview = (file.kind() == AttachmentKind::Image).then(|| {
+            let target = target.clone();
+            Button::new(SharedString::from(format!(
+                "preview-attachment-{}",
+                message.id
+            )))
+            .ghost()
+            .compact()
+            .icon(IconName::Eye)
+            .disabled(busy)
+            .tooltip("Preview image")
+            .accessibility_label(format!("Preview {}", file.name()))
+            .on_click(cx.listener(move |screen, _, window, cx| {
+                screen.open_attachment_preview(target.clone(), window, cx);
+            }))
+        });
         Some(
             div()
                 .flex()
@@ -56,6 +72,7 @@ impl WorkspaceScreen {
                 .gap(px(space::XS))
                 .min_w(px(0.))
                 .child(attachment_card(file, palette))
+                .children(preview)
                 .child(
                     Button::new(SharedString::from(format!(
                         "save-attachment-{}",
@@ -98,7 +115,7 @@ impl WorkspaceScreen {
         )
     }
 
-    fn save_message_attachment(
+    pub(super) fn save_message_attachment(
         &mut self,
         target: MessageActionTarget,
         window: &mut Window,
@@ -107,16 +124,10 @@ impl WorkspaceScreen {
         let Some(live) = self.current_live_rooms(cx) else {
             return;
         };
-        if !target.is_current(self, cx)
-            || matches!(live.download, AttachmentDownload::Saving { .. })
-        {
+        if matches!(live.download, AttachmentDownload::Saving { .. }) {
             return;
         }
-        let Some(file) = live
-            .history
-            .message(&target.message_id)
-            .and_then(Message::attachment)
-        else {
+        let Some(file) = target.current_attachment(self, cx) else {
             return;
         };
         let destination = choose_attachment_destination(file.name(), cx);
@@ -143,12 +154,7 @@ impl WorkspaceScreen {
                 // sync removed it while the user was saving it.
                 let still_available = screen
                     .update_in(cx, |screen, _, cx| {
-                        target.is_current(screen, cx)
-                            && screen
-                                .current_live_rooms(cx)
-                                .and_then(|live| live.history.message(&target.message_id))
-                                .and_then(Message::attachment)
-                                .is_some()
+                        target.current_attachment(screen, cx).is_some()
                     })
                     .unwrap_or(false);
                 if !still_available {
@@ -180,15 +186,15 @@ impl WorkspaceScreen {
     }
 }
 
-fn download_error(error: DownloadAttachmentError) -> &'static str {
+pub(super) fn download_error(error: DownloadAttachmentError) -> &'static str {
     match error {
         DownloadAttachmentError::Unavailable => "This attachment is no longer available.",
         DownloadAttachmentError::MissingKeys => {
-            "Recover this conversation's history to save the encrypted attachment."
+            "Recover this conversation's history to access the encrypted attachment."
         }
         DownloadAttachmentError::TooLarge => "The attachment exceeds the 32 MiB download limit.",
         DownloadAttachmentError::RequestFailed => {
-            "The attachment could not be downloaded. Try saving it again."
+            "The attachment could not be downloaded. Try again."
         }
     }
 }

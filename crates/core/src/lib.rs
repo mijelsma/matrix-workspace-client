@@ -2,6 +2,7 @@ mod account_directory;
 mod appearance_preference;
 mod appearance_preference_store;
 mod attachment_info;
+mod attachment_kind;
 mod authenticated_account;
 mod channel_creation_error;
 mod channel_join_error;
@@ -71,6 +72,7 @@ pub use appearance_preference_store::{
     AppearancePreferenceStore, AppearanceStorageFuture, AppearanceStorageUnavailable,
 };
 pub use attachment_info::AttachmentInfo;
+pub use attachment_kind::AttachmentKind;
 pub use authenticated_account::AuthenticatedAccount;
 pub use channel_creation_error::ChannelCreationError;
 pub use channel_join_error::ChannelJoinError;

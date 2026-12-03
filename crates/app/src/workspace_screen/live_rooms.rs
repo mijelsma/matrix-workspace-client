@@ -55,6 +55,11 @@ enum LoadPhase {
 }
 
 impl LiveRooms {
+    pub(super) fn clear_attachment_transfers(&mut self) {
+        self.attachments = AttachmentDelivery::Idle;
+        self.download = AttachmentDownload::Idle;
+    }
+
     pub(super) fn is_loaded(&self) -> bool {
         matches!(self.phase, LoadPhase::Ready)
     }
@@ -158,8 +163,7 @@ impl WorkspaceScreen {
         live.sync_status = None;
         live.history.clear();
         live.delivery = MessageDelivery::default();
-        live.attachments = AttachmentDelivery::Idle;
-        live.download = AttachmentDownload::Idle;
+        live.clear_attachment_transfers();
         live.reactions = MessageReactions::default();
         live.invitations = RoomInvitations::default();
         live.spaces.reconcile(Vec::new());
@@ -301,6 +305,7 @@ impl WorkspaceScreen {
                         .update(cx, |state, cx| state.set_placeholder(prompt, window, cx));
                 } else {
                     live.history.clear();
+                    live.clear_attachment_transfers();
                     if let Some(room_id) = previous_room {
                         self.drafts.remember(
                             room_id,

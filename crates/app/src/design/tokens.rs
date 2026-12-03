@@ -115,6 +115,8 @@ pub mod space {
 pub mod dimension {
     pub(crate) const ATTACHMENT_CARD_HEIGHT: f32 = 34.;
     pub(crate) const ATTACHMENT_CARD_WIDTH: f32 = 350.;
+    pub(crate) const IMAGE_PREVIEW_WIDTH: f32 = 720.;
+    pub(crate) const IMAGE_PREVIEW_HEIGHT: f32 = 460.;
     pub const WORKSPACE_RAIL: f32 = 64.;
     pub const RAIL_ICON: f32 = 20.;
     pub const SIDEBAR: f32 = 248.;

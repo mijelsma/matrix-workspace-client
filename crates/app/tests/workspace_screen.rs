@@ -23,24 +23,25 @@ use matrix_workspace_client::{
 };
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
-    AppearanceStorageFuture, AppearanceStorageUnavailable, AttachmentInfo, AuthenticatedAccount,
-    ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
-    DirectChatError, DirectChatFuture, DownloadAttachmentError, DownloadAttachmentFuture,
-    EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
-    GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
-    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
-    HomeserverDiscoveryResult, InvitationError, InvitationFuture, InvitationResponse,
-    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
-    MatrixSpace, Message, MessageEdit, MessageReaction, OutgoingAttachment, OutgoingMessageEdit,
-    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, ReactionError, ReactionFuture, RedactMessageError,
-    RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
-    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomHistoryPage, RoomInvitation, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline,
-    RoomTimelineUpdate, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture,
-    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignInCapabilities, SignInProvider, SignOutError, SignOutFuture,
-    SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome, WorkspaceSnapshot,
+    AppearanceStorageFuture, AppearanceStorageUnavailable, AttachmentInfo, AttachmentKind,
+    AuthenticatedAccount, ChannelCreationError, ChannelCreationFuture, ChannelJoinError,
+    ChannelJoinFuture, DirectChatError, DirectChatFuture, DownloadAttachmentError,
+    DownloadAttachmentFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
+    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
+    HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
+    HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
+    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    LocalMatrixDataStatusFuture, MatrixSpace, Message, MessageEdit, MessageReaction,
+    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
+    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ReactionError,
+    ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
+    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
+    RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
+    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
+    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
+    SsoSignInOutcome, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -2269,6 +2270,107 @@ fn attaches_a_file_only_after_confirmation_and_retries_without_losing_the_draft(
         uploaded.iter().all(
             |request| request.room_id() == "!studio:example.org" && request.bytes() == contents
         )
+    );
+}
+
+#[gpui_kit::test]
+fn previews_images_on_demand_and_cancels_the_download_when_closed(cx: &mut TestAppContext) {
+    use image::{ExtendedColorType, ImageEncoder as _, codecs::png::PngEncoder};
+
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async {
+            Ok(RoomHistoryPage {
+                timeline: RoomTimeline {
+                    messages: vec![
+                        Message::new("$image", "@bob:example.org", "09:12", "diagram.png")
+                            .with_attachment(
+                                AttachmentInfo::new("diagram.png", None)
+                                    .with_kind(AttachmentKind::Image),
+                            ),
+                    ],
+                    ..RoomTimeline::default()
+                },
+                previous: None,
+            })
+        }),
+    ));
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&[255, 0, 0, 255], 1, 1, ExtendedColorType::Rgba8)
+        .unwrap();
+    let cancelled = Rc::new(Cell::new(false));
+    let signal = DropSignal(cancelled.clone());
+    let results: [DownloadAttachmentFuture; 3] = [
+        Box::pin(async move {
+            let _signal = signal;
+            pending().await
+        }),
+        Box::pin(async move { Ok(png) }),
+        Box::pin(async { Ok(b"This is not a raster image".to_vec()) }),
+    ];
+    adapter.downloads.borrow_mut().extend(results);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(adapter.downloaded.borrow().is_empty());
+    let open_preview = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("preview-attachment-$image", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    open_preview(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("attachment-image-preview-status").label(),
+            Some("Loading image…")
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cancelled.get());
+    open_preview(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("attachment-image-preview").label(),
+            Some("Preview of diagram.png")
+        );
+        window.click("close-attachment-preview", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    open_preview(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find("attachment-image-preview-status")
+                .label()
+                .unwrap()
+                .contains("You can still save the file")
+        );
+        assert!(window.try_find("save-previewed-attachment").is_some());
+    })
+    .unwrap();
+    let downloaded = adapter.downloaded.borrow();
+    assert_eq!(downloaded.len(), 3);
+    assert!(
+        downloaded
+            .iter()
+            .all(|(room, event)| room == "!studio:example.org" && event == "$image")
     );
 }
 

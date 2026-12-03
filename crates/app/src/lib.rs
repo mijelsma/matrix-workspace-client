@@ -2,6 +2,7 @@ mod account_session_services;
 mod account_session_state;
 mod appearance_settings;
 mod attachment_destination;
+mod attachment_image;
 mod attachment_picker;
 mod component_gallery;
 mod demo;

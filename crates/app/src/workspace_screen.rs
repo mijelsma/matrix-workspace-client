@@ -1,5 +1,6 @@
 mod attachment_delivery;
 mod attachment_download;
+mod attachment_preview;
 mod conversation_dialog;
 mod history_recovery_dialog;
 mod live_rooms;
@@ -196,8 +197,7 @@ impl WorkspaceScreen {
         }
         if let Some(live) = &mut self.live_rooms {
             // A file selection belongs to this visit to the conversation.
-            live.attachments = attachment_delivery::AttachmentDelivery::Idle;
-            live.download = attachment_download::AttachmentDownload::Idle;
+            live.clear_attachment_transfers();
         }
 
         let previous_draft = self.composer_draft(cx);
