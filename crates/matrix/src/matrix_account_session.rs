@@ -18,14 +18,15 @@ use matrix_workspace_core::{
     EncryptionRecovery, GroupCreationError, GroupCreationFuture, HistoryRecoveryError,
     HistoryRecoveryFuture, HistoryRecoveryRequest, InvitationError, InvitationFuture,
     InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction,
-    OutgoingReaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, PasswordSignInRequest, ReactionError, ReactionFuture, RedactMessageError,
-    RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess,
-    RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError,
-    RoomSyncFuture, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError,
-    SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut,
-    SignOutError, SignOutFuture, SignOutOutcome,
+    LocalMatrixDataStatusFuture, MarkRoomReadError, MarkRoomReadFuture, OutgoingAttachment,
+    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
+    ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
+    RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SavedAccountsFuture,
+    SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
+    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError, SignOutFuture,
+    SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -47,6 +48,7 @@ use crate::{
     room_directory::load_room_directory,
     room_history::load_room_history,
     room_invitations::respond_to_invitation,
+    room_read::mark_room_read,
     room_sync::sync_room_updates,
     sdk_operation::run_sdk_operation,
     send_attachment::send_attachment,
@@ -377,6 +379,22 @@ impl RoomAccess for MatrixAccountSession {
         };
         run_sdk_operation(operation, RoomSyncError::Unavailable)
     }
+
+    fn mark_room_read(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        event_id: String,
+    ) -> MarkRoomReadFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(MarkRoomReadError::RoomUnavailable)?;
+            mark_room_read(client, &room_id, &event_id).await
+        };
+        run_sdk_operation(operation, MarkRoomReadError::RequestFailed)
+    }
+
     fn respond_to_invitation(
         &self,
         account: AuthenticatedAccount,
@@ -1420,6 +1438,9 @@ mod tests {
                                 {"type":"m.room.topic","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$topic","content":{"topic":"Planning"}},
                                 {"type":"m.room.member","state_key":"@alice:example.org","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$zebra-member","content":{"membership":"join","displayname":"Alice Chen"}}
                             ]},
+                            "account_data":{"events":[
+                                {"type":"m.fully_read","content":{"event_id":"$old"}}
+                            ]},
                             "unread_notifications":{"notification_count":3}
                         },
                         "!apple:example.org":{
@@ -1484,7 +1505,24 @@ mod tests {
         assert_eq!(rooms[2].id, "!zebra:example.org");
         assert_eq!(rooms[2].name, "Zebra");
         assert_eq!(rooms[2].topic, "Planning");
-        assert_eq!(rooms[2].unread_count, 3);
+        assert_eq!(rooms[2].read_state.unread_count, 3);
+        assert_eq!(rooms[2].read_state.marker.as_deref(), Some("$old"));
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path_regex(
+                r"/_matrix/client/v3/rooms/.*zebra.*/read_markers$",
+            ))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "m.fully_read": "$new",
+                "m.read.private": "$new"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        session
+            .mark_room_read(account.clone(), "!zebra:example.org".into(), "$new".into())
+            .await
+            .expect("write the fully-read marker and private receipt");
         assert!(rooms.iter().all(|room| room.messages.is_empty()));
         assert_eq!(
             session

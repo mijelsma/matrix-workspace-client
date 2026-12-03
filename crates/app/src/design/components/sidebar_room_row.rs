@@ -86,7 +86,7 @@ impl RenderOnce for SidebarRoomRow {
                     .flex()
                     .items_center()
                     .gap(px(space::SM))
-                    .font_weight(if room.unread_count > 0 {
+                    .font_weight(if room.read_state.unread_count > 0 {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::NORMAL
@@ -107,7 +107,7 @@ impl RenderOnce for SidebarRoomRow {
                     })
                     .child(div().min_w(px(0.)).truncate().child(room.name)),
             )
-            .when(room.unread_count > 0, |row| {
+            .when(room.read_state.unread_count > 0, |row| {
                 row.child(
                     div()
                         .min_w(px(20.))
@@ -121,7 +121,7 @@ impl RenderOnce for SidebarRoomRow {
                         .bg(rgb(palette.nav_text))
                         .text_color(rgb(palette.nav_sidebar))
                         .text_size(px(typography::SECTION))
-                        .child(room.unread_count.to_string()),
+                        .child(room.read_state.unread_count.to_string()),
                 )
             })
     }

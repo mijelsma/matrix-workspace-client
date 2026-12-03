@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use matrix_sdk::{Client, Error, config::SyncSettings, ruma::serde::Raw, sync::State};
-use matrix_workspace_core::{RoomSyncBatch, RoomSyncError, RoomTimelineUpdate};
+use matrix_workspace_core::{RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomTimelineUpdate};
 
 use crate::{
     message_authors::apply_message_authors,
     room_directory::{project_directory, visible_memberships},
     room_history::{project_timeline, redaction_rules},
+    room_read::project_room_read_state,
     session_refresh::session_was_rejected,
 };
 
@@ -55,10 +56,17 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
         Some(project_directory(&client).await)
     };
     let mut timelines = Vec::new();
+    let mut read_updates = Vec::new();
     for (room_id, update) in update.rooms.joined {
         let Some(room) = client.get_room(&room_id) else {
             continue;
         };
+        if !room.is_space() {
+            read_updates.push(RoomReadUpdate {
+                room_id: room_id.to_string(),
+                state: project_room_read_state(&room).await,
+            });
+        }
         let mut timeline = project_timeline(update.timeline.events, &redaction_rules(&room));
         if !timeline.messages.is_empty()
             || !timeline.edits.is_empty()
@@ -76,6 +84,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
     Ok(RoomSyncBatch {
         directory,
         timelines,
+        read_updates,
     })
 }
 

@@ -3,10 +3,11 @@ use std::{future::Future, pin::Pin};
 use crate::{
     AuthenticatedAccount, ChannelCreationError, ChannelJoinError, DirectChatError,
     DownloadAttachmentError, EditMessageError, GroupCreationError, InvitationError,
-    InvitationResponse, Message, MessageEdit, MessageReaction, OutgoingAttachment,
-    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText, ReactionError,
-    RedactMessageError, Room, RoomDirectory, RoomDirectoryError, RoomHistoryError, RoomHistoryPage,
-    RoomSyncBatch, RoomSyncError, SendAttachmentError, SendTextError,
+    InvitationResponse, MarkRoomReadError, Message, MessageEdit, MessageReaction,
+    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
+    OutgoingText, ReactionError, RedactMessageError, Room, RoomDirectory, RoomDirectoryError,
+    RoomHistoryError, RoomHistoryPage, RoomSyncBatch, RoomSyncError, SendAttachmentError,
+    SendTextError,
 };
 
 pub type RoomDirectoryFuture =
@@ -22,6 +23,7 @@ pub type EditMessageFuture = Pin<Box<dyn Future<Output = Result<MessageEdit, Edi
 pub type ReactionFuture = Pin<Box<dyn Future<Output = Result<MessageReaction, ReactionError>>>>;
 pub type RedactMessageFuture = Pin<Box<dyn Future<Output = Result<(), RedactMessageError>>>>;
 pub type RoomSyncFuture = Pin<Box<dyn Future<Output = Result<RoomSyncBatch, RoomSyncError>>>>;
+pub type MarkRoomReadFuture = Pin<Box<dyn Future<Output = Result<(), MarkRoomReadError>>>>;
 pub type InvitationFuture = Pin<Box<dyn Future<Output = Result<Option<Room>, InvitationError>>>>;
 pub type DirectChatFuture = Pin<Box<dyn Future<Output = Result<Room, DirectChatError>>>>;
 pub type ChannelCreationFuture = Pin<Box<dyn Future<Output = Result<Room, ChannelCreationError>>>>;
@@ -75,6 +77,13 @@ pub trait RoomAccess {
     ) -> ReactionFuture;
 
     fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture;
+
+    fn mark_room_read(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        event_id: String,
+    ) -> MarkRoomReadFuture;
 
     fn respond_to_invitation(
         &self,

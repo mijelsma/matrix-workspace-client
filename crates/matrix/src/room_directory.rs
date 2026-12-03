@@ -96,8 +96,6 @@ pub(crate) async fn project_joined_room(
     room: &matrix_sdk::Room,
     hint: Option<(RoomKind, &str)>,
 ) -> Room {
-    let unread =
-        u32::try_from(room.unread_notification_counts().notification_count).unwrap_or(u32::MAX);
     let targets = room.direct_targets();
     let peers = if hint.is_none() && !targets.is_empty() {
         direct_peer_names(room).await
@@ -129,14 +127,16 @@ pub(crate) async fn project_joined_room(
     } else {
         room_name(room, fallback).await
     };
-    Room::new(
+    let mut projected = Room::new(
         room.room_id().to_string(),
         name,
         room.topic().unwrap_or_default(),
-        unread,
+        0,
         Vec::new(),
     )
-    .with_kind(kind)
+    .with_kind(kind);
+    projected.read_state = crate::room_read::project_room_read_state(room).await;
+    projected
 }
 
 pub(crate) async fn direct_peer_names(room: &matrix_sdk::Room) -> Vec<String> {

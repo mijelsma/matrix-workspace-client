@@ -10,6 +10,7 @@ mod message_delivery;
 mod message_edit_dialog;
 mod message_reactions;
 mod message_reply;
+mod read_progress;
 mod room_history;
 mod room_invitations;
 mod space_navigation;
@@ -40,7 +41,7 @@ use crate::{
         components::{
             MessageBodyFormat, MessageRowAccessories, MessageRowStyle, SelectRoom, SidebarLayout,
             WorkspaceEmptyState, WorkspaceHeading, composer, conversation_sidebar,
-            message_body_width, message_row, status_banner, workspace_empty_state,
+            message_body_width, message_row, status_banner, unread_divider, workspace_empty_state,
             workspace_header, workspace_rail,
         },
         tokens::{breakpoint, color, dimension, typography},
@@ -198,6 +199,7 @@ impl WorkspaceScreen {
         if let Some(live) = &mut self.live_rooms {
             // A file selection belongs to this visit to the conversation.
             live.clear_attachment_transfers();
+            live.read_progress = read_progress::ReadProgress::Idle;
         }
 
         let previous_draft = self.composer_draft(cx);
@@ -263,12 +265,18 @@ impl WorkspaceScreen {
         let live_timeline = self
             .current_live_rooms(cx)
             .and_then(|live| live.history.timeline());
+        let first_unread = live_timeline.and_then(|_| {
+            self.workspace
+                .selected_room()?
+                .read_state
+                .first_unread_index(&messages)
+        });
         let history_rows = is_live
             .then(|| size(timeline_width, px(dimension::HISTORY_CONTROL_ROW)))
             .into_iter();
         let row_sizes = Rc::new(
             history_rows
-                .chain(messages.iter().map(|message| {
+                .chain(messages.iter().enumerate().map(|(index, message)| {
                     size(
                         timeline_width,
                         timeline_message_height(
@@ -278,7 +286,11 @@ impl WorkspaceScreen {
                             timeline_width,
                             live_timeline
                                 .is_some_and(|timeline| timeline.has_reactions(&message.id)),
-                        ),
+                        ) + if first_unread == Some(index) {
+                            px(dimension::UNREAD_DIVIDER)
+                        } else {
+                            px(0.)
+                        },
                     )
                 }))
                 .collect::<Vec<_>>(),
@@ -298,11 +310,14 @@ impl WorkspaceScreen {
                     .focus_visible(|style| style.border_color(rgb(palette.accent)))
                     .on_key_down(cx.listener(Self::navigate_timeline))
                     .on_scroll(cx.listener(|screen, event: &ScrollEvent, window, cx| {
-                        if event.delta.pixel_delta(window.line_height()).y > px(0.)
+                        let delta = event.delta.pixel_delta(window.line_height()).y;
+                        if delta > px(0.)
                             && screen.timeline_scroll.offset().y
                                 >= -px(dimension::HISTORY_CONTROL_ROW)
                         {
                             screen.load_earlier_history(true, window, cx);
+                        } else if delta < px(0.) {
+                            screen.schedule_read_to_bottom(window, cx);
                         }
                     }))
             })
@@ -319,7 +334,7 @@ impl WorkspaceScreen {
                                 }
                                 let index = row - usize::from(is_live);
                                 let message = &messages[index];
-                                message_row(
+                                let row = message_row(
                                     index,
                                     message.clone(),
                                     message_extras.get(&message.id).cloned().unwrap_or_default(),
@@ -342,7 +357,18 @@ impl WorkspaceScreen {
                                             .message_attachment_control(message, palette, cx),
                                     },
                                 )
-                                .into_any_element()
+                                .into_any_element();
+                                if first_unread == Some(index) {
+                                    div()
+                                        .h_full()
+                                        .flex()
+                                        .flex_col()
+                                        .child(unread_divider(narrow, palette))
+                                        .child(div().min_h(px(0.)).flex_1().child(row))
+                                        .into_any_element()
+                                } else {
+                                    row
+                                }
                             })
                             .collect()
                     },
@@ -376,6 +402,9 @@ impl WorkspaceScreen {
         self.timeline_scroll.set_offset(offset);
         if oldest_row && matches!(event.keystroke.key.as_str(), "home" | "pageup") {
             self.load_earlier_history(true, window, cx);
+        }
+        if matches!(event.keystroke.key.as_str(), "end" | "pagedown") {
+            self.schedule_read_to_bottom(window, cx);
         }
         window.prevent_default();
         cx.stop_propagation();
@@ -572,6 +601,7 @@ impl Render for WorkspaceScreen {
                                 .flex_col()
                                 .children(self.reaction_failure_banner(&room.id, palette, cx))
                                 .children(self.attachment_download_error(palette, cx))
+                                .children(self.render_read_progress(&room, palette, cx))
                                 .child(self.render_room_history(
                                     is_narrow,
                                     timeline_width,

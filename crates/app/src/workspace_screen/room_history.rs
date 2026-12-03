@@ -243,13 +243,22 @@ impl WorkspaceScreen {
             }
             Err(error) => HistoryPhase::Failed(error),
         };
-        let last = match &phase {
-            HistoryPhase::Loaded(loaded) => loaded.timeline.messages().len().checked_sub(1),
+        let anchor = match &phase {
+            HistoryPhase::Loaded(loaded) => {
+                let messages = loaded.timeline.messages();
+                messages.len().checked_sub(1).map(|latest| {
+                    self.workspace.selected_room().map_or(latest, |room| {
+                        room.read_state
+                            .first_unread_index(messages)
+                            .unwrap_or(latest)
+                    })
+                })
+            }
             _ => None,
         };
         live.history.phase = phase;
-        if let Some(last) = last {
-            self.scroll_to_message(last);
+        if let Some(anchor) = anchor {
+            self.scroll_to_message(anchor);
         }
     }
 
@@ -285,7 +294,7 @@ impl WorkspaceScreen {
         }
         let width = window.viewport_size().width;
         let narrow = width < px(breakpoint::NARROW);
-        let inserted_height =
+        let mut inserted_height =
             timeline.messages()[..inserted]
                 .iter()
                 .fold(px(0.), |total, message| {
@@ -298,6 +307,13 @@ impl WorkspaceScreen {
                             timeline.has_reactions(&message.id),
                         )
                 });
+        if self.workspace.selected_room().is_some_and(|room| {
+            room.read_state
+                .first_unread_index(timeline.messages())
+                .is_some_and(|first| first <= inserted)
+        }) {
+            inserted_height += px(dimension::UNREAD_DIVIDER);
+        }
         // GPUI clamps this offset on the next layout, once the new rows exist.
         // Keep the same pixel in the old rows under the reader's viewport.
         let mut offset = self.timeline_scroll.offset();

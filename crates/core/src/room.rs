@@ -1,4 +1,4 @@
-use crate::{Message, RoomKind};
+use crate::{Message, RoomKind, RoomReadState};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Room {
@@ -6,7 +6,7 @@ pub struct Room {
     pub name: String,
     pub kind: RoomKind,
     pub topic: String,
-    pub unread_count: u32,
+    pub read_state: RoomReadState,
     pub messages: Vec<Message>,
 }
 
@@ -23,7 +23,10 @@ impl Room {
             name: name.into(),
             kind: RoomKind::Channel,
             topic: topic.into(),
-            unread_count,
+            read_state: RoomReadState {
+                unread_count,
+                marker: None,
+            },
             messages,
         }
     }

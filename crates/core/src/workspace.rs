@@ -1,6 +1,6 @@
-use std::{error::Error, fmt};
+use std::{collections::HashMap, error::Error, fmt};
 
-use crate::Room;
+use crate::{Room, RoomReadUpdate};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspaceSnapshot {
@@ -76,8 +76,28 @@ impl WorkspaceSnapshot {
     pub fn total_unread_count(&self) -> u32 {
         self.rooms
             .iter()
-            .map(|room| room.unread_count)
+            .map(|room| room.read_state.unread_count)
             .fold(0, u32::saturating_add)
+    }
+
+    pub fn update_room_read_states(&mut self, updates: Vec<RoomReadUpdate>) -> bool {
+        if updates.is_empty() {
+            return false;
+        }
+        let mut states: HashMap<_, _> = updates
+            .into_iter()
+            .map(|update| (update.room_id, update.state))
+            .collect();
+        let mut changed = false;
+        for room in &mut self.rooms {
+            if let Some(state) = states.remove(&room.id)
+                && room.read_state != state
+            {
+                room.read_state = state;
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn room(&self, room_id: &str) -> Option<&Room> {

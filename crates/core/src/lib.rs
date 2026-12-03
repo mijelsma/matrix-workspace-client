@@ -26,6 +26,7 @@ mod invitation_response;
 mod local_matrix_data;
 mod local_matrix_data_error;
 mod local_matrix_data_status;
+mod mark_room_read_error;
 mod matrix_space;
 mod message;
 mod message_edit;
@@ -50,6 +51,8 @@ mod room_history_error;
 mod room_history_page;
 mod room_invitation;
 mod room_kind;
+mod room_read_state;
+mod room_read_update;
 mod room_sync_batch;
 mod room_sync_error;
 mod room_timeline;
@@ -97,6 +100,7 @@ pub use local_matrix_data::{
 };
 pub use local_matrix_data_error::LocalMatrixDataError;
 pub use local_matrix_data_status::LocalMatrixDataStatus;
+pub use mark_room_read_error::MarkRoomReadError;
 pub use matrix_space::MatrixSpace;
 pub use message::Message;
 pub use message_edit::MessageEdit;
@@ -116,9 +120,9 @@ pub use redact_message_error::RedactMessageError;
 pub use room::Room;
 pub use room_access::{
     ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, DownloadAttachmentFuture,
-    EditMessageFuture, GroupCreationFuture, InvitationFuture, ReactionFuture, RedactMessageFuture,
-    RoomAccess, RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture, SendAttachmentFuture,
-    SendTextFuture,
+    EditMessageFuture, GroupCreationFuture, InvitationFuture, MarkRoomReadFuture, ReactionFuture,
+    RedactMessageFuture, RoomAccess, RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture,
+    SendAttachmentFuture, SendTextFuture,
 };
 pub use room_directory::RoomDirectory;
 pub use room_directory_error::RoomDirectoryError;
@@ -126,6 +130,8 @@ pub use room_history_error::RoomHistoryError;
 pub use room_history_page::RoomHistoryPage;
 pub use room_invitation::RoomInvitation;
 pub use room_kind::RoomKind;
+pub use room_read_state::RoomReadState;
+pub use room_read_update::RoomReadUpdate;
 pub use room_sync_batch::RoomSyncBatch;
 pub use room_sync_error::RoomSyncError;
 pub use room_timeline::RoomTimeline;

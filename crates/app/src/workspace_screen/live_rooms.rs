@@ -12,7 +12,7 @@ use matrix_workspace_core::{
 use super::{
     WorkspaceScreen, attachment_delivery::AttachmentDelivery,
     attachment_download::AttachmentDownload, message_delivery::MessageDelivery,
-    message_reactions::MessageReactions, room_history::RoomHistory,
+    message_reactions::MessageReactions, read_progress::ReadProgress, room_history::RoomHistory,
     room_invitations::RoomInvitations, space_navigation::SpaceNavigation,
 };
 use crate::{
@@ -27,6 +27,7 @@ pub(super) struct LiveRooms {
     pub(super) delivery: MessageDelivery,
     pub(super) attachments: AttachmentDelivery,
     pub(super) download: AttachmentDownload,
+    pub(super) read_progress: ReadProgress,
     pub(super) reactions: MessageReactions,
     pub(super) invitations: RoomInvitations,
     pub(super) spaces: SpaceNavigation,
@@ -83,6 +84,7 @@ impl LiveRooms {
             delivery: MessageDelivery::default(),
             attachments: AttachmentDelivery::Idle,
             download: AttachmentDownload::Idle,
+            read_progress: ReadProgress::Idle,
             reactions: MessageReactions::default(),
             invitations: RoomInvitations::default(),
             spaces: SpaceNavigation::new(cx),
@@ -164,6 +166,7 @@ impl WorkspaceScreen {
         live.history.clear();
         live.delivery = MessageDelivery::default();
         live.clear_attachment_transfers();
+        live.read_progress = ReadProgress::Idle;
         live.reactions = MessageReactions::default();
         live.invitations = RoomInvitations::default();
         live.spaces.reconcile(Vec::new());
@@ -291,6 +294,7 @@ impl WorkspaceScreen {
         let RoomSyncBatch {
             directory,
             timelines,
+            read_updates,
         } = updates.unwrap_or_default();
         if let Some(directory) = directory {
             let previous_prompt = self.workspace.selected_room().map(message_prompt);
@@ -306,6 +310,7 @@ impl WorkspaceScreen {
                 } else {
                     live.history.clear();
                     live.clear_attachment_transfers();
+                    live.read_progress = ReadProgress::Idle;
                     if let Some(room_id) = previous_room {
                         self.drafts.remember(
                             room_id,
@@ -321,6 +326,7 @@ impl WorkspaceScreen {
             }
             changed = true;
         }
+        changed |= self.workspace.update_room_read_states(read_updates);
         if let Some(room) = self.workspace.selected_room()
             && let Some(update) = timelines
                 .into_iter()

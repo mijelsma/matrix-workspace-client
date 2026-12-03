@@ -31,17 +31,18 @@ use matrix_workspace_core::{
     HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
     HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
     InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, MatrixSpace, Message, MessageEdit, MessageReaction,
-    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
-    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ReactionError,
-    ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
-    RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
-    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
-    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
-    SsoSignInOutcome, WorkspaceSnapshot,
+    LocalMatrixDataStatusFuture, MarkRoomReadError, MarkRoomReadFuture, MatrixSpace, Message,
+    MessageEdit, MessageReaction, OutgoingAttachment, OutgoingMessageEdit,
+    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInFuture, ReactionError, ReactionFuture, RedactMessageError,
+    RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
+    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomHistoryPage, RoomInvitation, RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError,
+    RoomSyncFuture, RoomTimeline, RoomTimelineUpdate, SavedAccountsFuture, SendAttachmentError,
+    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
+    SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
+    WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -2274,6 +2275,128 @@ fn attaches_a_file_only_after_confirmation_and_retries_without_losing_the_draft(
 }
 
 #[gpui_kit::test]
+fn restores_the_unread_boundary_and_marks_only_the_selected_room(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async {
+        let mut room = joined_channel();
+        room.read_state = RoomReadState {
+            unread_count: 21,
+            marker: Some("$line-4".into()),
+        };
+        Ok(vec![
+            room,
+            Room::new("!other:example.org", "other", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async {
+            Ok(RoomHistoryPage {
+                timeline: RoomTimeline {
+                    messages: (0..26)
+                        .map(|index| {
+                            Message::new(
+                                format!("$line-{index}"),
+                                "@bob:example.org",
+                                "09:12",
+                                format!("Fixture message {index}"),
+                            )
+                        })
+                        .collect(),
+                    ..RoomTimeline::default()
+                },
+                previous: None,
+            })
+        }),
+    ));
+    let status: [MarkRoomReadFuture; 2] = [
+        Box::pin(async { Err(MarkRoomReadError::RequestFailed) }),
+        Box::pin(async { Ok(()) }),
+    ];
+    adapter.read_receipts.borrow_mut().extend(status);
+    let release = Rc::new(Cell::new(false));
+    let waiting = Rc::new(Cell::new(None));
+    adapter
+        .updates
+        .borrow_mut()
+        .push_back(Box::pin(std::future::poll_fn({
+            let release = release.clone();
+            let waiting = waiting.clone();
+            move |cx| {
+                if !release.get() {
+                    waiting.set(Some(cx.waker().clone()));
+                    return Poll::Pending;
+                }
+                Poll::Ready(Ok(RoomSyncBatch {
+                    read_updates: vec![
+                        RoomReadUpdate {
+                            room_id: "!studio:example.org".into(),
+                            state: RoomReadState {
+                                unread_count: 0,
+                                marker: Some("$line-25".into()),
+                            },
+                        },
+                        RoomReadUpdate {
+                            room_id: "!other:example.org".into(),
+                            state: RoomReadState {
+                                unread_count: 2,
+                                marker: None,
+                            },
+                        },
+                    ],
+                    ..RoomSyncBatch::default()
+                }))
+            }
+        })));
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("timeline-unread-divider").label(),
+            Some("New messages")
+        );
+        assert_eq!(
+            window.find("conversation-read-status").label(),
+            Some("21 unread messages")
+        );
+        assert!(adapter.marked_read.borrow().is_empty());
+        window.click("mark-conversation-read", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("conversation-read-status").label(),
+            Some("Could not mark messages as read.")
+        );
+        window.click("mark-conversation-read", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    release.set(true);
+    waiting.take().unwrap().wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("conversation-read-status").is_none());
+        assert!(window.try_find("timeline-unread-divider").is_none());
+    })
+    .unwrap();
+    let expected = ("!studio:example.org".into(), "$line-25".into());
+    assert_eq!(
+        adapter.marked_read.borrow().as_slice(),
+        [expected.clone(), expected]
+    );
+}
+
+#[gpui_kit::test]
 fn previews_images_on_demand_and_cancels_the_download_when_closed(cx: &mut TestAppContext) {
     use image::{ExtendedColorType, ImageEncoder as _, codecs::png::PngEncoder};
 
@@ -3184,7 +3307,7 @@ fn closes_a_pending_edit_if_the_conversation_becomes_unavailable(cx: &mut TestAp
             if should_leave.get() {
                 Poll::Ready(Ok(RoomSyncBatch {
                     directory: Some(RoomDirectory::default()),
-                    timelines: Vec::new(),
+                    ..RoomSyncBatch::default()
                 }))
             } else {
                 waiting.set(Some(cx.waker().clone()));
@@ -3460,7 +3583,7 @@ fn live_messages_follow_the_bottom_and_preserve_earlier_reading_position(cx: &mu
                 if released.get() > index {
                     Poll::Ready(Ok(RoomSyncBatch {
                         timelines: batch.take().expect("deliver the batch once"),
-                        directory: None,
+                        ..RoomSyncBatch::default()
                     }))
                 } else {
                     waiting.set(Some(cx.waker().clone()));
@@ -3830,7 +3953,7 @@ fn newly_received_invitation_retries_then_adds_the_room(cx: &mut TestAppContext)
                             spaces: Vec::new(),
                             invitations: vec![launch_invitation()],
                         }),
-                        timelines: Vec::new(),
+                        ..RoomSyncBatch::default()
                     }))
                 } else {
                     waiting.set(Some(cx.waker().clone()));
@@ -4550,6 +4673,8 @@ struct RoomRequests {
     reacted: RefCell<Vec<OutgoingReaction>>,
     sent: RefCell<Vec<OutgoingText>>,
     updates: RefCell<VecDeque<RoomSyncFuture>>,
+    read_receipts: RefCell<VecDeque<MarkRoomReadFuture>>,
+    marked_read: RefCell<Vec<(String, String)>>,
     invitations: RefCell<Vec<RoomInvitation>>,
     spaces: RefCell<Vec<MatrixSpace>>,
     invitation_actions: RefCell<VecDeque<InvitationFuture>>,
@@ -4685,6 +4810,21 @@ impl RoomAccess for RoomRequests {
             .pop_front()
             .unwrap_or_else(|| Box::pin(pending()))
     }
+
+    fn mark_room_read(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        event_id: String,
+    ) -> MarkRoomReadFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.marked_read.borrow_mut().push((room_id, event_id));
+        self.read_receipts
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| Box::pin(async { Ok(()) }))
+    }
+
     fn respond_to_invitation(
         &self,
         account: AuthenticatedAccount,
@@ -4757,6 +4897,8 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         reacted: RefCell::default(),
         sent: RefCell::default(),
         updates: RefCell::default(),
+        read_receipts: RefCell::default(),
+        marked_read: RefCell::default(),
         invitations: RefCell::default(),
         spaces: RefCell::default(),
         invitation_actions: RefCell::default(),
