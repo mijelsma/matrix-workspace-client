@@ -1,12 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::{Message, MessageEdit, RoomTimeline};
+use crate::{Message, MessageEdit, MessageReaction, ReactionSummary, RoomTimeline};
 
 /// Loaded conversation rows and replacements whose original event has yet to arrive.
 #[derive(Default)]
 pub struct ConversationTimeline {
     messages: Vec<Message>,
     pending_edits: HashMap<String, Vec<MessageEdit>>,
+    reactions: HashMap<String, Vec<MessageReaction>>,
     redacted_events: HashSet<String>,
     has_unavailable_encrypted_events: bool,
 }
@@ -18,6 +19,41 @@ impl ConversationTimeline {
 
     pub fn has_unavailable_encrypted_events(&self) -> bool {
         self.has_unavailable_encrypted_events
+    }
+
+    pub fn has_reactions(&self, target: &str) -> bool {
+        self.reactions.contains_key(target)
+    }
+
+    pub fn reaction_summaries(&self, target: &str, viewer: &str) -> Vec<ReactionSummary> {
+        let Some(reactions) = self.reactions.get(target) else {
+            return Vec::new();
+        };
+        let mut senders_by_key = BTreeMap::<&str, HashSet<&str>>::new();
+        for reaction in reactions {
+            senders_by_key
+                .entry(&reaction.key)
+                .or_default()
+                .insert(&reaction.sender);
+        }
+        senders_by_key
+            .into_iter()
+            .map(|(key, senders)| ReactionSummary {
+                key: key.to_owned(),
+                count: senders.len(),
+                selected: senders.contains(viewer),
+            })
+            .collect()
+    }
+
+    pub fn reaction_ids(&self, target: &str, key: &str, sender: &str) -> Vec<String> {
+        self.reactions
+            .get(target)
+            .into_iter()
+            .flatten()
+            .filter(|reaction| reaction.key == key && reaction.sender == sender)
+            .map(|reaction| reaction.event_id.clone())
+            .collect()
     }
 
     pub fn append(&mut self, incoming: RoomTimeline) -> bool {
@@ -74,16 +110,44 @@ impl ConversationTimeline {
             edits.retain(|edit| edit.event_id != target);
             !edits.is_empty()
         });
+        let mut reactions_changed = self.reactions.remove(&target).is_some();
+        self.reactions.retain(|_, reactions| {
+            let before = reactions.len();
+            reactions.retain(|reaction| reaction.event_id != target);
+            reactions_changed |= reactions.len() != before;
+            !reactions.is_empty()
+        });
         if let Some(message) = self
             .messages
             .iter_mut()
             .find(|message| message.id == target)
         {
-            return message.redact();
+            return message.redact() || reactions_changed;
         }
         self.messages
             .iter_mut()
             .any(|message| message.redact_edit(&target))
+            || reactions_changed
+    }
+
+    fn apply_reaction(&mut self, reaction: MessageReaction) -> bool {
+        if self.redacted_events.contains(&reaction.target_id)
+            || self.redacted_events.contains(&reaction.event_id)
+        {
+            return false;
+        }
+        let reactions = self
+            .reactions
+            .entry(reaction.target_id.clone())
+            .or_default();
+        if reactions
+            .iter()
+            .any(|current| current.event_id == reaction.event_id)
+        {
+            return false;
+        }
+        reactions.push(reaction);
+        true
     }
 
     fn reconcile(&mut self, incoming: RoomTimeline) -> (Vec<Message>, bool) {
@@ -95,6 +159,9 @@ impl ConversationTimeline {
         }
         for edit in incoming.edits {
             changed |= self.apply_edit(edit);
+        }
+        for reaction in incoming.reactions {
+            changed |= self.apply_reaction(reaction);
         }
         let mut messages = incoming.messages;
         if !messages.is_empty() {
@@ -225,5 +292,61 @@ mod tests {
         assert!(timeline.apply_redaction("$original".into()));
         assert!(timeline.messages()[0].is_redacted());
         assert_eq!(timeline.messages()[0].id, "$original");
+    }
+
+    #[test]
+    fn reactions_before_the_original_count_each_sender_and_respect_redactions() {
+        let reaction = |event: &str, sender: &str| {
+            MessageReaction::new(event.into(), "$original".into(), sender.into(), "👍".into())
+                .unwrap()
+        };
+        let mut timeline = ConversationTimeline::default();
+        let duplicate = reaction("$same", SENDER);
+        let peer = "@bob:example.org";
+        timeline.append(RoomTimeline {
+            reactions: vec![
+                duplicate.clone(),
+                duplicate,
+                reaction("$second-device", SENDER),
+                reaction("$peer", peer),
+            ],
+            ..RoomTimeline::default()
+        });
+        assert_eq!(
+            timeline.prepend(RoomTimeline {
+                messages: vec![original()],
+                ..RoomTimeline::default()
+            }),
+            1
+        );
+        assert_eq!(
+            timeline.reaction_summaries("$original", SENDER),
+            [ReactionSummary {
+                key: "👍".into(),
+                count: 2,
+                selected: true
+            }]
+        );
+        assert_eq!(
+            timeline.reaction_ids("$original", "👍", SENDER),
+            ["$same", "$second-device"]
+        );
+        assert!(timeline.apply_redaction("$same".into()));
+        assert_eq!(timeline.reaction_summaries("$original", SENDER)[0].count, 2);
+        assert!(timeline.apply_redaction("$second-device".into()));
+        assert_eq!(
+            timeline.reaction_summaries("$original", SENDER),
+            [ReactionSummary {
+                key: "👍".into(),
+                count: 1,
+                selected: false
+            }]
+        );
+        assert!(timeline.apply_redaction("$original".into()));
+        assert!(!timeline.append(RoomTimeline {
+            reactions: vec![reaction("$late", peer)],
+            ..RoomTimeline::default()
+        }));
+        assert!(!timeline.has_reactions("$original"));
     }
 }

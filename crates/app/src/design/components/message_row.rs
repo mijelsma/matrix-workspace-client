@@ -32,6 +32,7 @@ pub(crate) fn message_row(
     style: MessageRowStyle,
     action: Option<AnyElement>,
     reply: Option<AnyElement>,
+    reaction_chips: Vec<AnyElement>,
 ) -> impl IntoElement {
     let MessageRowStyle {
         narrow,
@@ -118,14 +119,26 @@ pub(crate) fn message_row(
                 .line_height(px(dimension::MESSAGE_LINE)),
         );
 
-    if !extras.reactions.is_empty() {
+    let reactions = if reaction_chips.is_empty() {
+        extras
+            .reactions
+            .into_iter()
+            .map(|label| reaction_pill(label, palette, false).into_any_element())
+            .collect()
+    } else {
+        reaction_chips
+    };
+    if !reactions.is_empty() {
         content = content.child(
-            div().mt(px(space::XS)).flex().gap(px(space::SM)).children(
-                extras
-                    .reactions
-                    .into_iter()
-                    .map(|label| reaction(label, palette)),
-            ),
+            div()
+                .id("message-reactions")
+                .h(px(26.))
+                .mt(px(space::XS))
+                .flex()
+                .gap(px(space::SM))
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .children(reactions),
         );
     }
 
@@ -217,16 +230,25 @@ fn avatar_colors(sender: &str, palette: Palette) -> (u32, u32) {
     colors[(hash.finish() % colors.len() as u64) as usize]
 }
 
-fn reaction(label: String, palette: Palette) -> impl IntoElement {
+pub(crate) fn reaction_pill(label: String, palette: Palette, selected: bool) -> impl IntoElement {
     div()
+        .flex_shrink_0()
         .h(px(24.))
         .px(px(space::SM))
         .flex()
         .items_center()
         .rounded_full()
         .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.surface_subtle))
+        .border_color(rgb(if selected {
+            palette.accent
+        } else {
+            palette.border
+        }))
+        .bg(rgb(if selected {
+            palette.accent_soft
+        } else {
+            palette.surface_subtle
+        }))
         .text_size(px(typography::META))
         .child(label)
 }

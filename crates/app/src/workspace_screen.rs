@@ -5,6 +5,7 @@ mod message_actions;
 mod message_delete_dialog;
 mod message_delivery;
 mod message_edit_dialog;
+mod message_reactions;
 mod message_reply;
 mod room_history;
 mod room_invitations;
@@ -251,6 +252,9 @@ impl WorkspaceScreen {
         let messages: Rc<[Message]> = Rc::from(messages);
         let is_live = self.live_rooms.is_some();
         let message_extras = self.message_extras.clone();
+        let live_timeline = self
+            .current_live_rooms(cx)
+            .and_then(|live| live.history.timeline());
         let history_rows = is_live
             .then(|| size(timeline_width, px(dimension::HISTORY_CONTROL_ROW)))
             .into_iter();
@@ -259,7 +263,14 @@ impl WorkspaceScreen {
                 .chain(messages.iter().map(|message| {
                     size(
                         timeline_width,
-                        timeline_message_height(message, &message_extras, narrow, timeline_width),
+                        timeline_message_height(
+                            message,
+                            &message_extras,
+                            narrow,
+                            timeline_width,
+                            live_timeline
+                                .is_some_and(|timeline| timeline.has_reactions(&message.id)),
+                        ),
                     )
                 }))
                 .collect::<Vec<_>>(),
@@ -316,6 +327,7 @@ impl WorkspaceScreen {
                                     },
                                     screen.message_actions(message, narrow, cx),
                                     screen.message_reply_reference(message, palette, cx),
+                                    screen.message_reaction_chips(message, palette, cx),
                                 )
                                 .into_any_element()
                             })
@@ -545,6 +557,7 @@ impl Render for WorkspaceScreen {
                                 .flex_1()
                                 .flex()
                                 .flex_col()
+                                .children(self.reaction_failure_banner(&room.id, palette, cx))
                                 .child(self.render_room_history(
                                     is_narrow,
                                     timeline_width,
@@ -595,10 +608,12 @@ fn timeline_message_height(
     extras: &HashMap<String, MessageExtras>,
     narrow: bool,
     width: Pixels,
+    has_reactions: bool,
 ) -> Pixels {
-    let has_accessories = extras
-        .get(&message.id)
-        .is_some_and(MessageExtras::has_accessories);
+    let has_accessories = has_reactions
+        || extras
+            .get(&message.id)
+            .is_some_and(MessageExtras::has_accessories);
     let reply_height = if message.reply_to().is_some() {
         dimension::MESSAGE_REPLY_CONTEXT + crate::design::tokens::space::XS
     } else {

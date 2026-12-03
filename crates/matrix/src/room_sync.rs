@@ -62,6 +62,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
             let timeline = project_timeline(update.timeline.events, &rules);
             (!timeline.messages.is_empty()
                 || !timeline.edits.is_empty()
+                || !timeline.reactions.is_empty()
                 || !timeline.redactions.is_empty()
                 || timeline.has_unavailable_encrypted_events)
                 .then(|| RoomTimelineUpdate {

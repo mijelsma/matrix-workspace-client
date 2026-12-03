@@ -18,12 +18,13 @@ use matrix_workspace_core::{
     GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
     InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
     LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingMessageEdit,
-    OutgoingMessageRedaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, PasswordSignInRequest, RedactMessageError, RedactMessageFuture,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
-    SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest, ReactionError,
+    ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
+    RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SavedAccountsFuture,
+    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -46,6 +47,7 @@ use crate::{
     room_invitations::respond_to_invitation,
     room_sync::sync_room_updates,
     sdk_operation::run_sdk_operation,
+    send_reaction::send_reaction,
     send_text::send_text,
     session_persistence_error::SessionPersistenceError,
     session_record::SessionRecord,
@@ -318,6 +320,20 @@ impl RoomAccess for MatrixAccountSession {
             redact_message(client, request).await
         };
         run_sdk_operation(operation, RedactMessageError::RequestFailed)
+    }
+
+    fn send_reaction(
+        &self,
+        account: AuthenticatedAccount,
+        request: OutgoingReaction,
+    ) -> ReactionFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(ReactionError::RoomUnavailable)?;
+            send_reaction(client, request).await
+        };
+        run_sdk_operation(operation, ReactionError::RequestFailed)
     }
 
     fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture {

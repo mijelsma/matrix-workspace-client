@@ -35,28 +35,33 @@ enum MessageAction {
     Edit,
     Delete,
     Reply,
+    React,
 }
 
 impl WorkspaceScreen {
+    pub(super) fn message_action_target(
+        &self,
+        message: &Message,
+        cx: &App,
+    ) -> Option<MessageActionTarget> {
+        if message.is_redacted() {
+            return None;
+        }
+        Some(MessageActionTarget {
+            account: self.active_account(cx)?.clone(),
+            room_id: self.workspace.selected_room()?.id.clone(),
+            message_id: message.id.clone(),
+        })
+    }
+
     pub(super) fn owned_message<'a>(
         &'a self,
         id: &str,
         cx: &'a App,
     ) -> Option<(MessageActionTarget, &'a Message)> {
-        let account = self.active_account(cx)?;
-        let room = self.workspace.selected_room()?;
         let message = self.current_live_rooms(cx)?.history.message(id)?;
-        if message.is_redacted() || message.sender != account.user_id() {
-            return None;
-        }
-        Some((
-            MessageActionTarget {
-                account: account.clone(),
-                room_id: room.id.clone(),
-                message_id: message.id.clone(),
-            },
-            message,
-        ))
+        let target = self.message_action_target(message, cx)?;
+        (message.sender == target.account.user_id()).then_some((target, message))
     }
 
     pub(super) fn message_actions(
@@ -65,16 +70,8 @@ impl WorkspaceScreen {
         narrow: bool,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let account = self.active_account(cx)?;
-        if message.is_redacted() {
-            return None;
-        }
-        let owned = account.user_id() == message.sender;
-        let target = MessageActionTarget {
-            account: account.clone(),
-            room_id: self.workspace.selected_room()?.id.clone(),
-            message_id: message.id.clone(),
-        };
+        let target = self.message_action_target(message, cx)?;
+        let owned = target.account.user_id() == message.sender;
         let screen = cx.weak_entity();
         let label = "Message actions";
         let button = Button::new(SharedString::from(format!(
@@ -96,8 +93,9 @@ impl WorkspaceScreen {
                         ("Edit message", MessageAction::Edit),
                         ("Delete message", MessageAction::Delete),
                         ("Reply to message", MessageAction::Reply),
+                        ("React with emoji", MessageAction::React),
                     ] {
-                        if !owned && !matches!(action, MessageAction::Reply) {
+                        if !owned && matches!(action, MessageAction::Edit | MessageAction::Delete) {
                             continue;
                         }
                         let target = target.clone();
@@ -112,16 +110,24 @@ impl WorkspaceScreen {
                                         if !target.is_current(screen, cx) {
                                             return;
                                         }
-                                        let id = target.message_id;
                                         match action {
-                                            MessageAction::Edit => {
-                                                screen.open_message_edit(id, window, cx)
-                                            }
-                                            MessageAction::Delete => {
-                                                screen.open_message_deletion(id, window, cx)
-                                            }
-                                            MessageAction::Reply => {
-                                                screen.start_message_reply(id, window, cx)
+                                            MessageAction::Edit => screen.open_message_edit(
+                                                target.message_id,
+                                                window,
+                                                cx,
+                                            ),
+                                            MessageAction::Delete => screen.open_message_deletion(
+                                                target.message_id,
+                                                window,
+                                                cx,
+                                            ),
+                                            MessageAction::Reply => screen.start_message_reply(
+                                                target.message_id,
+                                                window,
+                                                cx,
+                                            ),
+                                            MessageAction::React => {
+                                                screen.open_reaction_picker(target, window, cx)
                                             }
                                         }
                                     });

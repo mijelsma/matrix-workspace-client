@@ -17,7 +17,8 @@ use matrix_sdk::{
     },
 };
 use matrix_workspace_core::{
-    FormattedMessageBody, Message, MessageEdit, RoomHistoryError, RoomHistoryPage, RoomTimeline,
+    FormattedMessageBody, Message, MessageEdit, MessageReaction, RoomHistoryError, RoomHistoryPage,
+    RoomTimeline,
 };
 
 use crate::room_directory::joined_room;
@@ -37,6 +38,7 @@ pub(crate) async fn load_room_history(
         "m.room.message".into(),
         "m.room.encrypted".into(),
         "m.room.redaction".into(),
+        "m.reaction".into(),
     ]);
     let page = room
         .messages(options)
@@ -81,6 +83,19 @@ pub(crate) fn project_timeline(
                 continue;
             }
             AnySyncMessageLikeEvent::RoomMessage(message) => message,
+            AnySyncMessageLikeEvent::Reaction(reaction) => {
+                if let Some(reaction) = reaction.as_original() {
+                    timeline.reactions.extend(MessageReaction::new(
+                        reaction.event_id.to_string(),
+                        reaction.content.relates_to.event_id.to_string(),
+                        reaction.sender.to_string(),
+                        reaction.content.relates_to.key.clone(),
+                    ));
+                } else {
+                    timeline.redactions.push(reaction.event_id().to_string());
+                }
+                continue;
+            }
             _ => continue,
         };
         let Some(message) = message.as_original() else {
@@ -286,5 +301,26 @@ mod tests {
                 .body()
                 .starts_with("> <@alice:example.org>")
         );
+    }
+
+    #[test]
+    fn projects_matrix_annotations_with_a_bounded_visible_key() {
+        let reaction = json!({
+            "type": "m.reaction", "event_id": "$reaction", "origin_server_ts": 500,
+            "sender": "@bob:example.org", "content": {
+                "m.relates_to": {"event_id": "$message", "rel_type": "m.annotation", "key": "👍"},
+            },
+        });
+        let mut unsupported = reaction.clone();
+        unsupported["event_id"] = json!("$unsupported");
+        unsupported["content"]["m.relates_to"]["key"] = json!("👍\u{202e}");
+        let projected = project_timeline(
+            [timeline_event(&reaction), timeline_event(&unsupported)],
+            &RedactionRules::V11,
+        );
+        assert!(projected.messages.is_empty());
+        assert_eq!(projected.reactions.len(), 1);
+        assert_eq!(projected.reactions[0].target_id, "$message");
+        assert_eq!(projected.reactions[0].key, "👍");
     }
 }

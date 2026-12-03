@@ -21,6 +21,7 @@ mod room_history;
 mod room_invitations;
 mod room_sync;
 mod sdk_operation;
+mod send_reaction;
 mod send_text;
 mod session_catalog;
 mod session_credential_storage;

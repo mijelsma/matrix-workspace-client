@@ -30,9 +30,10 @@ use matrix_workspace_core::{
     HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
     HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
     InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, MatrixSpace, Message, MessageEdit, OutgoingMessageEdit,
-    OutgoingMessageRedaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
+    LocalMatrixDataStatusFuture, MatrixSpace, Message, MessageEdit, MessageReaction,
+    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ReactionError,
+    ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
     RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
     RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
     RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
@@ -2278,6 +2279,112 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
 }
 
 #[gpui_kit::test]
+fn emoji_reactions_group_peers_retry_and_remove_only_the_active_accounts_event(
+    cx: &mut TestAppContext,
+) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let emoji = "👍";
+    let target = "$post";
+    let reaction = |event: &str, sender: &str| {
+        MessageReaction::new(event.into(), target.into(), sender.into(), emoji.into()).unwrap()
+    };
+    let peer = reaction("$peer-reaction", "@bob:example.org");
+    let mine = reaction("$my-reaction", "@alice:example.org");
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async move {
+            Ok(RoomHistoryPage {
+                timeline: RoomTimeline {
+                    messages: vec![Message::new(
+                        target,
+                        "@bob:example.org",
+                        "09:12",
+                        "Original peer message",
+                    )],
+                    reactions: vec![peer],
+                    ..RoomTimeline::default()
+                },
+                previous: None,
+            })
+        }),
+    ));
+    adapter
+        .reactions
+        .borrow_mut()
+        .push_back(Box::pin(async { Err(ReactionError::RequestFailed) }));
+    adapter
+        .reactions
+        .borrow_mut()
+        .push_back(Box::pin(async move { Ok(mine) }));
+    adapter
+        .deletions
+        .borrow_mut()
+        .push_back(Box::pin(async { Ok(()) }));
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+    let reaction_id = format!("reaction-{target}-{emoji}");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(reaction_id.clone()).label(),
+            Some("👍 · 1 · Add your reaction")
+        );
+        window.click("message-actions-$post", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.click("reaction-choice-Thumbs up", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(reaction_id.clone()).label(),
+            Some("👍 · 1 · Add your reaction")
+        );
+        window.click("retry-reaction", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("retry-reaction").is_none());
+        assert_eq!(
+            window.find(reaction_id.clone()).label(),
+            Some("👍 · 2 · Remove your reaction")
+        );
+        window.click(reaction_id.clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(reaction_id).label(),
+            Some("👍 · 1 · Add your reaction")
+        );
+    })
+    .unwrap();
+    let sent = adapter.reacted.borrow();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].transaction_id(), sent[1].transaction_id());
+    assert_eq!(sent[0].target_id(), target);
+    assert_eq!(sent[0].key(), emoji);
+    let deleted = adapter.deleted.borrow();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].target_id, "$my-reaction");
+}
+
+#[gpui_kit::test]
 fn replies_keep_their_draft_context_and_jump_to_the_original_message(cx: &mut TestAppContext) {
     let studio = "!studio:example.org";
     let engineering = "!engineering:example.org";
@@ -4021,6 +4128,8 @@ struct RoomRequests {
     edited: RefCell<Vec<OutgoingMessageEdit>>,
     deletions: RefCell<VecDeque<RedactMessageFuture>>,
     deleted: RefCell<Vec<OutgoingMessageRedaction>>,
+    reactions: RefCell<VecDeque<ReactionFuture>>,
+    reacted: RefCell<Vec<OutgoingReaction>>,
     sent: RefCell<Vec<OutgoingText>>,
     updates: RefCell<VecDeque<RoomSyncFuture>>,
     invitations: RefCell<Vec<RoomInvitation>>,
@@ -4111,6 +4220,19 @@ impl RoomAccess for RoomRequests {
             .expect("expected a message deletion")
     }
 
+    fn send_reaction(
+        &self,
+        account: AuthenticatedAccount,
+        request: OutgoingReaction,
+    ) -> ReactionFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.reacted.borrow_mut().push(request);
+        self.reactions
+            .borrow_mut()
+            .pop_front()
+            .expect("expected a reaction")
+    }
+
     fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture {
         assert!(self.expected_accounts.borrow().contains(&account));
         self.updates
@@ -4182,6 +4304,8 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         edited: RefCell::default(),
         deletions: RefCell::default(),
         deleted: RefCell::default(),
+        reactions: RefCell::default(),
+        reacted: RefCell::default(),
         sent: RefCell::default(),
         updates: RefCell::default(),
         invitations: RefCell::default(),

@@ -10,8 +10,9 @@ use matrix_workspace_core::{
 };
 
 use super::{
-    WorkspaceScreen, message_delivery::MessageDelivery, room_history::RoomHistory,
-    room_invitations::RoomInvitations, space_navigation::SpaceNavigation,
+    WorkspaceScreen, message_delivery::MessageDelivery, message_reactions::MessageReactions,
+    room_history::RoomHistory, room_invitations::RoomInvitations,
+    space_navigation::SpaceNavigation,
 };
 use crate::{
     WorkspaceStatus, design::components::WorkspaceEmptyState, presentation::message_prompt,
@@ -23,6 +24,7 @@ pub(super) struct LiveRooms {
     pub(super) recovery: Option<Rc<dyn EncryptionRecovery>>,
     pub(super) history: RoomHistory,
     pub(super) delivery: MessageDelivery,
+    pub(super) reactions: MessageReactions,
     pub(super) invitations: RoomInvitations,
     pub(super) spaces: SpaceNavigation,
     account: Option<AuthenticatedAccount>,
@@ -39,6 +41,7 @@ struct InactiveWorkspace {
     selected_room: Option<String>,
     drafts: ConversationDrafts,
     delivery: MessageDelivery,
+    reactions: MessageReactions,
 }
 
 enum LoadPhase {
@@ -70,6 +73,7 @@ impl LiveRooms {
             recovery,
             history: RoomHistory::default(),
             delivery: MessageDelivery::default(),
+            reactions: MessageReactions::default(),
             invitations: RoomInvitations::default(),
             spaces: SpaceNavigation::new(cx),
             account: None,
@@ -126,12 +130,14 @@ impl WorkspaceScreen {
                     );
                 }
                 live.delivery.interrupt();
+                live.reactions.interrupt();
                 live.inactive_workspaces.insert(
                     previous,
                     InactiveWorkspace {
                         selected_room,
                         drafts: std::mem::take(&mut self.drafts),
                         delivery: std::mem::take(&mut live.delivery),
+                        reactions: std::mem::take(&mut live.reactions),
                     },
                 );
             } else {
@@ -147,6 +153,7 @@ impl WorkspaceScreen {
         live.sync_status = None;
         live.history.clear();
         live.delivery = MessageDelivery::default();
+        live.reactions = MessageReactions::default();
         live.invitations = RoomInvitations::default();
         live.spaces.reconcile(Vec::new());
         live.resume_room = None;
@@ -156,6 +163,7 @@ impl WorkspaceScreen {
         if let Some(resume) = resume {
             live.resume_room = resume.selected_room;
             live.delivery = resume.delivery;
+            live.reactions = resume.reactions;
             self.drafts = resume.drafts;
         }
         self.composer

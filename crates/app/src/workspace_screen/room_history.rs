@@ -35,7 +35,7 @@ enum HistoryPhase {
     Loading {
         _task: Task<()>,
     },
-    Loaded(LoadedHistory),
+    Loaded(Box<LoadedHistory>),
     Failed(RoomHistoryError),
 }
 
@@ -68,10 +68,14 @@ impl RoomHistory {
     }
 
     pub(super) fn messages(&self) -> &[Message] {
+        self.timeline().map_or(&[], ConversationTimeline::messages)
+    }
+
+    pub(super) fn timeline(&self) -> Option<&ConversationTimeline> {
         let HistoryPhase::Loaded(loaded) = &self.phase else {
-            return &[];
+            return None;
         };
-        loaded.timeline.messages()
+        Some(&loaded.timeline)
     }
 
     pub(super) fn apply_edit(&mut self, edit: MessageEdit) -> bool {
@@ -231,11 +235,11 @@ impl WorkspaceScreen {
                 {
                     timeline.append(pending);
                 }
-                HistoryPhase::Loaded(LoadedHistory {
+                HistoryPhase::Loaded(Box::new(LoadedHistory {
                     timeline,
                     earlier: EarlierHistory::with_position(previous),
                     fetched_positions: HashSet::new(),
-                })
+                }))
             }
             Err(error) => HistoryPhase::Failed(error),
         };
@@ -291,6 +295,7 @@ impl WorkspaceScreen {
                             &self.message_extras,
                             narrow,
                             conversation_width(width),
+                            timeline.has_reactions(&message.id),
                         )
                 });
         // GPUI clamps this offset on the next layout, once the new rows exist.

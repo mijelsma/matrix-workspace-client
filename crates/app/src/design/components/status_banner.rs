@@ -43,6 +43,18 @@ pub fn status_banner(
             "!",
             "Some encrypted messages could not be decrypted",
         ),
+        WorkspaceStatus::ReactionDenied => (
+            palette.danger_soft,
+            palette.danger,
+            "!",
+            "The homeserver declined this reaction change",
+        ),
+        WorkspaceStatus::ReactionFailed => (
+            palette.danger_soft,
+            palette.danger,
+            "!",
+            "Couldn’t update the reaction",
+        ),
     };
 
     div()

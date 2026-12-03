@@ -5,4 +5,6 @@ pub enum WorkspaceStatus {
     Error,
     EncryptedHistory,
     SessionExpired,
+    ReactionDenied,
+    ReactionFailed,
 }

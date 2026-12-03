@@ -270,6 +270,7 @@ impl Render for ComponentGallery {
                             },
                             None,
                             None,
+                            Vec::new(),
                         )),
                     )
                     .child(composer(
