@@ -46,8 +46,14 @@ impl WorkspaceSnapshot {
         }
     }
 
-    pub fn add_room(&mut self, room: Room) {
-        if !self.rooms.iter().any(|existing| existing.id == room.id) {
+    pub fn upsert_room(&mut self, room: Room) {
+        if let Some(existing) = self
+            .rooms
+            .iter_mut()
+            .find(|existing| existing.id == room.id)
+        {
+            *existing = room;
+        } else {
             self.rooms.push(room);
         }
     }

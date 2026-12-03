@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use matrix_sdk::{
-    Client, RoomState,
+    Client, RoomDisplayName, RoomState,
     config::SyncSettings,
     ruma::OwnedRoomId,
     ruma::api::client::{
@@ -42,7 +42,9 @@ pub(crate) async fn project_directory(client: &Client) -> RoomDirectory {
         .into_iter()
         .filter(|room| !room.is_space())
     {
-        directory.joined.push(project_joined_room(&room).await);
+        directory
+            .joined
+            .push(project_joined_room(&room, None).await);
     }
     directory.joined.sort_by(|left, right| {
         left.name
@@ -56,7 +58,7 @@ pub(crate) async fn project_directory(client: &Client) -> RoomDirectory {
     {
         directory.invitations.push(RoomInvitation {
             room_id: room.room_id().to_string(),
-            name: room_name(&room).await,
+            name: room_name(&room, None).await,
             inviter: room
                 .invite_details()
                 .await
@@ -84,17 +86,28 @@ pub(crate) fn visible_memberships(client: &Client) -> BTreeMap<OwnedRoomId, Room
         .collect()
 }
 
-pub(crate) async fn project_joined_room(room: &matrix_sdk::Room) -> Room {
+pub(crate) async fn project_joined_room(
+    room: &matrix_sdk::Room,
+    direct_peer: Option<&str>,
+) -> Room {
     let unread =
         u32::try_from(room.unread_notification_counts().notification_count).unwrap_or(u32::MAX);
-    let kind = if room.active_members_count() <= 2 && room.is_direct().await.unwrap_or(false) {
+    let targets = room.direct_targets();
+    let direct_peer = direct_peer.or_else(|| {
+        if room.active_members_count() <= 2 && targets.len() == 1 {
+            targets.iter().next().map(|user| user.as_str())
+        } else {
+            None
+        }
+    });
+    let kind = if direct_peer.is_some() {
         RoomKind::Direct
     } else {
         RoomKind::Channel
     };
     Room::new(
         room.room_id().to_string(),
-        room_name(room).await,
+        room_name(room, direct_peer).await,
         room.topic().unwrap_or_default(),
         unread,
         Vec::new(),
@@ -102,8 +115,11 @@ pub(crate) async fn project_joined_room(room: &matrix_sdk::Room) -> Room {
     .with_kind(kind)
 }
 
-async fn room_name(room: &matrix_sdk::Room) -> String {
-    room.display_name()
-        .await
-        .map_or_else(|_| room.room_id().to_string(), |name| name.to_string())
+async fn room_name(room: &matrix_sdk::Room, fallback: Option<&str>) -> String {
+    match (room.display_name().await, fallback) {
+        (Ok(RoomDisplayName::Empty), Some(peer)) => peer.to_owned(),
+        (Ok(name), _) => name.to_string(),
+        (Err(_), Some(peer)) => peer.to_owned(),
+        (Err(_), None) => room.room_id().to_string(),
+    }
 }

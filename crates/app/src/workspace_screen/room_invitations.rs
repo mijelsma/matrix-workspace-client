@@ -163,7 +163,7 @@ impl WorkspaceScreen {
                             .entries
                             .retain(|invite| invite.room_id != responding_room);
                         if let Some(room) = room {
-                            screen.workspace.add_room(room);
+                            screen.workspace.upsert_room(room);
                         }
                     }
                     Err(error) => {

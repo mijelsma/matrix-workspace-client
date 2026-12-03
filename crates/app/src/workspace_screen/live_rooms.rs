@@ -14,7 +14,7 @@ use super::{
     room_invitations::RoomInvitations,
 };
 use crate::{
-    WorkspaceStatus, design::components::WorkspaceEmptyState,
+    WorkspaceStatus, design::components::WorkspaceEmptyState, presentation::message_prompt,
     workspace_connection::WorkspaceConnection,
 };
 
@@ -47,6 +47,10 @@ enum LoadPhase {
 }
 
 impl LiveRooms {
+    pub(super) fn is_loaded(&self) -> bool {
+        matches!(self.phase, LoadPhase::Ready)
+    }
+
     pub(super) fn observe(
         source: Rc<dyn RoomAccess>,
         connection: &Entity<WorkspaceConnection>,
@@ -186,7 +190,7 @@ impl WorkspaceScreen {
                     if let Some(room) = live.resume_room.take() {
                         screen.select_room(room, window, cx);
                     }
-                    screen.start_room_updates(account, request_id, cx);
+                    screen.start_room_updates(account, request_id, window, cx);
                 }
                 cx.notify();
             });
@@ -198,13 +202,14 @@ impl WorkspaceScreen {
         &mut self,
         account: AuthenticatedAccount,
         request_id: u64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(live) = &mut self.live_rooms else {
             return;
         };
         let source = live.source.clone();
-        live.sync = Some(cx.spawn(async move |screen, cx| {
+        live.sync = Some(cx.spawn_in(window, async move |screen, cx| {
             let mut retry = Duration::from_secs(2);
             loop {
                 let result = source.sync_room_updates(account.clone()).await;
@@ -214,8 +219,8 @@ impl WorkspaceScreen {
                     Err(RoomSyncError::SessionExpired) => Some(WorkspaceStatus::SessionExpired),
                     Err(RoomSyncError::Unavailable) => Some(WorkspaceStatus::Offline),
                 };
-                let current = screen.update(cx, |screen, cx| {
-                    screen.apply_room_updates(&account, request_id, status, result.ok(), cx)
+                let current = screen.update_in(cx, |screen, window, cx| {
+                    screen.apply_room_updates(&account, request_id, status, result.ok(), window, cx)
                 });
                 if !matches!(current, Ok(true)) || status == Some(WorkspaceStatus::SessionExpired) {
                     break;
@@ -236,6 +241,7 @@ impl WorkspaceScreen {
         request_id: u64,
         status: Option<WorkspaceStatus>,
         updates: Option<RoomSyncBatch>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.active_account(cx) != Some(account) {
@@ -255,11 +261,17 @@ impl WorkspaceScreen {
             timelines,
         } = updates.unwrap_or_default();
         if let Some(directory) = directory {
-            let was_selected = self.workspace.selected_room().is_some();
+            let previous_prompt = self.workspace.selected_room().map(message_prompt);
             self.workspace.reconcile_rooms(directory.joined);
             live.invitations.reconcile(directory.invitations);
-            if was_selected && self.workspace.selected_room().is_none() {
-                live.history.clear();
+            let prompt = self.workspace.selected_room().map(message_prompt);
+            if prompt != previous_prompt {
+                if let Some(prompt) = prompt {
+                    self.composer
+                        .update(cx, |state, cx| state.set_placeholder(prompt, window, cx));
+                } else {
+                    live.history.clear();
+                }
             }
             changed = true;
         }

@@ -1,3 +1,4 @@
+mod direct_message_dialog;
 mod live_rooms;
 mod message_delivery;
 mod room_history;
@@ -345,6 +346,9 @@ impl Render for WorkspaceScreen {
         });
         let has_accounts = account_menu.is_some();
         let invitations = self.invitation_rows(palette, cx);
+        let start_direct_message = self
+            .start_direct_message_button(nav_button, cx)
+            .map(IntoElement::into_any_element);
         let can_navigate = has_conversations || has_accounts || !invitations.is_empty();
         let navigation_open = is_narrow && can_navigate && self.narrow_navigation.is_open;
         let back = navigation_open.then(|| {
@@ -451,6 +455,7 @@ impl Render for WorkspaceScreen {
                         back,
                         workspace_control: account_menu,
                         invitations,
+                        start_direct_message,
                         palette,
                         scroll: self.sidebar_scroll.clone(),
                     },

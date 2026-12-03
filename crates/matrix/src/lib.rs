@@ -1,5 +1,6 @@
 #[cfg(any(target_family = "wasm", test))]
 mod browser_session_persistence;
+mod direct_chat;
 mod homeserver_input;
 mod homeserver_probe;
 mod matrix_account_session;

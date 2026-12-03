@@ -12,14 +12,14 @@ use std::sync::Mutex;
 
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
-    AccountActivationFuture, AccountDirectory, AuthenticatedAccount, InvitationError,
-    InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingText, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
-    RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SavedAccountsFuture,
-    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    AccountActivationFuture, AccountDirectory, AuthenticatedAccount, DirectChatError,
+    DirectChatFuture, InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData,
+    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
+    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
+    SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -28,6 +28,7 @@ use crate::BrowserSessionPersistence as PlatformSessionPersistence;
 use crate::NativeSessionPersistence as PlatformSessionPersistence;
 use crate::{
     PersistentClientError, PersistentMatrixClient,
+    direct_chat::open_direct_chat,
     homeserver_input::validate_homeserver_input,
     open_persistent_client,
     room_directory::load_room_directory,
@@ -302,6 +303,15 @@ impl RoomAccess for MatrixAccountSession {
             respond_to_invitation(client, room_id, response).await
         };
         run_sdk_operation(operation, InvitationError::RequestFailed)
+    }
+    fn open_direct_chat(&self, account: AuthenticatedAccount, peer: String) -> DirectChatFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(DirectChatError::SessionChanged)?;
+            open_direct_chat(client, peer).await
+        };
+        run_sdk_operation(operation, DirectChatError::RequestFailed)
     }
 }
 
@@ -997,6 +1007,20 @@ mod tests {
         assert_eq!(rooms[2].topic, "Planning");
         assert_eq!(rooms[2].unread_count, 3);
         assert!(rooms.iter().all(|room| room.messages.is_empty()));
+        assert_eq!(
+            session
+                .open_direct_chat(account.clone(), "@bob:example.org".into())
+                .await
+                .expect("reuse the SDK's existing DM")
+                .id,
+            "!direct:example.org",
+        );
+        assert_eq!(
+            session
+                .open_direct_chat(account.clone(), "invalid target".into())
+                .await,
+            Err(DirectChatError::InvalidUserId),
+        );
         let requests = server.received_requests().await.expect("record requests");
         let filter = requests
             .iter()
@@ -1009,6 +1033,32 @@ mod tests {
             .expect("sync should carry its metadata filter");
         let filter: serde_json::Value = serde_json::from_str(&filter).expect("sync filter JSON");
         assert_eq!(filter["room"]["timeline"]["types"], serde_json::json!([]));
+
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .and(wiremock::matchers::query_param("since", "channels"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"next_batch":"updated-direct","account_data":{"events":[
+                    {"type":"m.direct","content":{"@bob:example.org":["!direct:example.org"]}}
+                ]}}"#,
+                "application/json",
+            ))
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let updated_directory = session
+            .sync_room_updates(account.clone())
+            .await
+            .expect("sync should register an account data event")
+            .directory
+            .expect("m.direct updates the room directory without a membership change");
+        assert!(
+            updated_directory
+                .joined
+                .iter()
+                .any(|room| room.kind == matrix_workspace_core::RoomKind::Direct)
+        );
 
         assert!(matches!(
             session

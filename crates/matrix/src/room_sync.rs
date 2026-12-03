@@ -20,7 +20,10 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
             Error::Http(error) if session_was_rejected(&error) => RoomSyncError::SessionExpired,
             _ => RoomSyncError::Unavailable,
         })?;
-    let directory = if before == visible_memberships(&client) {
+    let direct_rooms_changed = update.account_data.iter().any(|event| {
+        event.get_field::<String>("type").ok().flatten().as_deref() == Some("m.direct")
+    });
+    let directory = if !direct_rooms_changed && before == visible_memberships(&client) {
         None
     } else {
         Some(project_directory(&client).await)

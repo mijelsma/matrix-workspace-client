@@ -27,7 +27,7 @@ pub(crate) async fn respond_to_invitation(
                         matrix_sdk::Error::Http(error) => map_http_error(&error),
                         _ => InvitationError::RequestFailed,
                     })?;
-            Ok(Some(project_joined_room(&joined).await))
+            Ok(Some(project_joined_room(&joined, None).await))
         }
         InvitationResponse::Decline => {
             // The SDK's Room::leave also leaves predecessor rooms. Declining

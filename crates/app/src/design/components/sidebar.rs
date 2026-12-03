@@ -22,6 +22,7 @@ pub(crate) struct SidebarLayout {
     pub(crate) back: Option<AnyElement>,
     pub(crate) workspace_control: Option<AnyElement>,
     pub(crate) invitations: Vec<AnyElement>,
+    pub(crate) start_direct_message: Option<AnyElement>,
     pub(crate) palette: Palette,
     pub(crate) scroll: ScrollHandle,
 }
@@ -39,6 +40,7 @@ pub(crate) fn conversation_sidebar(
         back,
         workspace_control,
         invitations,
+        start_direct_message,
         palette,
         scroll,
     } = layout;
@@ -52,7 +54,8 @@ pub(crate) fn conversation_sidebar(
         .into_iter()
         .partition(|room| room.kind == RoomKind::Channel);
     let channel_count = channels.len();
-    let has_direct_messages = !direct_rooms.is_empty() || !direct_messages.is_empty();
+    let has_direct_messages =
+        !direct_rooms.is_empty() || !direct_messages.is_empty() || start_direct_message.is_some();
     let row = |index, scroll_index, room: Room| SidebarRoomRow {
         index,
         scroll_index,
@@ -187,10 +190,14 @@ pub(crate) fn conversation_sidebar(
                                 .mt(px(space::XL))
                                 .px(px(space::LG))
                                 .pb(px(space::SM))
+                                .flex()
+                                .items_center()
+                                .justify_between()
                                 .text_size(px(typography::SECTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette.nav_muted))
-                                .child("Direct messages"),
+                                .child("Direct messages")
+                                .children(start_direct_message),
                         )
                         .children(direct_rooms.into_iter().enumerate().map(|(index, room)| {
                             let index = channel_count + index;

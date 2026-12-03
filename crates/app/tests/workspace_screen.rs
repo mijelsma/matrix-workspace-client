@@ -23,8 +23,8 @@ use matrix_workspace_client::{
 };
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
-    AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount,
-    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
+    AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount, DirectChatError,
+    DirectChatFuture, HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
     HomeserverDiscoveryResult, InvitationError, InvitationFuture, InvitationResponse,
     LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
     Message, OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
@@ -2424,6 +2424,11 @@ fn keyboard_opens_a_joined_direct_conversation_without_a_channel_prefix(cx: &mut
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.press("tab", cx);
+        assert_eq!(
+            window.find_by_label("New direct message").focused(),
+            Some(true)
+        );
+        window.press("tab", cx);
         assert_eq!(window.find_by_label("Open Maya Chen").focused(), Some(true));
         window.press("enter", cx);
     })
@@ -2774,6 +2779,107 @@ fn launch_invitation() -> RoomInvitation {
     }
 }
 
+#[gpui_kit::test]
+fn opens_direct_chat_with_enter_and_preserves_the_channel_draft(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    for room in [
+        "!studio:example.org",
+        "!dm:example.org",
+        "!studio:example.org",
+    ] {
+        adapter
+            .history
+            .borrow_mut()
+            .push_back((room, Box::pin(async { Ok(RoomHistoryPage::default()) })));
+    }
+    let responses: [DirectChatFuture; 2] = [
+        Box::pin(async { Err(DirectChatError::RequestFailed) }),
+        Box::pin(async {
+            Ok(Room::new("!dm:example.org", "Maya Chen", "", 0, Vec::new())
+                .with_kind(matrix_workspace_core::RoomKind::Direct))
+        }),
+    ];
+    adapter.direct_chats.borrow_mut().extend(responses);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(composer, cx);
+        window.input("Keep this channel draft", cx);
+        window.click("new-direct-message", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Matrix user ID").focused(), Some(true));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("open-direct-chat-error").is_some());
+        assert!(adapter.direct_peers.borrow().is_empty());
+        window.input("@maya:example.org", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("open-direct-chat-error").label(),
+            Some("Could not open the conversation. Try again.")
+        );
+        window.click("cancel-direct-chat", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Keep this channel draft")
+        );
+        window.click("new-direct-message", cx);
+        window.render_frame(cx);
+        window.input("@maya:example.org", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("direct-message-user-id").is_none());
+        assert_eq!(window.find_by_label("Message Maya Chen").value(), Some(""));
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Keep this channel draft")
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        adapter.direct_peers.borrow().as_slice(),
+        &["@maya:example.org", "@maya:example.org"]
+    );
+}
+
 type FixtureRoomListFuture = Pin<Box<dyn Future<Output = Result<Vec<Room>, RoomDirectoryError>>>>;
 
 struct RoomRequests {
@@ -2785,6 +2891,8 @@ struct RoomRequests {
     invitations: RefCell<Vec<RoomInvitation>>,
     invitation_actions: RefCell<VecDeque<InvitationFuture>>,
     responded: RefCell<Vec<(String, InvitationResponse)>>,
+    direct_chats: RefCell<VecDeque<DirectChatFuture>>,
+    direct_peers: RefCell<Vec<String>>,
     expected_accounts: RefCell<Vec<AuthenticatedAccount>>,
 }
 
@@ -2849,6 +2957,14 @@ impl RoomAccess for RoomRequests {
             .pop_front()
             .expect("expected an invitation response")
     }
+    fn open_direct_chat(&self, account: AuthenticatedAccount, peer: String) -> DirectChatFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.direct_peers.borrow_mut().push(peer);
+        self.direct_chats
+            .borrow_mut()
+            .pop_front()
+            .expect("expected a direct chat")
+    }
 }
 
 fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> Rc<RoomRequests> {
@@ -2861,6 +2977,8 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         invitations: RefCell::default(),
         invitation_actions: RefCell::default(),
         responded: RefCell::default(),
+        direct_chats: RefCell::default(),
+        direct_peers: RefCell::default(),
         expected_accounts: RefCell::new(vec![authenticated_account()]),
     })
 }
