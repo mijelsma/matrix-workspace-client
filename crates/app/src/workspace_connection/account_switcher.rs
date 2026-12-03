@@ -150,7 +150,6 @@ impl WorkspaceConnection {
         let manages_account = self.managed_account().is_some();
         let has_profile = manages_account && self.profile.is_some();
         let has_devices = manages_account && self.devices.is_some();
-        let has_message_alerts = manages_account && self.message_alerts.is_some();
         let menu_focus = self.account_menu_focus.clone();
         Some(
             Button::new("workspace-account-menu")
@@ -188,13 +187,6 @@ impl WorkspaceConnection {
                             "Devices",
                             &connection,
                             Self::open_devices,
-                        ));
-                    }
-                    if has_message_alerts {
-                        menu = menu.item(account_dialog_item(
-                            "Notifications",
-                            &connection,
-                            Self::open_message_alerts,
                         ));
                     }
                     if manages_account {

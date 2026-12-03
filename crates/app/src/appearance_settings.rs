@@ -3,7 +3,6 @@ use std::rc::Rc;
 use gpui_kit::{
     Anchor, Context, IntoElement, Render, Subscription, Task, Window,
     component::{
-        Disableable as _,
         button::Button,
         menu::{DropdownMenu as _, PopupMenuItem},
     },
@@ -79,20 +78,20 @@ impl AppearanceSettings {
 impl Render for AppearanceSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.preference;
+        let pending = self.pending.is_some();
         let settings = cx.weak_entity();
         Button::new("workspace-appearance")
             .compact()
             .label(if self.save_failed {
-                "Appearance · Not saved"
+                format!("{} · Not saved", label(selected))
             } else {
-                "Appearance"
+                label(selected).to_owned()
             })
             .accessibility_label(if self.save_failed {
                 format!("Appearance: {}. Could not save preference", label(selected))
             } else {
                 format!("Appearance: {}", label(selected))
             })
-            .disabled(self.pending.is_some())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 AppearancePreference::OPTIONS.into_iter().fold(
                     menu.accessibility_label("Appearance"),
@@ -101,6 +100,7 @@ impl Render for AppearanceSettings {
                         menu.item(
                             PopupMenuItem::new(label(option))
                                 .checked(option == selected)
+                                .disabled(pending)
                                 .on_click(move |_, window, cx| {
                                     let _ = settings.update(cx, |settings, cx| {
                                         settings.select(option, window, cx);

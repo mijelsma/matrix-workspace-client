@@ -125,6 +125,8 @@ pub mod dimension {
     pub(crate) const WORKSPACE_MARK: f32 = 42.;
     pub(crate) const WORKSPACE_SEARCH_MAX_WIDTH: f32 = 560.;
     pub(crate) const WORKSPACE_TOP_BAR_ACTION: f32 = 26.;
+    pub(crate) const PREFERENCES_WIDTH: f32 = 680.;
+    pub(crate) const PREFERENCES_NAV_WIDTH: f32 = 168.;
     pub const RAIL_ICON: f32 = 20.;
     pub const SIDEBAR: f32 = 248.;
     pub const HEADER: f32 = 68.;

@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, Role, Subscription, Task, TestSupportExt as _, Window,
+    AnyElement, App, Context, Entity, IntoElement, Role, Task, TestSupportExt as _,
     component::{
-        ActiveTheme as _, Disableable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _,
         button::{Button, ButtonVariants as _},
     },
     div,
@@ -145,71 +145,47 @@ impl WorkspaceConnection {
         }
     }
 
-    pub(super) fn open_message_alerts(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.managed_account().cloned() else {
-            return;
-        };
-        let Some(alerts) = &self.message_alerts else {
-            return;
-        };
-        if alerts.operation.is_none() {
-            let permission = alerts.backend.refresh_permission();
-            cx.spawn(async move |connection, cx| {
-                permission.await;
-                let _ = connection.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
-        let connection = cx.entity();
-        let settings = cx.new(|cx| {
-            let observe = cx.observe_in(
-                &connection,
-                window,
-                |view: &mut AlertSettings, connection, window, cx| {
-                    if view.observe.is_some()
-                        && connection.read(cx).managed_account() != Some(&view.account)
-                    {
-                        view.observe = None;
-                        window.close_dialog(cx);
-                    } else {
-                        cx.notify();
-                    }
-                },
-            );
-            AlertSettings {
-                account,
-                connection,
-                observe: Some(observe),
-            }
-        });
-        window.open_dialog(cx, move |dialog, window, _| {
-            let closing = settings.clone();
-            dialog
-                .title("Notifications")
-                .max_w(window.viewport_size().width - px(space::XL))
-                .on_close(move |_, _, cx| closing.update(cx, |settings, _| settings.observe = None))
-                .child(settings.clone())
-        });
-    }
-}
-
-struct AlertSettings {
-    account: AuthenticatedAccount,
-    connection: Entity<WorkspaceConnection>,
-    observe: Option<Subscription>,
-}
-
-impl Render for AlertSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = color::for_dark_mode(cx.theme().is_dark());
+    pub(crate) fn refresh_message_alert_permission(&self, cx: &mut Context<Self>) {
         let Some(alerts) = self
-            .connection
+            .message_alerts
+            .as_ref()
+            .filter(|alerts| self.managed_account().is_some() && alerts.operation.is_none())
+        else {
+            return;
+        };
+        let permission = alerts.backend.refresh_permission();
+        cx.spawn(async move |connection, cx| {
+            permission.await;
+            let _ = connection.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    pub(crate) fn message_alert_settings(
+        connection: Option<&Entity<Self>>,
+        cx: &App,
+    ) -> AnyElement {
+        let palette = color::for_dark_mode(cx.theme().is_dark());
+        let Some((connection, account)) = connection.and_then(|connection| {
+            connection
+                .read(cx)
+                .managed_account()
+                .cloned()
+                .map(|account| (connection, account))
+        }) else {
+            return div()
+                .child("Sign in to a Matrix account to manage its alerts.")
+                .into_any_element();
+        };
+        let Some(alerts) = connection
             .read(cx)
             .message_alerts
             .as_ref()
-            .filter(|alerts| alerts.account.as_ref() == Some(&self.account))
+            .filter(|alerts| alerts.account.as_ref() == Some(&account))
         else {
-            return div().into_any_element();
+            return div()
+                .child("Notifications are unavailable here.")
+                .into_any_element();
         };
         let permission = alerts.backend.permission();
         let enabled = alerts.enabled == Some(true);
@@ -242,8 +218,9 @@ impl Render for AlertSettings {
         let retry = alerts.enabled.is_none();
         let resume = enabled && permission == MessageAlertPermission::Requestable;
         let turn_on = resume || !enabled;
-        let stop = self.connection.clone();
-        let connection = self.connection.clone();
+        let stop = connection.clone();
+        let connection = connection.clone();
+        let stop_account = account.clone();
         let button = Button::new("toggle-message-alerts")
             .primary()
             .label(if retry {
@@ -258,6 +235,9 @@ impl Render for AlertSettings {
             .disabled(working || (!retry && !enabled && unavailable))
             .on_click(move |_, _, cx| {
                 connection.update(cx, |connection, cx| {
+                    if connection.managed_account() != Some(&account) {
+                        return;
+                    }
                     if retry {
                         connection.load_message_alerts(cx);
                     } else {
@@ -265,16 +245,47 @@ impl Render for AlertSettings {
                     }
                 })
             });
-        div().id("message-alert-settings").test_support().flex().flex_col().gap(px(space::MD))
+        let disable = resume.then(|| {
+            Button::new("disable-message-alerts")
+                .outline()
+                .label("Turn off alerts")
+                .disabled(working)
+                .on_click(move |_, _, cx| {
+                    stop.update(cx, |connection, cx| {
+                        if connection.managed_account() == Some(&stop_account) {
+                            connection.change_message_alerts(false, cx);
+                        }
+                    })
+                })
+        });
+        div()
+            .id("message-alert-settings")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(space::MD))
             .text_size(px(typography::BODY))
-            .child("Alerts appear while this workspace is open. They only say that a new Matrix message arrived.")
-            .child(div().id("message-alert-setting-status").test_support().role(Role::Status)
-                .aria_label(status).text_color(rgb(palette.text_muted)).child(status))
-            .child(div().flex().justify_end().gap(px(space::SM)).children(resume.then(|| {
-                Button::new("disable-message-alerts").outline().label("Turn off alerts")
-                    .disabled(working)
-                    .on_click(move |_, _, cx| stop.update(cx, |connection, cx| connection.change_message_alerts(false, cx)))
-            })).child(button))
+            .child(
+                "Alerts say only that a new Matrix message arrived while this workspace is open.",
+            )
+            .child(
+                div()
+                    .id("message-alert-setting-status")
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label(status)
+                    .text_color(rgb(palette.text_muted))
+                    .child(status),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(space::SM))
+                    .children(disable)
+                    .child(button),
+            )
             .into_any_element()
     }
 }

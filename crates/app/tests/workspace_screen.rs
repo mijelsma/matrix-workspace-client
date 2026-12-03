@@ -10,16 +10,16 @@ use std::{
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, ElementInputHandler, Point,
-    ScrollDelta, TestAppContext, WindowBounds, WindowOptions,
+    AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, ElementInputHandler, KeyBinding,
+    Point, ScrollDelta, TestAppContext, WindowBounds, WindowOptions,
     base::TextSelection,
     component::input::Copy,
     point, px, size,
     test::{TestInput, TestQueryExt as _, TestWindowExt as _},
 };
 use matrix_workspace_client::{
-    AccountSessionServices, ComponentGallery, WorkspacePresentation, WorkspaceScreen,
-    WorkspaceStatus, demo_presentation,
+    AccountSessionServices, ComponentGallery, OpenPreferences, WorkspacePresentation,
+    WorkspaceScreen, WorkspaceStatus, demo_presentation,
 };
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDevice, AccountDevices, AccountDirectory, AccountProfile,
@@ -189,6 +189,9 @@ fn switches_channels_with_tab_enter_and_space(cx: &mut TestAppContext) {
         assert_eq!(window.find("rail-dms").focused(), Some(true));
         window.press("tab", cx);
         window.render_frame(cx);
+        assert_eq!(window.find("workspace-preferences").focused(), Some(true));
+        window.press("tab", cx);
+        window.render_frame(cx);
         assert_eq!(
             window.find("workspace-conversation-search").focused(),
             Some(true)
@@ -232,7 +235,8 @@ fn preview_shows_synthetic_conversations_without_any_matrix_controls(cx: &mut Te
         window.render_frame(cx);
         assert_eq!(window.find_all(("status-banner", 0usize)).len(), 1);
         assert_eq!(window.find_all("timeline").len(), 1);
-        assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
+        assert!(window.try_find("workspace-appearance").is_none());
+        window.find_by_label("Preferences");
         assert!(window.find_all("homeserver-connection").is_empty());
         assert!(window.find_all("account-session").is_empty());
         window.click(("room", 1usize), cx);
@@ -258,7 +262,7 @@ fn connects_and_signs_in_with_no_channels(cx: &mut TestAppContext) {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find_all_by_label("No channels to show").len(), 1);
-            assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
+            assert!(window.try_find("workspace-appearance").is_none());
             assert!(window.find_all(("status-banner", 0usize)).is_empty());
             assert!(window.find_all("message-composer").is_empty());
             assert!(window.find_all("open-channel-navigation").is_empty());
@@ -480,6 +484,8 @@ fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
         window.press("tab", cx);
         assert_eq!(window.find("rail-dms").focused(), Some(true));
         window.press("tab", cx);
+        assert_eq!(window.find("workspace-preferences").focused(), Some(true));
+        window.press("tab", cx);
         assert_eq!(
             window.find("workspace-conversation-search").focused(),
             Some(true)
@@ -610,18 +616,50 @@ fn isolates_multiline_drafts_and_undo_across_channels(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn keyboard_appearance_choice_is_restored_in_a_new_window(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    };
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.bind_keys([KeyBinding::new(shortcut, OpenPreferences, None)]);
+    });
     let store = Rc::new(TestAppearanceStore::default());
     let window = open_test_workspace(cx, 620., demo_presentation(), store.clone());
 
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        window.press("tab", cx);
-        window.press("tab", cx);
+        let composer = window
+            .find_by_label("Message #general")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(composer, cx);
+        window.input("A draft survives settings", cx);
+        window.press(shortcut, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
         assert_eq!(
-            window.find("header-conversation-search").focused(),
+            window.find("preferences-category-appearance").focused(),
             Some(true)
         );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("preferences-back").focused(), Some(true));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("preferences-category-appearance").focused(),
+            Some(true)
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
         window.press("tab", cx);
         assert_eq!(
             window.find_by_label("Appearance: System").focused(),
@@ -635,6 +673,23 @@ fn keyboard_appearance_choice_is_restored_in_a_new_window(cx: &mut TestAppContex
         }
         window.press("enter", cx);
     })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("preferences-content").is_none());
+        assert_eq!(
+            window.find_by_label("Message #general").value(),
+            Some("A draft survives settings")
+        );
+        assert_eq!(
+            window.find_by_label("Message #general").focused(),
+            Some(true)
+        );
+    })
     .expect("the appearance menu should be operable by keyboard");
     cx.run_until_parked();
 
@@ -642,10 +697,16 @@ fn keyboard_appearance_choice_is_restored_in_a_new_window(cx: &mut TestAppContex
     cx.update_window(window, |_, window, _| window.remove_window())
         .expect("close the first workspace before testing restart");
     let reopened = open_test_workspace(cx, 1180., demo_presentation(), store);
+    cx.run_until_parked();
     cx.update_window(reopened, |_, window, cx| {
         window.render_frame(cx);
         assert!(cx.theme().is_dark());
+        window.click("workspace-preferences", cx);
+        window.render_frame(cx);
         assert_eq!(window.find_all_by_label("Appearance: Dark").len(), 1);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("workspace-preferences").focused(), Some(true));
     })
     .expect("a new workspace should restore the saved mode");
 }
@@ -661,10 +722,15 @@ fn keeps_the_selected_mode_when_saving_fails_and_allows_retry(cx: &mut TestAppCo
     let window = open_test_workspace(cx, 620., demo_presentation(), store.clone());
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
+        window.click("open-channel-navigation", cx);
+        window.render_frame(cx);
+        window.click("workspace-preferences", cx);
+        window.render_frame(cx);
+        window.click("preferences-category-appearance", cx);
+        window.render_frame(cx);
         assert_eq!(window.find_all_by_label("Appearance: System").len(), 1);
         window.press("tab", cx);
-        window.press("tab", cx);
-        window.press("tab", cx);
+        assert_eq!(window.find("workspace-appearance").focused(), Some(true));
         window.press("enter", cx);
         window.render_frame(cx);
         for _ in AppearancePreference::OPTIONS {
@@ -4912,6 +4978,12 @@ fn choose_account_action(label: &str, window: &mut gpui_kit::Window, cx: &mut gp
     window.click(item, cx);
 }
 
+fn open_notification_preferences(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    window.click("workspace-preferences", cx);
+    window.render_frame(cx);
+    window.click("preferences-category-notifications", cx);
+}
+
 #[gpui_kit::test]
 fn browser_alert_settings_require_permission_and_account_opt_in(cx: &mut TestAppContext) {
     use matrix_workspace_core::{
@@ -4993,7 +5065,7 @@ fn browser_alert_settings_require_permission_and_account_opt_in(cx: &mut TestApp
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        choose_account_action("Notifications", window, cx);
+        open_notification_preferences(window, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -5019,7 +5091,7 @@ fn browser_alert_settings_require_permission_and_account_opt_in(cx: &mut TestApp
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        choose_account_action("Notifications", window, cx);
+        open_notification_preferences(window, cx);
     })
     .unwrap();
     cx.run_until_parked();

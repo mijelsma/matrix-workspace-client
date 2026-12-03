@@ -21,12 +21,14 @@ mod workspace_assets;
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use gpui_kit::{AppContext as _, WindowOptions};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, KeyBinding, WindowOptions};
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{Bounds, Point, WindowBounds, px, size};
 #[cfg(not(target_family = "wasm"))]
 use matrix_workspace_client::ComponentGallery;
-use matrix_workspace_client::{AccountSessionServices, WorkspacePresentation, WorkspaceScreen};
+use matrix_workspace_client::{
+    AccountSessionServices, OpenPreferences, WorkspacePresentation, WorkspaceScreen,
+};
 use matrix_workspace_core::WorkspaceSnapshot;
 use matrix_workspace_matrix::{MatrixAccountSession, MatrixHomeserverDiscovery};
 
@@ -64,6 +66,15 @@ fn run(launch: LaunchOptions) {
             #[cfg(target_family = "wasm")]
             load_web_fonts(cx);
             gpui_kit::init(cx);
+            cx.bind_keys([KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-,"
+                } else {
+                    "ctrl-,"
+                },
+                OpenPreferences,
+                None,
+            )]);
             #[cfg(target_os = "macos")]
             macos_updates::configure_menu(cx);
             #[cfg(target_family = "wasm")]
@@ -82,10 +93,11 @@ fn run(launch: LaunchOptions) {
                 }
                 RunMode::Preview => {
                     let appearance_store = Rc::new(AppearanceStore::new(cx));
-                    gpui_kit::open_window(window_options, cx, |window, cx| {
+                    let workspace = gpui_kit::open_window(window_options, cx, |window, cx| {
                         cx.new(|cx| WorkspaceScreen::preview(appearance_store, window, cx))
                     })
                     .expect("failed to open the workspace preview");
+                    connect_preferences_menu(workspace, cx);
                 }
                 RunMode::Workspace => {
                     let account_session = Rc::new(MatrixAccountSession::default());
@@ -95,7 +107,7 @@ fn run(launch: LaunchOptions) {
                     let appearance_store = Rc::new(AppearanceStore::new(cx));
                     let workspace = WorkspaceSnapshot::new("Matrix Workspace", Vec::new(), None)
                         .expect("an empty workspace is valid");
-                    gpui_kit::open_window(window_options, cx, |window, cx| {
+                    let opened = gpui_kit::open_window(window_options, cx, |window, cx| {
                         cx.new(|cx| {
                             let services = AccountSessionServices::new(
                                 account_session.clone(),
@@ -130,10 +142,33 @@ fn run(launch: LaunchOptions) {
                         })
                     })
                     .expect("failed to open the workspace");
+                    connect_preferences_menu(opened, cx);
                 }
             }
             cx.activate(true);
         });
+}
+
+fn connect_preferences_menu(
+    (window, screen): (AnyWindowHandle, Entity<WorkspaceScreen>),
+    cx: &mut App,
+) {
+    // The native menu also needs a dispatch target before any control has focus.
+    let screen = screen.downgrade();
+    cx.on_action(move |_: &OpenPreferences, cx| {
+        let screen = screen.clone();
+        // The window can still be borrowed by the menu or key dispatch.
+        cx.defer(move |cx| {
+            if cx
+                .active_window()
+                .is_some_and(|active| active.window_id() == window.window_id())
+            {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = screen.update(cx, |screen, cx| screen.open_preferences(window, cx));
+                });
+            }
+        });
+    });
 }
 
 #[cfg(target_family = "wasm")]

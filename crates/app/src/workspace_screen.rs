@@ -15,6 +15,7 @@ mod message_delivery;
 mod message_edit_dialog;
 mod message_reactions;
 mod message_reply;
+mod preferences;
 mod read_progress;
 mod room_history;
 mod room_invitations;
@@ -60,6 +61,7 @@ use crate::{
 };
 use conversation_finder::ConversationFinderTrigger;
 use live_rooms::LiveRooms;
+pub use preferences::OpenPreferences;
 use space_navigation::SpaceNavigation;
 use timeline_layout::TimelineRowLayout;
 
@@ -80,6 +82,7 @@ pub struct WorkspaceScreen {
     space_navigation: SpaceNavigation,
     conversation_finder_focus: FocusHandle,
     top_bar_search_focus: FocusHandle,
+    preferences_focus: FocusHandle,
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
     timeline_focus: FocusHandle,
     composer: Entity<TextareaState>,
@@ -213,6 +216,7 @@ impl WorkspaceScreen {
             space_navigation: SpaceNavigation::default(),
             conversation_finder_focus: cx.focus_handle(),
             top_bar_search_focus: cx.focus_handle(),
+            preferences_focus: cx.focus_handle(),
             composer,
             composer_reply_to: None,
             drafts: ConversationDrafts::default(),
@@ -712,6 +716,7 @@ impl Render for WorkspaceScreen {
                         back,
                         workspace_control: sidebar_workspace,
                         account_control: sidebar_account,
+                        preferences: Some(self.preferences_trigger(nav_button, cx)),
                         search: sidebar_search,
                         invitations,
                         start_direct_message,
@@ -737,7 +742,6 @@ impl Render for WorkspaceScreen {
                         is_narrow,
                         navigation_control,
                         compact_search,
-                        Some(self.appearance.clone().into_any_element()),
                         palette,
                     ))
                     .children(
@@ -787,6 +791,10 @@ impl Render for WorkspaceScreen {
 
         div()
             .id("workspace-shell")
+            .on_action(cx.listener(|screen, _: &OpenPreferences, window, cx| {
+                cx.stop_propagation();
+                screen.open_preferences(window, cx);
+            }))
             .on_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
                 if screen.narrow_navigation.is_open && event.keystroke.key == "escape" {
                     cx.stop_propagation();

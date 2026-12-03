@@ -21,6 +21,7 @@ pub(crate) struct SidebarLayout {
     pub(crate) back: Option<AnyElement>,
     pub(crate) workspace_control: Option<AnyElement>,
     pub(crate) account_control: Option<AnyElement>,
+    pub(crate) preferences: Option<AnyElement>,
     pub(crate) search: Option<AnyElement>,
     pub(crate) invitations: Vec<AnyElement>,
     pub(crate) start_direct_message: Option<AnyElement>,
@@ -45,6 +46,7 @@ pub(crate) fn conversation_sidebar(
         back,
         workspace_control,
         account_control,
+        preferences,
         search,
         invitations,
         start_direct_message,
@@ -159,6 +161,7 @@ pub(crate) fn conversation_sidebar(
                         .flex_shrink_0()
                         .items_center()
                         .gap(px(space::SM))
+                        .children(preferences)
                         .children(account_control)
                         .children(back),
                 ),

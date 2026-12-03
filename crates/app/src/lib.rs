@@ -18,4 +18,4 @@ pub use account_session_services::AccountSessionServices;
 pub use component_gallery::ComponentGallery;
 pub use demo::demo_presentation;
 pub use presentation::{DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus};
-pub use workspace_screen::WorkspaceScreen;
+pub use workspace_screen::{OpenPreferences, WorkspaceScreen};

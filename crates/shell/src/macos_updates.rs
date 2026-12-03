@@ -3,11 +3,15 @@ use std::cell::RefCell;
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 use gpui_updater_core::{DriverEvent, DriverEvents, UpdateDriver as _};
 use gpui_updater_sparkle::{SparkleDriver, SparkleOptions};
+use matrix_workspace_client::OpenPreferences;
 
 actions!(macos_application, [CheckForUpdates, Quit]);
 
 pub(crate) fn configure_menu(cx: &mut App) {
-    let mut items = Vec::new();
+    let mut items = vec![
+        MenuItem::action("Preferences…", OpenPreferences),
+        MenuItem::separator(),
+    ];
     match SparkleDriver::load(SparkleOptions::new()) {
         Ok(Some(mut updater)) => {
             updater.start(DriverEvents::new(|event| {
@@ -30,6 +34,6 @@ pub(crate) fn configure_menu(cx: &mut App) {
     }
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-    items.push(MenuItem::action("Quit Matrix Workspace Client", Quit));
-    cx.set_menus([Menu::new("Matrix Workspace Client").items(items)]);
+    items.push(MenuItem::action("Quit Summit", Quit));
+    cx.set_menus([Menu::new("Summit").items(items)]);
 }
