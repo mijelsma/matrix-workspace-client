@@ -205,6 +205,7 @@ impl Render for ComponentGallery {
                         SidebarLayout {
                             back: None,
                             workspace_control: None,
+                            account_control: None,
                             search: None,
                             invitations: Vec::new(),
                             start_direct_message: None,

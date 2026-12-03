@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Task, Window,
+    assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _,
         button::{Button, ButtonCustomVariant, ButtonVariants as _},
@@ -23,6 +24,7 @@ type OpenAccountSignIn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(super) struct AccountSwitcher {
     directory: Rc<dyn AccountDirectory>,
+    focus: FocusHandle,
     choices: Option<Result<Vec<AuthenticatedAccount>, SessionRestoreError>>,
     loading: Option<Task<()>>,
     switching: Option<Task<()>>,
@@ -31,9 +33,10 @@ pub(super) struct AccountSwitcher {
 }
 
 impl AccountSwitcher {
-    pub(super) fn new(directory: Rc<dyn AccountDirectory>) -> Self {
+    pub(super) fn new(directory: Rc<dyn AccountDirectory>, focus: FocusHandle) -> Self {
         Self {
             directory,
+            focus,
             choices: None,
             loading: None,
             switching: None,
@@ -48,52 +51,40 @@ impl AccountSwitcher {
 }
 
 impl WorkspaceConnection {
-    pub(crate) fn account_menu(
+    fn account_transition_in_progress(&self) -> bool {
+        self.sign_in_request.is_some()
+            || self.sign_out_request.is_some()
+            || self.account_session_state == AccountSessionState::Restoring
+            || self
+                .account_switcher
+                .as_ref()
+                .is_some_and(AccountSwitcher::busy)
+    }
+
+    pub(crate) fn workspace_switcher(
         &self,
         connection: Entity<Self>,
-        label: String,
+        trigger: Button,
         add_account: OpenAccountSignIn,
-        nav_button: ButtonCustomVariant,
     ) -> Option<AnyElement> {
-        let switcher = self.account_switcher.as_ref();
+        let switcher = self.account_switcher.as_ref()?;
         let active = self.authenticated_account().cloned();
-        if active.is_none() && switcher.is_none() {
-            return None;
-        }
-        let has_directory = switcher.is_some();
-        let choices = switcher.and_then(|switcher| switcher.choices.clone());
-        let manages_account = self.managed_account().is_some();
-        let has_profile = manages_account && self.profile.is_some();
-        let has_devices = manages_account && self.devices.is_some();
-        let has_message_alerts = manages_account && self.message_alerts.is_some();
-        let switching = switcher.is_some_and(AccountSwitcher::busy);
-        let activation_failed = switcher.is_some_and(|switcher| switcher.activation_failed);
-        let menu_focus = self.account_menu_focus.clone();
-        let busy = switching
-            || self.sign_in_request.is_some()
-            || self.sign_out_request.is_some()
-            || self.account_session_state == AccountSessionState::Restoring;
+        let choices = switcher.choices.clone();
+        let menu_focus = switcher.focus.clone();
+        let busy = self.account_transition_in_progress() || self.suspended_account.is_some();
         Some(
-            Button::new("workspace-account-menu")
-                .compact()
-                .custom(nav_button)
-                .track_focus(&self.account_menu_focus)
-                .label(if switching {
-                    "Switching account…".into()
-                } else if activation_failed {
-                    "Could not switch account".into()
+            trigger
+                .track_focus(&switcher.focus)
+                .accessibility_label(if switcher.busy() {
+                    "Switching workspace…"
                 } else {
-                    format!("{label} ▾")
+                    "Switch workspace"
                 })
-                .accessibility_label(if activation_failed {
-                    "Matrix accounts. Could not open that Matrix account"
-                } else {
-                    "Matrix accounts"
-                })
+                .tooltip("Switch workspace")
                 .disabled(busy)
                 .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, _| {
                     let mut menu = menu
-                        .accessibility_label("Matrix accounts")
+                        .accessibility_label("Workspaces")
                         .action_context(menu_focus.clone())
                         .max_w(window.viewport_size().width - px(space::XL + space::LG));
                     if let Some(account) = &active
@@ -129,11 +120,56 @@ impl WorkspaceConnection {
                                 ),
                             );
                         }
-                        None if has_directory => {
+                        None => {
                             menu = menu
                                 .item(PopupMenuItem::new("Loading saved accounts").disabled(true));
                         }
-                        None => {}
+                    }
+                    let add_account = add_account.clone();
+                    menu.item(
+                        PopupMenuItem::new("Add workspace")
+                            .icon(IconName::Plus)
+                            .on_click(move |_, window: &mut Window, cx: &mut App| {
+                                add_account(window, cx)
+                            }),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn account_menu(
+        &self,
+        connection: Entity<Self>,
+        nav_button: ButtonCustomVariant,
+    ) -> Option<AnyElement> {
+        let active = self.authenticated_account().cloned();
+        if active.is_none() && self.account_switcher.is_none() {
+            return None;
+        }
+        let manages_account = self.managed_account().is_some();
+        let has_profile = manages_account && self.profile.is_some();
+        let has_devices = manages_account && self.devices.is_some();
+        let has_message_alerts = manages_account && self.message_alerts.is_some();
+        let menu_focus = self.account_menu_focus.clone();
+        Some(
+            Button::new("workspace-account-menu")
+                .compact()
+                .custom(nav_button)
+                .icon(IconName::User)
+                .track_focus(&self.account_menu_focus)
+                .accessibility_label("Matrix account settings")
+                .tooltip("Matrix account settings")
+                .disabled(self.account_transition_in_progress())
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, _| {
+                    let mut menu = menu
+                        .accessibility_label("Matrix account settings")
+                        .action_context(menu_focus.clone())
+                        .max_w(window.viewport_size().width - px(space::XL + space::LG));
+                    if let Some(account) = &active {
+                        menu = menu
+                            .item(account_choice(account).disabled(true))
+                            .separator();
                     }
                     if has_profile {
                         menu = menu.item(account_dialog_item(
@@ -160,14 +196,6 @@ impl WorkspaceConnection {
                             &connection,
                             Self::open_message_alerts,
                         ));
-                    }
-                    if has_directory {
-                        let add_account = add_account.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new("Sign in to another homeserver").on_click(
-                                move |_, window: &mut Window, cx: &mut App| add_account(window, cx),
-                            ),
-                        );
                     }
                     if manages_account {
                         let connection = connection.clone();
@@ -204,15 +232,15 @@ impl WorkspaceConnection {
     }
 
     fn activate_saved_account(&mut self, account: AuthenticatedAccount, cx: &mut Context<Self>) {
-        if self.authenticated_account() == Some(&account) {
+        if self.authenticated_account() == Some(&account)
+            || self.suspended_account.is_some()
+            || self.account_transition_in_progress()
+        {
             return;
         }
         let Some(switcher) = &mut self.account_switcher else {
             return;
         };
-        if switcher.busy() || self.sign_in_request.is_some() || self.sign_out_request.is_some() {
-            return;
-        }
         switcher.activation_failed = false;
         let activate = switcher.directory.activate_account(account);
         switcher.switching = Some(cx.spawn(async move |connection, cx| {
@@ -239,19 +267,13 @@ impl WorkspaceConnection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .account_switcher
-            .as_ref()
-            .is_none_or(AccountSwitcher::busy)
-            || self.sign_in_request.is_some()
-            || self.sign_out_request.is_some()
-            || self.account_session_state == AccountSessionState::Restoring
+        if self.account_switcher.is_none()
+            || self.suspended_account.is_some()
+            || self.account_transition_in_progress()
         {
             return;
         }
-        if self.suspended_account.is_none()
-            && let Some(account) = self.authenticated_account().cloned()
-        {
+        if let Some(account) = self.authenticated_account().cloned() {
             self.suspended_account = Some(account);
             self.cancel_sign_in();
             self.homeserver_state = HomeserverConnectionState::Idle;
@@ -259,7 +281,7 @@ impl WorkspaceConnection {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         if let Some(switcher) = &mut self.account_switcher {
-            switcher.return_focus = return_focus.or_else(|| Some(self.account_menu_focus.clone()));
+            switcher.return_focus = return_focus.or_else(|| Some(switcher.focus.clone()));
             switcher.activation_failed = false;
         }
         let input_focus = self.homeserver_input.read(cx).focus_handle(cx);

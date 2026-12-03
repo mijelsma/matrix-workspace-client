@@ -122,6 +122,7 @@ pub mod dimension {
     pub(crate) const MESSAGE_CONTINUATION_MIN: f32 = 33.;
     pub(crate) const READ_STATUS_HEIGHT: f32 = 34.;
     pub const WORKSPACE_RAIL: f32 = 64.;
+    pub(crate) const WORKSPACE_MARK: f32 = 42.;
     pub const RAIL_ICON: f32 = 20.;
     pub const SIDEBAR: f32 = 248.;
     pub const HEADER: f32 = 68.;

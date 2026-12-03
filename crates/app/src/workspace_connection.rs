@@ -134,7 +134,8 @@ impl WorkspaceConnection {
             local_matrix_data,
             sign_in_request: None,
             sign_in_request_id: 0,
-            account_switcher: account_directory.map(AccountSwitcher::new),
+            account_switcher: account_directory
+                .map(|directory| AccountSwitcher::new(directory, cx.focus_handle())),
             account_menu_focus: cx.focus_handle(),
             profile,
             devices,
@@ -362,6 +363,11 @@ impl WorkspaceConnection {
     }
 
     fn password_homeserver(&self) -> Option<&str> {
+        // Adding a workspace uses the browser when the homeserver offers SSO.
+        // Password-only homeservers still provide their supported sign-in path.
+        if self.suspended_account.is_some() && self.sso_methods().is_some() {
+            return None;
+        }
         match &self.homeserver_state {
             HomeserverConnectionState::Available(result)
                 if result

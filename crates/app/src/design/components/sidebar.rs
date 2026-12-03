@@ -20,6 +20,7 @@ pub type SelectRoom = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub(crate) struct SidebarLayout {
     pub(crate) back: Option<AnyElement>,
     pub(crate) workspace_control: Option<AnyElement>,
+    pub(crate) account_control: Option<AnyElement>,
     pub(crate) search: Option<AnyElement>,
     pub(crate) invitations: Vec<AnyElement>,
     pub(crate) start_direct_message: Option<AnyElement>,
@@ -43,6 +44,7 @@ pub(crate) fn conversation_sidebar(
     let SidebarLayout {
         back,
         workspace_control,
+        account_control,
         search,
         invitations,
         start_direct_message,
@@ -150,7 +152,15 @@ pub(crate) fn conversation_sidebar(
                         }))
                         .into_any_element()
                 }))
-                .children(back),
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(space::SM))
+                        .children(account_control)
+                        .children(back),
+                ),
         )
         .children(navigation.map(|navigation| {
             div()

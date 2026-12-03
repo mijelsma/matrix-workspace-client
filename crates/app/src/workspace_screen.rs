@@ -25,7 +25,7 @@ mod typing_presence;
 use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Icon,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     input::{InputEvent, TextareaState},
 };
@@ -50,7 +50,7 @@ use crate::{
             SidebarDestination, SidebarLayout, SidebarNavigation, WorkspaceEmptyState,
             WorkspaceHeading, composer, conversation_sidebar, message_body_width, message_row,
             status_banner, timeline_date, unread_divider, workspace_empty_state, workspace_header,
-            workspace_rail,
+            workspace_mark, workspace_rail,
         },
         tokens::{breakpoint, color, dimension, typography},
     },
@@ -542,15 +542,52 @@ impl Render for WorkspaceScreen {
                 }
             });
         });
+        let unread_count = if show_conversations {
+            self.workspace.total_unread_count()
+        } else {
+            0
+        };
         let account_menu = self.connection.as_ref().and_then(|connection| {
-            connection.read(cx).account_menu(
-                connection.clone(),
-                workspace_name.clone(),
-                add_account.clone(),
-                nav_button,
-            )
+            connection
+                .read(cx)
+                .account_menu(connection.clone(), nav_button)
         });
-        let has_accounts = account_menu.is_some();
+        let workspace_switcher = self.connection.as_ref().and_then(|connection| {
+            let button = Button::new("workspace-switcher")
+                .compact()
+                .custom(nav_button);
+            let trigger = if is_wide {
+                button
+                    .size(px(dimension::WORKSPACE_MARK + 4.))
+                    .p_0()
+                    .child(workspace_mark(&workspace_name, unread_count, palette))
+            } else {
+                button
+                    .min_w_0()
+                    .flex_shrink_1()
+                    .child(div().min_w_0().truncate().child(workspace_name.clone()))
+                    .child(Icon::new(IconName::ChevronDown).size(px(typography::SECTION)))
+            };
+            connection
+                .read(cx)
+                .workspace_switcher(connection.clone(), trigger, add_account)
+        });
+        let has_accounts = account_menu.is_some() || workspace_switcher.is_some();
+        let (rail_account, sidebar_account) = if is_wide {
+            (account_menu, None)
+        } else {
+            (None, account_menu)
+        };
+        let (rail_workspace, sidebar_workspace) = if is_wide {
+            (
+                Some(workspace_switcher.unwrap_or_else(|| {
+                    workspace_mark(&workspace_name, unread_count, palette).into_any_element()
+                })),
+                None,
+            )
+        } else {
+            (None, workspace_switcher)
+        };
         let invitations = self.invitation_rows(palette, cx);
         let destination = self.sidebar_destination;
         let spaces = (destination == SidebarDestination::Home)
@@ -623,13 +660,10 @@ impl Render for WorkspaceScreen {
                 subtitle: self.workspace_subtitle.clone(),
             },
         };
-        let (rooms, unread_count) = if show_conversations {
-            (
-                self.workspace.rooms().to_vec(),
-                self.workspace.total_unread_count(),
-            )
+        let rooms = if show_conversations {
+            self.workspace.rooms().to_vec()
         } else {
-            (Vec::new(), 0)
+            Vec::new()
         };
         let entity = cx.entity();
         let on_select: SelectRoom = Rc::new(move |room_id, window, cx| {
@@ -662,19 +696,11 @@ impl Render for WorkspaceScreen {
             .overflow_hidden()
             .bg(rgb(palette.surface))
             .text_color(rgb(palette.text))
-            .when(is_wide, |shell| {
+            .when_some(rail_workspace, |shell, workspace| {
                 shell.child(workspace_rail(
-                    workspace_name.clone(),
-                    unread_count,
                     palette,
-                    has_accounts.then(|| {
-                        Button::new("workspace-account-add")
-                            .custom(nav_button)
-                            .icon(IconName::Plus)
-                            .accessibility_label("Add Matrix account")
-                            .on_click(move |_, window, cx| add_account(window, cx))
-                            .into_any_element()
-                    }),
+                    workspace,
+                    rail_account,
                     rail_navigation,
                 ))
             })
@@ -688,7 +714,8 @@ impl Render for WorkspaceScreen {
                     on_select,
                     SidebarLayout {
                         back,
-                        workspace_control: account_menu,
+                        workspace_control: sidebar_workspace,
+                        account_control: sidebar_account,
                         search: sidebar_search,
                         invitations,
                         start_direct_message,

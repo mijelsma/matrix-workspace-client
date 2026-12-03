@@ -1385,12 +1385,15 @@ fn advertises_and_cancels_sso_then_allows_a_fresh_attempt(cx: &mut TestAppContex
         cx.update(gpui_kit::init);
         let cancelled = Rc::new(Cell::new(false));
         let signal = DropSignal(cancelled.clone());
+        let new_account =
+            AuthenticatedAccount::new("@bob:second.test".into(), "https://second.test/".into());
+        let signed_in = new_account.clone();
         let attempts: [SsoSignInFuture; 2] = [
             Box::pin(async move {
                 let _signal = signal;
                 pending().await
             }),
-            Box::pin(async { Ok(SsoSignInOutcome::Authenticated(authenticated_account())) }),
+            Box::pin(async { Ok(SsoSignInOutcome::Authenticated(signed_in)) }),
         ];
         let adapter = Rc::new(SsoFixture {
             attempts: RefCell::new(attempts.into_iter().collect()),
@@ -1404,21 +1407,29 @@ fn advertises_and_cancels_sso_then_allows_a_fresh_attempt(cx: &mut TestAppContex
             "https://matrix.example.org/".into(),
             vec!["v1.11".into()],
         )
-        .with_sign_in_capabilities(SignInCapabilities::new(false, true, providers, false));
+        .with_sign_in_capabilities(SignInCapabilities::new(named, true, providers, false));
         let (window, _) = cx.update(|cx| {
             gpui_kit::open_window(window_options(width, 780.), cx, |window, cx| {
                 cx.new(|cx| {
+                    let mut services = AccountSessionServices::new(
+                        fixed_authenticator(Ok(authenticated_account())),
+                        fixed_session_restorer(Ok(named.then(authenticated_account))),
+                        no_session_sign_out(),
+                        no_local_matrix_data(),
+                        None,
+                        Some(adapter.clone()),
+                    );
+                    if named {
+                        services =
+                            services.with_account_directory(Rc::new(FixtureAccountDirectory {
+                                accounts: vec![authenticated_account()],
+                                fail_next: Cell::new(false),
+                            }));
+                    }
                     WorkspaceScreen::new(
                         demo_presentation(),
                         fixed_discovery(Ok(discovery)),
-                        AccountSessionServices::new(
-                            fixed_authenticator(Ok(authenticated_account())),
-                            no_session_restorer(),
-                            no_session_sign_out(),
-                            no_local_matrix_data(),
-                            None,
-                            Some(adapter.clone()),
-                        ),
+                        services,
                         Rc::new(TestAppearanceStore::default()),
                         window,
                         cx,
@@ -1430,6 +1441,18 @@ fn advertises_and_cancels_sso_then_allows_a_fresh_attempt(cx: &mut TestAppContex
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
+            if named {
+                assert!(window.try_find("homeserver-check").is_none());
+                open_account_picker(window, cx);
+                let add = window
+                    .find_by_label("Add workspace")
+                    .path()
+                    .last()
+                    .unwrap()
+                    .clone();
+                window.click(add, cx);
+                window.render_frame(cx);
+            }
             window.click("homeserver-check", cx);
         })
         .expect("discover SSO methods");
@@ -1472,6 +1495,14 @@ fn advertises_and_cancels_sso_then_allows_a_fresh_attempt(cx: &mut TestAppContex
             window.render_frame(cx);
             assert!(window.try_find("account-session").is_none());
             assert!(window.find_all(("matrix-sso-sign-in", 0usize)).is_empty());
+            if named {
+                open_account_picker(window, cx);
+                window.find_by_label(&format!(
+                    "{} · {}",
+                    new_account.user_id(),
+                    new_account.homeserver(),
+                ));
+            }
         })
         .expect("render the authenticated account");
         let requests = adapter.requests.borrow();
@@ -4832,13 +4863,10 @@ fn opens_and_cancels_adding_an_account_from_narrow_navigation(cx: &mut TestAppCo
 }
 
 fn open_account_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    open_account_menu(window, cx);
-    assert_eq!(
-        window
-            .find_all_by_label("Sign in to another homeserver")
-            .len(),
-        1
-    );
+    window.click("workspace-switcher", cx);
+    window.render_frame(cx);
+    assert_eq!(window.find_all_by_label("Add workspace").len(), 1);
+    assert!(window.find_all_by_label("Sign out").is_empty());
 }
 
 fn open_account_menu(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
