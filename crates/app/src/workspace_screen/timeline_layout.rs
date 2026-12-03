@@ -1,21 +1,27 @@
 use std::time::Duration;
 
 use gpui_kit::{Pixels, SharedString, TextRun, Window, px};
-use matrix_workspace_core::Message;
+use matrix_workspace_core::{ConversationTimeline, Message};
 
 use crate::design::{
     components::{MessageHeader, message_body_width},
-    tokens::{dimension, typography},
+    tokens::{dimension, space, typography},
 };
 
 pub(super) struct TimelineRowLayout {
     pub(super) header: MessageHeader,
     pub(super) date: Option<String>,
     pub(super) unread: bool,
+    pub(super) public_read_receipt: Option<String>,
 }
 
 impl TimelineRowLayout {
-    pub(super) fn for_message(message: &Message, previous: Option<&Message>, unread: bool) -> Self {
+    pub(super) fn for_message(
+        message: &Message,
+        previous: Option<&Message>,
+        unread: bool,
+        timeline: Option<&ConversationTimeline>,
+    ) -> Self {
         let day = message.timestamp.date_label();
         let previous_day = previous.and_then(|previous| previous.timestamp.date_label());
         let date = day.filter(|_| day != previous_day).map(ToOwned::to_owned);
@@ -39,6 +45,10 @@ impl TimelineRowLayout {
             },
             date,
             unread,
+            public_read_receipt: timeline.and_then(|timeline| {
+                let readers: Vec<_> = timeline.public_readers(&message.id).collect();
+                (!readers.is_empty()).then(|| format!("Read by {}", readers.join(", ")))
+            }),
         }
     }
 
@@ -54,6 +64,12 @@ impl TimelineRowLayout {
             0.
         };
         px(date + unread)
+    }
+
+    pub(super) fn read_receipt_height(&self) -> Pixels {
+        self.public_read_receipt
+            .as_ref()
+            .map_or(px(0.), |_| px(dimension::MESSAGE_READ_RECEIPT + space::XS))
     }
 
     pub(super) fn measure_plain_lines(
@@ -121,27 +137,27 @@ mod tests {
         let tomorrow = message("$4", "@alex:example.org", 91_000, "Next day");
         let peer = message("$5", "@other:example.org", 35, "Previous day");
         assert_eq!(
-            TimelineRowLayout::for_message(&next, Some(&previous), false).header,
+            TimelineRowLayout::for_message(&next, Some(&previous), false, None).header,
             MessageHeader::Continuation
         );
         for boundary in [&later, &tomorrow, &peer] {
             assert_eq!(
-                TimelineRowLayout::for_message(boundary, Some(&previous), false).header,
+                TimelineRowLayout::for_message(boundary, Some(&previous), false, None).header,
                 MessageHeader::Full
             );
         }
         assert_eq!(
-            TimelineRowLayout::for_message(&next, Some(&previous), true).header,
+            TimelineRowLayout::for_message(&next, Some(&previous), true, None).header,
             MessageHeader::Full
         );
         assert_eq!(
-            TimelineRowLayout::for_message(&tomorrow, Some(&previous), false)
+            TimelineRowLayout::for_message(&tomorrow, Some(&previous), false, None)
                 .date
                 .as_deref(),
             Some("Next day")
         );
         assert_eq!(
-            TimelineRowLayout::for_message(&previous, None, false)
+            TimelineRowLayout::for_message(&previous, None, false, None)
                 .date
                 .as_deref(),
             Some("Previous day")

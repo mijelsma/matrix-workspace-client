@@ -340,6 +340,7 @@ impl WorkspaceScreen {
                     message,
                     index.checked_sub(1).map(|previous| &messages[previous]),
                     first_unread == Some(index),
+                    Some(timeline),
                 );
                 super::timeline_message_height(
                     message,

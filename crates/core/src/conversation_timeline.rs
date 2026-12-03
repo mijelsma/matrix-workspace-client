@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::{Message, MessageEdit, MessageReaction, ReactionSummary, RoomTimeline};
+use crate::{
+    Message, MessageEdit, MessageReaction, PublicReadReceipt, ReactionSummary, RoomTimeline,
+};
 
 /// Loaded conversation rows and replacements whose original event has yet to arrive.
 #[derive(Default)]
@@ -8,6 +10,7 @@ pub struct ConversationTimeline {
     messages: Vec<Message>,
     pending_edits: HashMap<String, Vec<MessageEdit>>,
     reactions: HashMap<String, Vec<MessageReaction>>,
+    public_receipts: BTreeMap<String, PublicReadReceipt>,
     redacted_events: HashSet<String>,
     has_unavailable_encrypted_events: bool,
 }
@@ -23,6 +26,13 @@ impl ConversationTimeline {
 
     pub fn has_reactions(&self, target: &str) -> bool {
         self.reactions.contains_key(target)
+    }
+
+    pub fn public_readers<'a>(&'a self, event_id: &'a str) -> impl Iterator<Item = &'a str> {
+        self.public_receipts
+            .values()
+            .filter(move |receipt| receipt.event_id == event_id)
+            .map(|receipt| receipt.reader_label.as_str())
     }
 
     pub fn reaction_summaries(&self, target: &str, viewer: &str) -> Vec<ReactionSummary> {
@@ -57,14 +67,14 @@ impl ConversationTimeline {
     }
 
     pub fn append(&mut self, incoming: RoomTimeline) -> bool {
-        let (messages, changed) = self.reconcile(incoming);
+        let (messages, changed) = self.reconcile(incoming, false);
         let added = !messages.is_empty();
         self.messages.extend(messages);
         added || changed
     }
 
     pub fn prepend(&mut self, incoming: RoomTimeline) -> usize {
-        let (mut messages, _) = self.reconcile(incoming);
+        let (mut messages, _) = self.reconcile(incoming, true);
         let added = messages.len();
         if added != 0 {
             messages.append(&mut self.messages);
@@ -150,7 +160,7 @@ impl ConversationTimeline {
         true
     }
 
-    fn reconcile(&mut self, incoming: RoomTimeline) -> (Vec<Message>, bool) {
+    fn reconcile(&mut self, incoming: RoomTimeline, older_page: bool) -> (Vec<Message>, bool) {
         let mut changed =
             !self.has_unavailable_encrypted_events && incoming.has_unavailable_encrypted_events;
         self.has_unavailable_encrypted_events |= incoming.has_unavailable_encrypted_events;
@@ -162,6 +172,25 @@ impl ConversationTimeline {
         }
         for reaction in incoming.reactions {
             changed |= self.apply_reaction(reaction);
+        }
+        for receipt in incoming.public_receipts {
+            if self
+                .public_receipts
+                .get(&receipt.reader_id)
+                .is_some_and(|current| {
+                    current == &receipt
+                        || older_page
+                        || current
+                            .timestamp_millis
+                            .zip(receipt.timestamp_millis)
+                            .is_some_and(|(current, incoming)| current > incoming)
+                })
+            {
+                continue;
+            }
+            self.public_receipts
+                .insert(receipt.reader_id.clone(), receipt);
+            changed = true;
         }
         let mut messages = incoming.messages;
         if !messages.is_empty() {
@@ -208,6 +237,32 @@ mod tests {
             body: format!("Revision {event_id}"),
             formatted: None,
         }
+    }
+
+    #[test]
+    fn keeps_only_the_latest_public_receipt_for_each_reader_when_loading_history() {
+        let reader = "@bob:example.org";
+        let page_with_receipt = |event_id: &str, timestamp| RoomTimeline {
+            public_receipts: vec![PublicReadReceipt {
+                event_id: event_id.into(),
+                reader_id: reader.into(),
+                reader_label: "Bob".into(),
+                timestamp_millis: Some(timestamp),
+            }],
+            ..RoomTimeline::default()
+        };
+        let mut timeline = ConversationTimeline::default();
+        assert!(timeline.append(page_with_receipt("$first", 1)));
+        assert!(timeline.append(page_with_receipt("$second", 2)));
+        assert!(!timeline.append(page_with_receipt("$second", 2)));
+        assert!(!timeline.append(page_with_receipt("$first", 1)));
+        timeline.prepend(page_with_receipt("$first", 1));
+
+        assert_eq!(timeline.public_readers("$first").count(), 0);
+        assert_eq!(
+            timeline.public_readers("$second").collect::<Vec<_>>(),
+            ["Bob"]
+        );
     }
 
     #[test]

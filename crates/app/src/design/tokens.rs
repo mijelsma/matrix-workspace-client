@@ -139,6 +139,7 @@ pub mod dimension {
     pub const HISTORY_CONTROL_ROW: f32 = 38.;
     pub const MESSAGE_ACTION: f32 = 36.;
     pub const MESSAGE_REPLY_CONTEXT: f32 = 36.;
+    pub const MESSAGE_READ_RECEIPT: f32 = 16.;
     pub const INVITATION_LIST_MAX: f32 = 176.;
     pub const MESSAGE_LINE: f32 = 21.;
     pub const MESSAGE_CODE_FRAME: f32 = 44.;

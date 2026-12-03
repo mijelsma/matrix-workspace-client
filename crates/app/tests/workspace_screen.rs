@@ -2958,6 +2958,108 @@ fn restores_the_unread_boundary_and_marks_only_the_selected_room(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn moves_public_group_read_receipts_without_broadcasting_local_activity(cx: &mut TestAppContext) {
+    use matrix_workspace_core::{PublicReadReceipt, RoomKind};
+
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel().with_kind(RoomKind::Group),
+            Room::new("!other:example.org", "other", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    let receipt = |event_id: &str, timestamp_millis| PublicReadReceipt {
+        event_id: event_id.into(),
+        reader_id: "@bob:example.org".into(),
+        reader_label: "Bob Chen".into(),
+        timestamp_millis: Some(timestamp_millis),
+    };
+    let initial = receipt("$first", 1);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async {
+            Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
+                timeline: RoomTimeline {
+                    messages: ["$first", "$second"]
+                        .into_iter()
+                        .map(|id| Message::new(id, "@alex:example.org", "09:12", "Synthetic note"))
+                        .collect(),
+                    public_receipts: vec![initial],
+                    ..RoomTimeline::default()
+                },
+                previous: None,
+            })
+        }),
+    ));
+    let latest = receipt("$second", 2);
+    let signal = Rc::new(Cell::new(None::<Waker>));
+    let release = Rc::new(Cell::new(false));
+    adapter.updates.borrow_mut().push_back(Box::pin(poll_fn({
+        let signal = signal.clone();
+        let release = release.clone();
+        move |cx| {
+            if !release.get() {
+                signal.set(Some(cx.waker().clone()));
+                return Poll::Pending;
+            }
+            Poll::Ready(Ok(RoomSyncBatch {
+                timelines: vec![RoomTimelineUpdate {
+                    room_id: "!studio:example.org".into(),
+                    timeline: RoomTimeline {
+                        public_receipts: vec![latest.clone()],
+                        ..RoomTimeline::default()
+                    },
+                }],
+                ..RoomSyncBatch::default()
+            }))
+        }
+    })));
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("message-read-receipt", 0usize)).label(),
+            Some("Read by Bob Chen")
+        );
+        assert!(window.try_find(("message-read-receipt", 1usize)).is_none());
+    })
+    .unwrap();
+
+    release.set(true);
+    signal.take().unwrap().wake();
+    cx.run_until_parked();
+    for width in [1180., 360.] {
+        cx.simulate_window_resize(window, size(px(width), px(780.)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("message-read-receipt", 0usize)).is_none());
+            let receipt = window.find(("message-read-receipt", 1usize));
+            assert_eq!(receipt.label(), Some("Read by Bob Chen"));
+            assert!(receipt.bounds().right() <= px(width));
+        })
+        .unwrap();
+    }
+    cx.simulate_window_resize(window, size(px(1180.), px(780.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("message-read-receipt", 1usize)).is_none());
+    })
+    .unwrap();
+    assert!(adapter.marked_read.borrow().is_empty());
+}
+
+#[gpui_kit::test]
 fn previews_images_on_demand_and_cancels_the_download_when_closed(cx: &mut TestAppContext) {
     use image::{ExtendedColorType, ImageEncoder as _, codecs::png::PngEncoder};
 

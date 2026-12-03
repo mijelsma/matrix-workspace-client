@@ -24,6 +24,7 @@ mod native_session_persistence;
 mod persistent_client;
 mod persistent_client_error;
 mod private_room_creation;
+mod public_read_receipts;
 mod recover_room_history;
 mod redact_message;
 mod retained_store_locator;

@@ -314,6 +314,7 @@ impl WorkspaceScreen {
                     message,
                     index.checked_sub(1).map(|previous| &messages[previous]),
                     first_unread == Some(index),
+                    live_timeline,
                 )
             })
             .collect::<Vec<_>>()
@@ -408,6 +409,7 @@ impl WorkspaceScreen {
                                             .message_reaction_chips(message, palette, cx),
                                         attachment: screen
                                             .message_attachment_control(message, palette, cx),
+                                        public_read_receipt: layout.public_read_receipt.clone(),
                                     },
                                 )
                                 .into_any_element();
@@ -751,6 +753,7 @@ fn timeline_message_height(
         measured_lines,
     ) + reply_height)
         + layout.divider_height()
+        + layout.read_receipt_height()
 }
 
 fn timeline_row_height(

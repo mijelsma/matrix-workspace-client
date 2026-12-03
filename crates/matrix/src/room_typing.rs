@@ -10,9 +10,9 @@ use crate::{message_authors::cached_member_display_name, room_directory::joined_
 
 pub(crate) async fn project_room_typing(
     room: &Room,
-    ephemeral: Vec<Raw<AnySyncEphemeralRoomEvent>>,
+    ephemeral: &[Raw<AnySyncEphemeralRoomEvent>],
 ) -> Option<RoomTypingUpdate> {
-    let update = ephemeral.into_iter().rev().find_map(|event| {
+    let update = ephemeral.iter().rev().find_map(|event| {
         let AnySyncEphemeralRoomEvent::Typing(typing) = event.deserialize().ok()? else {
             return None;
         };

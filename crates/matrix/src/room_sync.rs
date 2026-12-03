@@ -7,6 +7,7 @@ use matrix_workspace_core::{
 
 use crate::{
     message_authors::apply_message_authors,
+    public_read_receipts::sync_receipts,
     room_directory::{project_directory, visible_memberships},
     room_history::{project_timeline, redaction_rules},
     room_read::project_room_read_state,
@@ -70,12 +71,14 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
                 room_id: room_id.to_string(),
                 state: project_room_read_state(&room).await,
             });
-            typing_updates.extend(project_room_typing(&room, update.ephemeral).await);
+            typing_updates.extend(project_room_typing(&room, &update.ephemeral).await);
         }
         let mut timeline = project_timeline(update.timeline.events, &redaction_rules(&room));
+        timeline.public_receipts = sync_receipts(&room, &update.ephemeral).await;
         if !timeline.messages.is_empty()
             || !timeline.edits.is_empty()
             || !timeline.reactions.is_empty()
+            || !timeline.public_receipts.is_empty()
             || !timeline.redactions.is_empty()
             || timeline.has_unavailable_encrypted_events
         {

@@ -2407,8 +2407,16 @@ mod tests {
                                  "origin_server_ts":12345,"event_id":"$new-name","content":{"name":"New name"}}
                             ]},
                             "ephemeral":{"events":[
-                                {"type":"m.typing","content":{"user_ids":["@alice:example.org","@bob:example.org","@bob:example.org"]}}
+                                {"type":"m.typing","content":{"user_ids":["@alice:example.org","@bob:example.org","@bob:example.org"]}},
+                                {"type":"m.receipt","content":{"$channel":{"m.read":{"@bob:example.org":{"ts":3}}}}}
                             ]}
+                        },
+                        "!direct:example.org":{
+                            "ephemeral":{"events":[{"type":"m.receipt","content":{
+                                "$first":{"m.read":{"@bob:example.org":{"ts":4},"@alice:example.org":{"ts":4}},
+                                          "m.read.private":{"@alice:example.org":{"ts":5}}},
+                                "$thread":{"m.read":{"@bob:example.org":{"ts":8,"thread_id":"$root"}}}
+                            }}]}
                         }
                     }}
                 }"#,
@@ -2435,6 +2443,46 @@ mod tests {
         assert_eq!(updated.typing_updates[0].room_id, "!zebra:example.org");
         assert_eq!(updated.typing_updates[0].participant_count, 1);
         assert_eq!(updated.typing_updates[0].participant_labels, ["bob"]);
+        assert_eq!(updated.timelines.len(), 1);
+        assert_eq!(updated.timelines[0].room_id, "!direct:example.org");
+        let public = &updated.timelines[0].timeline.public_receipts;
+        assert_eq!(public.len(), 1);
+        assert_eq!(public[0].event_id, "$first");
+        assert_eq!(public[0].reader_label, "bob");
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .and(wiremock::matchers::query_param("since", "updated-name"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "next_batch":"main-receipt", "rooms":{"join":{"!direct:example.org":{
+                    "ephemeral":{"events":[{"type":"m.receipt","content":{
+                        "$second":{"m.read":{"@bob:example.org":{"ts":9,"thread_id":"main"}}}
+                    }}]}
+                }}}
+            })))
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let live = session.sync_room_updates(account.clone()).await.unwrap();
+        let latest = &live.timelines[0].timeline.public_receipts;
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].event_id, "$second");
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(r"/_matrix/client/v3/rooms/.*direct.*/messages$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "start":"recent", "chunk":[
+                    {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":8,"event_id":"$second","content":{"msgtype":"m.text","body":"Synthetic newer message"}},
+                    {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":3,"event_id":"$first","content":{"msgtype":"m.text","body":"Synthetic earlier message"}}
+                ]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let direct_history = session
+            .load_room_history(account.clone(), "!direct:example.org".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(&direct_history.timeline.public_receipts, latest);
         for (typing, content) in [
             (true, serde_json::json!({"typing":true,"timeout":4000})),
             (false, serde_json::json!({"typing":false})),

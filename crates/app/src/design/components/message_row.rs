@@ -46,6 +46,7 @@ pub(crate) struct MessageRowAccessories {
     pub(crate) reply: Option<AnyElement>,
     pub(crate) reaction_chips: Vec<AnyElement>,
     pub(crate) attachment: Option<AnyElement>,
+    pub(crate) public_read_receipt: Option<String>,
 }
 
 pub(crate) fn message_row(
@@ -67,6 +68,7 @@ pub(crate) fn message_row(
         reply,
         reaction_chips,
         attachment,
+        public_read_receipt,
     } = accessories;
     let edited = message.is_edited();
     let redacted = message.is_redacted();
@@ -175,6 +177,20 @@ pub(crate) fn message_row(
                 .text_size(px(typography::META))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(summary),
+        );
+    }
+
+    if let Some(readers) = public_read_receipt {
+        content = content.child(
+            div()
+                .id(("message-read-receipt", index))
+                .test_support()
+                .aria_label(readers.clone())
+                .h(px(dimension::MESSAGE_READ_RECEIPT))
+                .text_size(px(typography::META))
+                .text_color(rgb(palette.text_muted))
+                .truncate()
+                .child(readers),
         );
     }
 
