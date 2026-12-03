@@ -4,10 +4,7 @@ use matrix_sdk::{
     Client, HttpError,
     ruma::{
         RoomId,
-        api::{
-            client::backup::{get_backup_keys_for_room, get_latest_backup_info},
-            error::ErrorKind,
-        },
+        api::{client::backup::get_backup_keys_for_room, error::ErrorKind},
         events::{
             EventContentFromType, GlobalAccountDataEventType,
             secret::request::SecretName,
@@ -31,32 +28,26 @@ use zeroize::Zeroizing;
 
 /// The backup key and the secret-storage key have the same Base58 format.
 /// Verify the recovered backup key against the current backup before use.
-pub(crate) async fn recover_backup_key(
+pub(crate) async fn resolve_backup_key(
+    client: &Client,
+    input: &str,
+    info: &RoomKeyBackupInfo,
+) -> Result<Option<BackupDecryptionKey>, HistoryRecoveryError> {
+    match BackupDecryptionKey::from_base58(input) {
+        Ok(key) if key.backup_key_matches(info) => Ok(Some(key)),
+        _ => find_wrapped_backup_key(client, input, info).await,
+    }
+}
+
+pub(crate) async fn import_backup_room(
     client: &Client,
     room_id: &RoomId,
-    input: &str,
-) -> Result<bool, HistoryRecoveryError> {
-    let latest = client
-        .send(get_latest_backup_info::v3::Request::new())
-        .await
-        .map_err(|error| map_download_error(error, HistoryRecoveryError::BackupUnavailable))?;
-    let info = latest
-        .algorithm
-        .deserialize_as()
-        .map_err(|_| HistoryRecoveryError::BackupUnavailable)?;
-    let key = match BackupDecryptionKey::from_base58(input) {
-        Ok(key) if key.backup_key_matches(&info) => key,
-        _ => {
-            let Some(key) = find_wrapped_backup_key(client, input, &info).await? else {
-                return Ok(false);
-            };
-            key
-        }
-    };
-
+    version: &str,
+    key: BackupDecryptionKey,
+) -> Result<(), HistoryRecoveryError> {
     let response = client
         .send(get_backup_keys_for_room::v3::Request::new(
-            latest.version,
+            version.to_owned(),
             room_id.to_owned(),
         ))
         .await
@@ -85,7 +76,9 @@ pub(crate) async fn recover_backup_key(
         let mut random = Zeroizing::new([0u8; 32]);
         getrandom::fill(random.as_mut()).map_err(|_| HistoryRecoveryError::RequestFailed)?;
         let password = Zeroizing::new(hex::encode(random.as_ref()));
-        let encrypted = encrypt_room_key_export(&keys, &password, 500_000)
+        // This one-time password has 256 bits of randomness. It does not need
+        // the expensive stretching used for human-entered export passphrases.
+        let encrypted = encrypt_room_key_export(&keys, &password, 10_000)
             .map_err(|_| HistoryRecoveryError::RequestFailed)?;
         let mut file = NamedTempFile::new().map_err(|_| HistoryRecoveryError::RequestFailed)?;
         file.write_all(encrypted.as_bytes())
@@ -99,7 +92,7 @@ pub(crate) async fn recover_backup_key(
         .import_room_keys(file.path().to_owned(), &password)
         .await
         .map_err(|_| HistoryRecoveryError::RequestFailed)?;
-    Ok(true)
+    Ok(())
 }
 
 async fn find_wrapped_backup_key(

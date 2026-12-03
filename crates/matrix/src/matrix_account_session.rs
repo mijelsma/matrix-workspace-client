@@ -63,7 +63,7 @@ use crate::{
     join_channel::join_channel,
     matrix_data_source::CACHE_FALLBACK_DEADLINE,
     open_persistent_client,
-    recover_room_history::recover_room_history,
+    recover_account_history::recover_account_history,
     redact_message::redact_message,
     room_directory::load_room_directory,
     room_history::load_room_history,
@@ -702,7 +702,7 @@ impl RoomAccess for MatrixAccountSession {
 }
 
 impl EncryptionRecovery for MatrixAccountSession {
-    fn recover_room_history(
+    fn recover_account_history(
         &self,
         account: AuthenticatedAccount,
         request: HistoryRecoveryRequest,
@@ -711,7 +711,7 @@ impl EncryptionRecovery for MatrixAccountSession {
         let operation = async move {
             let client = active_client(&authenticated_client, &account)
                 .ok_or(HistoryRecoveryError::SessionChanged)?;
-            recover_room_history(client, request).await
+            recover_account_history(client, request).await
         };
         run_sdk_operation(operation, HistoryRecoveryError::RequestFailed)
     }
@@ -1984,18 +1984,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recovery_downloads_the_room_using_the_backup_key_already_held_by_the_sdk() {
-        restore_from_backup_fixture(BackupFixtureKey::Saved).await;
+    async fn recovery_unlocks_the_account_using_the_entered_secret_storage_key() {
+        restore_from_backup_fixture(BackupFixtureKey::SecretStorage).await;
     }
 
     enum BackupFixtureKey {
         Direct,
         NonDefault,
         StaleDefaultCheck,
-        Saved,
+        SecretStorage,
     }
 
     async fn restore_from_backup_fixture(fixture_key: BackupFixtureKey) {
+        use std::collections::BTreeMap;
+
         use matrix_sdk::ruma::{events::secret::request::SecretName, room_id};
         use matrix_sdk_crypto::{
             olm::{InboundGroupSession, SenderData},
@@ -2007,26 +2009,54 @@ mod tests {
                 olm::Account,
             },
         };
-        use matrix_workspace_core::MatrixDataSource;
-        use wiremock::matchers::{path_regex, query_param};
+        use matrix_workspace_core::{HistoryRecoveryOutcome, MatrixDataSource};
+        use wiremock::matchers::query_param;
         use zeroize::Zeroizing;
 
         let server = matrix_homeserver().await;
         mock_login(&server, 200, successful_login()).await;
+        mock_whoami(&server, 200, successful_whoami()).await;
         let directory = TempDir::new().expect("create isolated app data");
         let persistence = NativeSessionPersistence::new(
             directory.path().into(),
             Arc::new(MemorySecretStore::default()),
         );
-        let session = MatrixAccountSession::with_native_persistence(persistence);
+        let session = MatrixAccountSession::with_native_persistence(persistence.clone());
         let request =
             PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
                 .expect("test request should be complete");
         let account = session.authenticate(request).await.expect("mock login");
+        let first = room_id!("!room:example.org");
+        let joined = [
+            first,
+            room_id!("!channel:example.org"),
+            room_id!("!dm:example.org"),
+        ];
+        let missing = room_id!("!missing:example.org");
+        let joined_state = joined
+            .into_iter()
+            .chain([missing])
+            .map(|room_id| {
+                (
+                    room_id.to_owned(),
+                    serde_json::json!({
+                        "state": {"events": [{
+                            "type": "m.room.encryption", "state_key": "",
+                            "event_id": "$encryption", "sender": "@alice:example.org",
+                            "origin_server_ts": 1760000000000u64,
+                            "content": {"algorithm": "m.megolm.v1.aes-sha2"}
+                        }]}
+                    }),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
         Mock::given(method("GET"))
             .and(path("/_matrix/client/v3/sync"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "next_batch": "joined", "rooms": {"join": {"!room:example.org": {}}}
+                "next_batch": "joined", "rooms": {"join": joined_state},
+                "account_data": {"events": [{
+                    "type": "m.direct", "content": {"@peer:example.org": ["!dm:example.org"]}
+                }]}
             })))
             .mount(&server)
             .await;
@@ -2045,19 +2075,9 @@ mod tests {
 
         assert_eq!(
             session
-                .recover_room_history(
+                .recover_account_history(
                     account.clone(),
-                    HistoryRecoveryRequest::using_saved_backup("!room:example.org".into()),
-                )
-                .await,
-            Err(HistoryRecoveryError::SavedKeyUnavailable),
-        );
-        assert_eq!(
-            session
-                .recover_room_history(
-                    account.clone(),
-                    HistoryRecoveryRequest::new("!room:example.org".into(), "synthetic key".into())
-                        .unwrap(),
+                    HistoryRecoveryRequest::new("synthetic key".into()).unwrap(),
                 )
                 .await,
             Err(HistoryRecoveryError::BackupUnavailable),
@@ -2097,73 +2117,93 @@ mod tests {
             .await;
         assert_eq!(
             session
-                .recover_room_history(
+                .recover_account_history(
                     account.clone(),
-                    HistoryRecoveryRequest::new("!room:example.org".into(), other.as_str().into())
-                        .unwrap(),
+                    HistoryRecoveryRequest::new(other.as_str().into()).unwrap(),
                 )
                 .await,
             Err(HistoryRecoveryError::KeyMismatch),
         );
         drop(missing_backup_secret);
-        let room_id = room_id!("!room:example.org");
-        let sender = Account::new();
-        let sender_key = sender.curve25519_key();
-        let signing_key = sender.ed25519_key();
-        let mut group = GroupSession::new(SessionConfig::version_1());
-        let inbound = InboundGroupSession::new(
-            sender_key,
-            signing_key,
-            room_id,
-            &group.session_key(),
-            SenderData::unknown(),
-            None,
-            EventEncryptionAlgorithm::MegolmV1AesSha2,
-            None,
-            false,
-        )
-        .unwrap();
-        let encrypted_key = backup_public_key.encrypt(inbound).await.unwrap();
-        let session_id = group.session_id();
-        let event = group.encrypt(serde_json::json!({
-            "type":"m.room.message", "room_id":room_id, "content":{"msgtype":"m.text","body":"Recovered synthetic message"}
-        }).to_string());
-        let history_endpoint = "/_matrix/client/v3/rooms/!room:example.org/messages";
-        let encrypted_history = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        let mut first_history = None;
+        let mut history_mocks = Vec::new();
+        for (index, room_id) in joined.into_iter().enumerate() {
+            let sender = Account::new();
+            let sender_key = sender.curve25519_key();
+            let signing_key = sender.ed25519_key();
+            let mut group = GroupSession::new(SessionConfig::version_1());
+            let inbound = InboundGroupSession::new(
+                sender_key,
+                signing_key,
+                room_id,
+                &group.session_key(),
+                SenderData::unknown(),
+                None,
+                EventEncryptionAlgorithm::MegolmV1AesSha2,
+                None,
+                false,
+            )
+            .unwrap();
+            let encrypted_key = backup_public_key.encrypt(inbound).await.unwrap();
+            let session_id = group.session_id();
+            let event = group.encrypt(
+                serde_json::json!({
+                    "type":"m.room.message", "room_id":room_id,
+                    "content":{"msgtype":"m.text","body":"Recovered synthetic message"}
+                })
+                .to_string(),
+            );
+            let endpoint = format!("/_matrix/client/v3/rooms/{room_id}/messages");
+            let history = ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "start":"fixture", "chunk":[{
-                    "event_id":"$recover", "sender":"@alice:example.org", "origin_server_ts":1760000000000u64,
+                    "event_id":format!("$recover-{index}"), "sender":"@alice:example.org", "origin_server_ts":1760000000000u64,
                     "room_id":room_id, "type":"m.room.encrypted", "content":{
                         "algorithm":"m.megolm.v1.aes-sha2", "session_id":session_id,
                         "sender_key":sender_key.to_base64(), "device_id":"FIXTURE", "ciphertext":event.to_base64()
                     }
                 }]
             }));
-        let fast_history = Mock::given(method("GET"))
-            .and(path(history_endpoint))
-            .respond_with(encrypted_history.clone())
-            .mount_as_scoped(&server)
-            .await;
-        let before = session
-            .load_room_history(
-                account.clone(),
-                room_id.to_string(),
-                RoomHistoryRequest::Recent,
-            )
-            .await
-            .unwrap();
-        assert!(before.timeline.has_unavailable_encrypted_events);
+            history_mocks.push(
+                Mock::given(method("GET"))
+                    .and(path(endpoint.clone()))
+                    .respond_with(history.clone())
+                    .mount_as_scoped(&server)
+                    .await,
+            );
+            if room_id == first {
+                first_history = Some((endpoint, history));
+            }
+            let before = session
+                .load_room_history(
+                    account.clone(),
+                    room_id.to_string(),
+                    RoomHistoryRequest::Recent,
+                )
+                .await
+                .unwrap();
+            assert!(before.timeline.has_unavailable_encrypted_events);
+            Mock::given(method("GET"))
+                .and(path(format!("/_matrix/client/v3/room_keys/keys/{room_id}")))
+                .and(query_param("version", "1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "sessions":{session_id:encrypted_key}
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
         Mock::given(method("GET"))
-            .and(path("/_matrix/client/v3/room_keys/keys/!room:example.org"))
+            .and(path(format!("/_matrix/client/v3/room_keys/keys/{missing}")))
             .and(query_param("version", "1"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "sessions":{session_id:encrypted_key}
-            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"sessions":{}})),
+            )
             .expect(1)
             .mount(&server)
             .await;
         let raw = match fixture_key {
-            BackupFixtureKey::Direct => Some(Zeroizing::new(backup_key.to_base58())),
-            BackupFixtureKey::Saved => {
+            BackupFixtureKey::Direct => Zeroizing::new(backup_key.to_base58()),
+            BackupFixtureKey::SecretStorage => {
                 let secret = Zeroizing::new(backup_key.to_base64());
                 let encrypted = saved.encrypt(secret.as_bytes().to_vec(), &SecretName::RecoveryKey);
                 Mock::given(method("GET"))
@@ -2173,39 +2213,7 @@ mod tests {
                     })))
                     .mount(&server)
                     .await;
-                Mock::given(method("GET"))
-                    .and(path_regex(
-                        r"/account_data/m\.cross_signing\.(master|self_signing|user_signing)$",
-                    ))
-                    .respond_with(ResponseTemplate::new(404).set_body_raw(
-                        r#"{"errcode":"M_NOT_FOUND","error":"Synthetic missing account data"}"#,
-                        "application/json",
-                    ))
-                    .mount(&server)
-                    .await;
-                Mock::given(method("POST"))
-                    .and(path("/_matrix/client/v3/keys/query"))
-                    .respond_with(
-                        ResponseTemplate::new(200).set_body_raw(
-                            r#"{"device_keys":{},"failures":{}}"#,
-                            "application/json",
-                        ),
-                    )
-                    .mount(&server)
-                    .await;
-                let client = active_client(&session.authenticated_client, &account).unwrap();
-                let saved_key = Zeroizing::new(saved.to_base58());
-                client
-                    .encryption()
-                    .secret_storage()
-                    .open_secret_store(&saved_key)
-                    .await
-                    .unwrap()
-                    .import_secrets()
-                    .await
-                    .unwrap();
-                assert!(client.encryption().backups().are_enabled().await);
-                None
+                Zeroizing::new(saved.to_base58())
             }
             BackupFixtureKey::NonDefault | BackupFixtureKey::StaleDefaultCheck => {
                 let wrapper = SecretStorageKey::new();
@@ -2241,13 +2249,9 @@ mod tests {
                         .await;
                     assert_eq!(
                         session
-                            .recover_room_history(
+                            .recover_account_history(
                                 account.clone(),
-                                HistoryRecoveryRequest::new(
-                                    room_id.to_string(),
-                                    raw_wrapper.as_str().into()
-                                )
-                                .unwrap(),
+                                HistoryRecoveryRequest::new(raw_wrapper.as_str().into()).unwrap(),
                             )
                             .await,
                         Err(HistoryRecoveryError::BackupKeyMismatch),
@@ -2257,31 +2261,63 @@ mod tests {
                 wrapped(&backup_key).mount(&server).await;
                 assert_eq!(
                     session
-                        .recover_room_history(
+                        .recover_account_history(
                             account.clone(),
-                            HistoryRecoveryRequest::new(room_id.to_string(), other.as_str().into())
-                                .unwrap(),
+                            HistoryRecoveryRequest::new(other.as_str().into()).unwrap(),
                         )
                         .await,
                     Err(HistoryRecoveryError::KeyMismatch),
                 );
-                Some(raw_wrapper)
+                raw_wrapper
             }
         };
-        session
-            .recover_room_history(
+        let another_account = AuthenticatedAccount::new(
+            account.user_id().to_owned(),
+            "https://other.example.org".into(),
+        );
+        assert_eq!(
+            session
+                .recover_account_history(
+                    another_account,
+                    HistoryRecoveryRequest::new(raw.as_str().into()).unwrap(),
+                )
+                .await,
+            Err(HistoryRecoveryError::SessionChanged),
+        );
+        let result = session
+            .recover_account_history(
                 account.clone(),
-                match raw {
-                    Some(raw) => {
-                        HistoryRecoveryRequest::new(room_id.to_string(), raw.as_str().into())
-                            .unwrap()
-                    }
-                    None => HistoryRecoveryRequest::using_saved_backup(room_id.to_string()),
-                },
+                HistoryRecoveryRequest::new(raw.as_str().into()).unwrap(),
             )
             .await
             .unwrap();
-        drop(fast_history);
+        assert_eq!(result, HistoryRecoveryOutcome::Partial);
+        drop(session);
+        let session = MatrixAccountSession::with_native_persistence(persistence);
+        assert_eq!(
+            session.restore().await.unwrap(),
+            Some(account.clone()),
+            "reopen the SDK store without requesting the recovery key again",
+        );
+        for room_id in joined {
+            let after = session
+                .load_room_history(
+                    account.clone(),
+                    room_id.to_string(),
+                    RoomHistoryRequest::Refresh,
+                )
+                .await
+                .unwrap();
+            assert!(!after.timeline.has_unavailable_encrypted_events);
+            assert_eq!(
+                after.timeline.messages[0].body(),
+                "Recovered synthetic message"
+            );
+        }
+
+        drop(history_mocks);
+        let (history_endpoint, encrypted_history) = first_history.unwrap();
+        let room_id = first;
         Mock::given(method("GET"))
             .and(path(history_endpoint))
             .respond_with(

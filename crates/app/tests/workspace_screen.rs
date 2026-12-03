@@ -34,16 +34,16 @@ use matrix_workspace_core::{
     DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError, DirectChatFuture,
     DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture, DraftStorageError,
     EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
-    GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
-    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
-    HomeserverDiscoveryResult, IncomingDeviceVerification, InvitationError, InvitationFuture,
-    InvitationResponse, LoadDisplayNameFuture, LoadDraftFuture, LoadProfilePictureFuture,
-    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataFuture, MarkRoomReadError,
-    MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit, MessageMention,
-    MessageReaction, OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction,
-    OutgoingReaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, ProfileError, ProfilePicture, ProfilePictureEdit, ReactionError,
-    ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
+    GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryOutcome,
+    HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
+    HomeserverDiscoveryFuture, HomeserverDiscoveryResult, IncomingDeviceVerification,
+    InvitationError, InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LoadDraftFuture,
+    LoadProfilePictureFuture, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataFuture,
+    MarkRoomReadError, MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit,
+    MessageMention, MessageReaction, OutgoingAttachment, OutgoingMessageEdit,
+    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInFuture, ProfileError, ProfilePicture, ProfilePictureEdit,
+    ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
     RetainedMatrixAccount, RetainedMatrixAccountsFuture, Room, RoomAccess, RoomDirectory,
     RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage,
     RoomHistoryRequest, RoomInvitation, RoomMentionTargets, RoomMentionTargetsFuture,
@@ -6976,11 +6976,11 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn restores_missing_history_with_a_saved_key_at_narrow_width(cx: &mut TestAppContext) {
+fn shows_partial_account_history_recovery_at_narrow_width(cx: &mut TestAppContext) {
     check_recovery_dialog(cx, true);
 }
 
-fn check_recovery_dialog(cx: &mut TestAppContext, saved_key_available: bool) {
+fn check_recovery_dialog(cx: &mut TestAppContext, partial: bool) {
     let rooms =
         room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
     rooms.history.borrow_mut().extend([
@@ -7020,7 +7020,7 @@ fn check_recovery_dialog(cx: &mut TestAppContext, saved_key_available: bool) {
     ]);
     let recovery = Rc::new(FixtureRecovery {
         attempts: Cell::new(0),
-        saved_key_available,
+        partial,
     });
     let window = open_restored_workspace_with_services(cx, rooms, |services| {
         services.with_encryption_recovery(recovery.clone())
@@ -7050,45 +7050,45 @@ fn check_recovery_dialog(cx: &mut TestAppContext, saved_key_available: bool) {
         );
     })
     .unwrap();
-    if saved_key_available {
+    if partial {
         cx.simulate_window_resize(window, size(px(620.), px(780.)));
     }
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        window.click("use-saved-history-backup-key", cx);
+        assert!(window.try_find("use-saved-history-backup-key").is_none());
+        window.click("matrix-history-recovery-key", cx);
+        window.input("synthetic incorrect key", cx);
+        assert_eq!(window.find_by_label("Matrix recovery key").value(), None);
+        window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    if !saved_key_available {
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(
-                window
-                    .find("history-recovery-error")
-                    .label()
-                    .unwrap()
-                    .contains("no saved backup key")
-            );
-            window.click("matrix-history-recovery-key", cx);
-            window.input("synthetic incorrect key", cx);
-            assert_eq!(window.find_by_label("Matrix recovery key").value(), None);
-            window.press("enter", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            assert_eq!(
-                window.find("history-recovery-error").label(),
-                Some("This key or passphrase could not unlock the active Matrix backup.")
-            );
-            window.click("matrix-history-recovery-key", cx);
-            window.input("synthetic valid key", cx);
-            window.press("enter", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("history-recovery-error").label(),
+            Some("This key or passphrase could not unlock the active Matrix backup.")
+        );
+        window.click("matrix-history-recovery-key", cx);
+        window.input("synthetic valid key", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("history-recovery-status").label(),
+            Some(if partial {
+                "Recovered some keys. Some conversations may still have encrypted messages."
+            } else {
+                "Recovered available keys for this account."
+            })
+        );
+        window.click("cancel-history-recovery", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("matrix-history-recovery-key").is_none());
@@ -7100,32 +7100,29 @@ fn check_recovery_dialog(cx: &mut TestAppContext, saved_key_available: bool) {
         );
     })
     .unwrap();
-    assert_eq!(
-        recovery.attempts.get(),
-        if saved_key_available { 1 } else { 3 }
-    );
+    assert_eq!(recovery.attempts.get(), 2);
 }
 
 struct FixtureRecovery {
     attempts: Cell<usize>,
-    saved_key_available: bool,
+    partial: bool,
 }
 
 impl EncryptionRecovery for FixtureRecovery {
-    fn recover_room_history(
+    fn recover_account_history(
         &self,
         account: AuthenticatedAccount,
         request: HistoryRecoveryRequest,
     ) -> HistoryRecoveryFuture {
         assert_eq!(account, authenticated_account());
-        let (room_id, key) = request.into_parts();
-        assert_eq!(room_id, "!studio:example.org");
+        let key = request.into_key();
         self.attempts.set(self.attempts.get() + 1);
-        let result = match key {
-            None if self.saved_key_available => Ok(()),
-            None => Err(HistoryRecoveryError::SavedKeyUnavailable),
-            Some(key) if key.as_str() == "synthetic valid key" => Ok(()),
-            Some(_) => Err(HistoryRecoveryError::KeyMismatch),
+        let result = if key.as_str() != "synthetic valid key" {
+            Err(HistoryRecoveryError::KeyMismatch)
+        } else if self.partial {
+            Ok(HistoryRecoveryOutcome::Partial)
+        } else {
+            Ok(HistoryRecoveryOutcome::Finished)
         };
         Box::pin(async move { result })
     }

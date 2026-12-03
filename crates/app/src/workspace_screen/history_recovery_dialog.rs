@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, Context, Entity, Focusable, IntoElement, Render, Role, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window,
+    AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role, Subscription,
+    Task, TestSupportExt as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -13,8 +13,8 @@ use gpui_kit::{
     px, rgb,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, EncryptionRecovery, HistoryRecoveryError, HistoryRecoveryRequest,
-    RoomHistoryRequest,
+    AuthenticatedAccount, EncryptionRecovery, HistoryRecoveryError, HistoryRecoveryOutcome,
+    HistoryRecoveryRequest, RoomHistoryRequest,
 };
 
 use super::WorkspaceScreen;
@@ -25,14 +25,15 @@ use crate::{
 
 struct HistoryRecoveryDialog {
     account: AuthenticatedAccount,
-    room_id: String,
     recovery: Rc<dyn EncryptionRecovery>,
     workspace: WeakEntity<WorkspaceScreen>,
     input: Entity<InputState>,
+    done_focus: FocusHandle,
     _submit: Subscription,
     _account: Subscription,
     restoring: Option<Task<()>>,
     error: Option<HistoryRecoveryError>,
+    outcome: Option<HistoryRecoveryOutcome>,
 }
 
 impl WorkspaceScreen {
@@ -62,20 +63,9 @@ impl WorkspaceScreen {
         let Some(account) = self.active_account(cx).cloned() else {
             return;
         };
-        let Some(room) = self.workspace.selected_room() else {
-            return;
-        };
         let workspace = cx.weak_entity();
         let form = cx.new(|cx| {
-            HistoryRecoveryDialog::new(
-                account,
-                room.id.clone(),
-                recovery,
-                workspace,
-                connection,
-                window,
-                cx,
-            )
+            HistoryRecoveryDialog::new(account, recovery, workspace, connection, window, cx)
         });
         let initial_focus = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -102,7 +92,6 @@ impl WorkspaceScreen {
 impl HistoryRecoveryDialog {
     fn new(
         account: AuthenticatedAccount,
-        room_id: String,
         recovery: Rc<dyn EncryptionRecovery>,
         workspace: WeakEntity<WorkspaceScreen>,
         connection: &Entity<WorkspaceConnection>,
@@ -127,14 +116,15 @@ impl HistoryRecoveryDialog {
         });
         Self {
             account,
-            room_id,
             recovery,
             workspace,
             input,
+            done_focus: cx.focus_handle(),
             _submit: submit,
             _account: account_observer,
             restoring: None,
             error: None,
+            outcome: None,
         }
     }
 
@@ -145,13 +135,10 @@ impl HistoryRecoveryDialog {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.restoring.is_some() {
+        if self.restoring.is_some() || self.outcome.is_some() {
             return;
         }
-        let request = HistoryRecoveryRequest::new(
-            self.room_id.clone(),
-            self.input.read(cx).value().to_string(),
-        );
+        let request = HistoryRecoveryRequest::new(self.input.read(cx).value().to_string());
         let request = match request {
             Ok(request) => request,
             Err(error) => {
@@ -161,49 +148,36 @@ impl HistoryRecoveryDialog {
                 return;
             }
         };
-        self.restore(request, window, cx);
-    }
-
-    fn restore(
-        &mut self,
-        request: HistoryRecoveryRequest,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.restoring.is_some() {
-            return;
-        }
         self.clear(window, cx);
         self.error = None;
         let result = self
             .recovery
-            .recover_room_history(self.account.clone(), request);
+            .recover_account_history(self.account.clone(), request);
         self.restoring = Some(cx.spawn_in(window, async move |form, cx| {
             let result = result.await;
             let _ = form.update_in(cx, |form, window, cx| {
                 if form.restoring.take().is_none() {
                     return;
                 }
-                if let Err(error) = result {
-                    form.error = Some(error);
-                    cx.notify();
-                    return;
-                }
-                let _ = form.workspace.update(cx, |screen, cx| {
-                    if screen.active_account(cx) == Some(&form.account)
-                        && screen
-                            .workspace
-                            .selected_room()
-                            .is_some_and(|room| room.id == form.room_id)
-                    {
-                        if let Some(live) = &mut screen.live_rooms {
-                            live.history.clear_pending_encryption_warning(&form.room_id);
-                        }
-                        screen.load_room_history(RoomHistoryRequest::Refresh, window, cx);
-                        cx.notify();
+                match result {
+                    Err(error) => form.error = Some(error),
+                    Ok(outcome) => {
+                        form.outcome = Some(outcome);
+                        form.done_focus.focus(window, cx);
+                        let _ = form.workspace.update(cx, |screen, cx| {
+                            if screen.active_account(cx) == Some(&form.account)
+                                && let Some(room_id) =
+                                    screen.workspace.selected_room().map(|room| room.id.clone())
+                            {
+                                if let Some(live) = &mut screen.live_rooms {
+                                    live.history.clear_pending_encryption_warning(&room_id);
+                                }
+                                screen.load_room_history(RoomHistoryRequest::Refresh, window, cx);
+                            }
+                        });
                     }
-                });
-                window.close_dialog(cx);
+                }
+                cx.notify();
             });
         }));
         cx.notify();
@@ -216,36 +190,54 @@ impl Render for HistoryRecoveryDialog {
         let recovering = self.restoring.is_some();
         let error = self.error.map(|error| match error {
             HistoryRecoveryError::MissingKey => "Enter your Matrix recovery key.",
-            HistoryRecoveryError::SavedKeyUnavailable => "This device has no saved backup key. Verify it from an existing device or enter your recovery key.",
             HistoryRecoveryError::MalformedKey => "This recovery key is incomplete or mistyped. Copy it again from the device where you saved it.",
             HistoryRecoveryError::KeyMismatch => "This key or passphrase could not unlock the active Matrix backup.",
             HistoryRecoveryError::BackupKeyMismatch => "The current message backup uses a different key from this account’s recovery settings.",
             HistoryRecoveryError::BackupUnavailable => "This account has no usable key backup. Use the device where you can still read these messages.",
             HistoryRecoveryError::SessionChanged => "The active Matrix account changed.",
-            HistoryRecoveryError::RoomUnavailable => "This conversation is unavailable in the active account.",
-            HistoryRecoveryError::RoomKeysUnavailable => "The backup has no keys for this conversation.",
+            HistoryRecoveryError::RoomKeysUnavailable => "The backup has no usable keys for the joined conversations.",
             HistoryRecoveryError::RequestFailed => "Could not download the keys. Check your connection and try again.",
         });
+        let status = match self.outcome {
+            Some(HistoryRecoveryOutcome::Finished) => {
+                Some("Recovered available keys for this account.")
+            }
+            Some(HistoryRecoveryOutcome::Partial) => {
+                Some("Recovered some keys. Some conversations may still have encrypted messages.")
+            }
+            None if recovering => Some("Retrieving keys for the joined conversations…"),
+            None => None,
+        };
         div()
             .flex()
             .flex_col()
             .gap(px(space::MD))
-            .child(
+            .children(self.outcome.is_none().then(|| {
                 div()
                     .text_size(px(typography::META))
                     .text_color(rgb(palette.text_muted))
                     .child(format!(
-                        "Enter the recovery key saved for {}. Spaces in a recovery key are optional.",
+                        "Enter the recovery key for {} to restore available history across conversations.",
                         self.account.user_id(),
-                    )),
-            )
-            .child(
+                    ))
+            }))
+            .children(self.outcome.is_none().then(|| {
                 Input::new(&self.input)
                     .id("matrix-history-recovery-key")
                     .aria_label("Matrix recovery key")
                     .disabled(recovering)
-                    .w_full(),
-            )
+                    .w_full()
+            }))
+            .children(status.map(|status| {
+                div()
+                    .id("history-recovery-status")
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label(status)
+                    .text_size(px(typography::META))
+                    .text_color(rgb(palette.text_muted))
+                    .child(status)
+            }))
             .children(error.map(|error| {
                 div()
                     .id("history-recovery-error")
@@ -263,30 +255,21 @@ impl Render for HistoryRecoveryDialog {
                     .justify_end()
                     .gap(px(space::SM))
                     .child(
-                        Button::new("use-saved-history-backup-key")
-                            .ghost()
-                            .label("Use saved key")
-                            .disabled(recovering)
-                            .on_click(cx.listener(|form, _, window, cx| {
-                                let request = HistoryRecoveryRequest::using_saved_backup(form.room_id.clone());
-                                form.restore(request, window, cx);
-                            })),
-                    )
-                    .child(
                         Button::new("cancel-history-recovery")
-                            .label("Cancel")
+                            .track_focus(&self.done_focus)
+                            .label(if self.outcome.is_some() { "Done" } else { "Cancel" })
                             .on_click(cx.listener(|form, _, window, cx| {
                                 form.clear(window, cx);
                                 window.close_dialog(cx);
                             })),
                     )
-                    .child(
+                    .children(self.outcome.is_none().then(|| {
                         Button::new("submit-history-recovery")
                             .primary()
                             .label(if recovering { "Recovering…" } else { "Recover history" })
                             .disabled(recovering)
-                            .on_click(cx.listener(|form, _, window, cx| form.submit(window, cx))),
-                    ),
+                            .on_click(cx.listener(|form, _, window, cx| form.submit(window, cx)))
+                    })),
             )
     }
 }
