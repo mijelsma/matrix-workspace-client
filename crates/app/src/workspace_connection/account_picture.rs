@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
 use gpui_kit::{Context, RenderImage, Task, Window};
-use matrix_workspace_core::{
-    AuthenticatedAccount, PROFILE_PICTURE_EDGE, ProfileError, ProfilePicture,
-};
+use matrix_workspace_core::{AuthenticatedAccount, ProfileError, ProfilePicture};
 
 use super::WorkspaceConnection;
-use crate::raster_image::{decode_raster, render_raster};
+use crate::raster_image::decode_avatar;
 
 pub(super) struct ActiveAccountPicture {
     account: AuthenticatedAccount,
@@ -76,18 +74,10 @@ impl WorkspaceConnection {
                 Ok(ProfilePicture::Unset) => AccountPicturePreview::Unset,
                 Ok(ProfilePicture::PreviewUnavailable) => AccountPicturePreview::Unpreviewable,
                 Ok(ProfilePicture::Thumbnail(bytes)) => {
-                    background
-                        .spawn(async move {
-                            decode_raster(&bytes)
-                                .map(|bitmap| {
-                                    let edge = u32::from(PROFILE_PICTURE_EDGE);
-                                    AccountPicturePreview::Image(render_raster(
-                                        bitmap.thumbnail(edge, edge),
-                                    ))
-                                })
-                                .unwrap_or(AccountPicturePreview::Unpreviewable)
-                        })
-                        .await
+                    decode_avatar(bytes, &background).await.map_or(
+                        AccountPicturePreview::Unpreviewable,
+                        AccountPicturePreview::Image,
+                    )
                 }
                 Err(error) => AccountPicturePreview::Failed(error),
             };

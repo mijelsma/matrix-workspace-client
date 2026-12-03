@@ -21,7 +21,7 @@ use matrix_workspace_core::{
 use super::{AccountSessionState, WorkspaceConnection};
 use crate::{
     design::{
-        components::{AvatarSize, profile_avatar},
+        components::{AvatarStyle, avatar},
         tokens::{color, space, typography},
     },
     homeserver_connection_state::HomeserverConnectionState,
@@ -173,10 +173,10 @@ impl WorkspaceConnection {
                 .custom(nav_button)
                 .map(|trigger| {
                     if let Some(account) = &active {
-                        trigger.child(profile_avatar(
+                        trigger.child(avatar(
                             &member_label(account.user_id(), None),
                             picture.clone(),
-                            AvatarSize::Compact,
+                            AvatarStyle::Compact,
                             palette,
                         ))
                     } else {
@@ -386,10 +386,10 @@ fn account_choice(
             .items_center()
             .gap(px(space::SM))
             .py(px(space::XS))
-            .child(profile_avatar(
+            .child(avatar(
                 &name,
                 picture.clone(),
-                AvatarSize::Compact,
+                AvatarStyle::Compact,
                 color::for_dark_mode(cx.theme().is_dark()),
             ))
             .child(

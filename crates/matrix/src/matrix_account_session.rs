@@ -26,17 +26,18 @@ use matrix_workspace_core::{
     GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
     HistoryRecoveryRequest, InvitationError, InvitationFuture, InvitationResponse,
     LoadDisplayNameFuture, LoadProfilePictureFuture, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataFuture, MarkRoomReadError, MarkRoomReadFuture, OutgoingAttachment,
-    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
-    ProfileError, ProfilePictureEdit, ReactionError, ReactionFuture, RedactMessageError,
-    RedactMessageFuture, RemoteSignOutStatus, RetainedMatrixAccount, RetainedMatrixAccountsFuture,
-    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomHistoryRequest, RoomMentionTargetsError, RoomMentionTargetsFuture, RoomSyncError,
-    RoomSyncFuture, SaveDisplayNameFuture, SaveProfilePictureFuture, SavedAccountsFuture,
-    SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
-    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError, SignOutFuture,
-    SignOutOutcome, StartDeviceVerificationFuture, TypingNoticeError, TypingNoticeFuture,
+    LocalMatrixDataFuture, MarkRoomReadError, MarkRoomReadFuture, MemberAvatar, MemberAvatars,
+    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
+    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
+    PasswordSignInRequest, ProfileError, ProfilePictureEdit, ReactionError, ReactionFuture,
+    RedactMessageError, RedactMessageFuture, RemoteSignOutStatus, RetainedMatrixAccount,
+    RetainedMatrixAccountsFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
+    RoomHistoryError, RoomHistoryFuture, RoomHistoryRequest, RoomMentionTargetsError,
+    RoomMentionTargetsFuture, RoomSyncError, RoomSyncFuture, SaveDisplayNameFuture,
+    SaveProfilePictureFuture, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture,
+    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome, StartDeviceVerificationFuture,
+    TypingNoticeError, TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -47,7 +48,8 @@ use crate::{
     PersistentClientError, PersistentMatrixClient,
     account_devices::{list_devices, rename_current_device, revoke_device},
     account_profile::{
-        load_display_name, load_profile_picture, save_display_name, save_profile_picture,
+        download_profile_thumbnail, load_display_name, load_profile_picture, save_display_name,
+        save_profile_picture,
     },
     active_matrix_client::ActiveMatrixClient,
     create_channel::create_channel,
@@ -65,7 +67,7 @@ use crate::{
     open_persistent_client,
     recover_account_history::recover_account_history,
     redact_message::redact_message,
-    room_directory::load_room_directory,
+    room_directory::{joined_room, load_room_directory},
     room_history::load_room_history,
     room_invitations::respond_to_invitation,
     room_mention_targets::load_room_mention_targets,
@@ -479,6 +481,26 @@ impl AccountProfile for MatrixAccountSession {
             let client = active_client(&authenticated_client, &account)
                 .ok_or(ProfileError::AccountUnavailable)?;
             save_profile_picture(client, update).await
+        };
+        run_sdk_operation(operation, ProfileError::RequestFailed)
+    }
+}
+
+impl MemberAvatars for MatrixAccountSession {
+    fn load_member_avatar(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        source: MemberAvatar,
+    ) -> LoadProfilePictureFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(ProfileError::AccountUnavailable)?;
+            if joined_room(&client, &room_id).is_none() {
+                return Err(ProfileError::PermissionDenied);
+            }
+            Ok(download_profile_thumbnail(&client, source.as_mxc().into()).await)
         };
         run_sdk_operation(operation, ProfileError::RequestFailed)
     }
@@ -2646,7 +2668,7 @@ mod tests {
         let account = session.authenticate(request).await.expect("mock login");
         let wrong_account = AuthenticatedAccount::new("@bob:example.org".into(), server.uri());
         assert_eq!(
-            session.load_room_directory(wrong_account).await,
+            session.load_room_directory(wrong_account.clone()).await,
             Err(RoomDirectoryError::SessionChanged),
         );
         assert_eq!(
@@ -2673,7 +2695,7 @@ mod tests {
                                 {"type":"m.room.power_levels","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$levels","content":{"users":{"@alice:example.org":100},"notifications":{"room":50}}},
                                 {"type":"m.room.name","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$zebra","content":{"name":"Zebra"}},
                                 {"type":"m.room.topic","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$topic","content":{"topic":"Planning"}},
-                                {"type":"m.room.member","state_key":"@alice:example.org","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$zebra-member","content":{"membership":"join","displayname":"Alice Chen"}}
+                                {"type":"m.room.member","state_key":"@alice:example.org","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$zebra-member","content":{"membership":"join","displayname":"Alice Chen","avatar_url":"mxc://example.org/author-photo"}}
                             ]},
                             "account_data":{"events":[
                                 {"type":"m.fully_read","content":{"event_id":"$old"}}
@@ -2972,6 +2994,49 @@ mod tests {
         assert_eq!(history.messages[0].body(), "First synthetic message");
         assert_eq!(history.messages[0].sender, "@alice:example.org");
         assert_eq!(history.messages[0].author_label(), "Alice Chen");
+        let photo = history.messages[0]
+            .author_avatar()
+            .cloned()
+            .expect("cached member avatar");
+        assert_eq!(photo.as_mxc(), "mxc://example.org/author-photo");
+        assert_eq!(history.messages[1].author_avatar(), Some(&photo));
+        assert!(matches!(
+            session
+                .load_member_avatar(wrong_account, "!zebra:example.org".into(), photo.clone())
+                .await,
+            Err(ProfileError::AccountUnavailable)
+        ));
+        assert!(matches!(
+            session
+                .load_member_avatar(
+                    account.clone(),
+                    "!unjoined:example.org".into(),
+                    photo.clone()
+                )
+                .await,
+            Err(ProfileError::PermissionDenied)
+        ));
+        Mock::given(method("GET"))
+            .and(path(
+                "/_matrix/client/v1/media/thumbnail/example.org/author-photo",
+            ))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer synthetic-access-token",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(b"synthetic thumbnail bytes".as_slice(), "image/png"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            session
+                .load_member_avatar(account.clone(), "!zebra:example.org".into(), photo)
+                .await,
+            Ok(matrix_workspace_core::ProfilePicture::Thumbnail(bytes)) if bytes == b"synthetic thumbnail bytes"
+        ));
         assert_eq!(history.messages[0].timestamp.full(), "1970-01-01 00:01 UTC");
         assert_eq!(history.messages[0].timestamp.compact(), "00:01");
         assert_eq!(history.messages[1].body(), "Newer synthetic message");

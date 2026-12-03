@@ -11,6 +11,7 @@ mod history_recovery_dialog;
 mod live_rooms;
 mod message_actions;
 mod message_alert_history;
+mod message_avatar;
 mod message_delete_dialog;
 mod message_delivery;
 mod message_edit_dialog;
@@ -104,12 +105,21 @@ impl WorkspaceScreen {
     ) -> Self {
         let room_access = account_session_services.room_access.take();
         let recovery = account_session_services.encryption_recovery.take();
+        let member_avatars = account_session_services.member_avatars.take();
         let draft_store = account_session_services.draft_store.take();
         let connection = cx.new(|cx| {
             WorkspaceConnection::new(homeserver_discovery, account_session_services, window, cx)
         });
         let live_rooms = room_access.map(|source| {
-            LiveRooms::observe(source, recovery, draft_store, &connection, window, cx)
+            LiveRooms::observe(
+                source,
+                recovery,
+                member_avatars,
+                draft_store,
+                &connection,
+                window,
+                cx,
+            )
         });
         let presentation = if live_rooms.is_some() {
             let mut workspace = presentation.workspace;
@@ -345,6 +355,18 @@ impl WorkspaceScreen {
                 .read_state
                 .first_unread_index(&messages)
         });
+        // Use the newest observed membership for a sender across the visible
+        // history. A changed or removed MXC reference retires the old key.
+        let author_avatars = self.current_live_rooms(cx).and_then(|live| {
+            live.member_avatars.as_ref()?;
+            let mut authors = HashMap::new();
+            for message in messages.iter().rev() {
+                if !authors.contains_key(&message.sender) {
+                    authors.insert(message.sender.clone(), message.author_avatar().cloned());
+                }
+            }
+            Some(authors)
+        });
         let layouts: Rc<[TimelineRowLayout]> = messages
             .iter()
             .enumerate()
@@ -417,7 +439,7 @@ impl WorkspaceScreen {
                     cx.entity(),
                     "timeline-list",
                     row_sizes,
-                    move |screen, range, _, cx| {
+                    move |screen, range, window, cx| {
                         range
                             .map(|row| {
                                 if is_live && row == 0 {
@@ -426,6 +448,13 @@ impl WorkspaceScreen {
                                 let index = row - usize::from(is_live);
                                 let message = &messages[index];
                                 let layout = &layouts[index];
+                                let author_photo = author_avatars.as_ref().and_then(|authors| {
+                                    if layout.header != MessageHeader::Full {
+                                        return None;
+                                    }
+                                    let avatar = authors.get(&message.sender)?.as_ref()?;
+                                    screen.message_avatar(avatar, window, cx)
+                                });
                                 let row = message_row(
                                     index,
                                     message.clone(),
@@ -442,6 +471,7 @@ impl WorkspaceScreen {
                                         },
                                     },
                                     MessageRowAccessories {
+                                        author_photo,
                                         action: screen
                                             .message_actions(message, narrow, palette, cx),
                                         reply: screen.message_reply_reference(message, palette, cx),

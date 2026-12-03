@@ -11,7 +11,7 @@ use matrix_workspace_core::{
 };
 
 use crate::{
-    message_authors::cached_member_display_name, room_directory::joined_room,
+    message_authors::apply_message_author, room_directory::joined_room,
     room_history::message_timestamp,
 };
 
@@ -79,7 +79,6 @@ pub(crate) async fn send_attachment(
         file.name(),
     )
     .with_attachment(file);
-    let name = cached_member_display_name(&room, account.user_id()).await;
-    message.set_display_name(name.as_deref());
+    apply_message_author(&room, &mut message).await;
     Ok(message)
 }

@@ -1,5 +1,5 @@
 use crate::{
-    AttachmentInfo, FormattedMessageBody, MessageEdit, MessageTimestamp,
+    AttachmentInfo, FormattedMessageBody, MemberAvatar, MessageEdit, MessageTimestamp,
     display_label::{MEMBER_LABEL_LIMIT, bounded_label, user_local_name},
     message_excerpt::message_excerpt,
 };
@@ -10,6 +10,7 @@ pub struct Message {
     pub sender: String,
     pub timestamp: MessageTimestamp,
     display_name: Option<String>,
+    author_avatar: Option<MemberAvatar>,
     body: String,
     formatted: Option<FormattedMessageBody>,
     reply_to: Option<String>,
@@ -30,6 +31,7 @@ impl Message {
             sender: sender.into(),
             timestamp: timestamp.into(),
             display_name: None,
+            author_avatar: None,
             body: body.into(),
             formatted: None,
             reply_to: None,
@@ -77,6 +79,14 @@ impl Message {
         self.display_name
             .as_deref()
             .unwrap_or_else(|| user_local_name(&self.sender))
+    }
+
+    pub fn set_author_avatar(&mut self, avatar: Option<MemberAvatar>) {
+        self.author_avatar = avatar;
+    }
+
+    pub fn author_avatar(&self) -> Option<&MemberAvatar> {
+        self.author_avatar.as_ref()
     }
 
     pub fn formatted_body(&self) -> Option<&FormattedMessageBody> {

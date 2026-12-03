@@ -6,8 +6,8 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     AuthenticatedAccount, ConversationDraft, ConversationDraftStore, ConversationDrafts,
-    EncryptionRecovery, MatrixDataSource, RoomAccess, RoomDirectoryError, RoomHistoryRequest,
-    RoomSyncBatch, RoomSyncError,
+    EncryptionRecovery, MatrixDataSource, MemberAvatars, RoomAccess, RoomDirectoryError,
+    RoomHistoryRequest, RoomSyncBatch, RoomSyncError,
 };
 
 use super::{
@@ -28,6 +28,7 @@ use crate::{
 pub(super) struct LiveRooms {
     pub(super) source: Rc<dyn RoomAccess>,
     pub(super) recovery: Option<Rc<dyn EncryptionRecovery>>,
+    pub(super) member_avatars: Option<Rc<dyn MemberAvatars>>,
     pub(super) persistent_drafts: Option<PersistentDrafts>,
     pub(super) mention_picker: Option<Entity<ComposerMentionPicker>>,
     pub(super) history: RoomHistory,
@@ -76,6 +77,7 @@ impl LiveRooms {
     pub(super) fn observe(
         source: Rc<dyn RoomAccess>,
         recovery: Option<Rc<dyn EncryptionRecovery>>,
+        member_avatars: Option<Rc<dyn MemberAvatars>>,
         draft_store: Option<Rc<dyn ConversationDraftStore>>,
         connection: &Entity<WorkspaceConnection>,
         window: &mut Window,
@@ -89,6 +91,7 @@ impl LiveRooms {
         Self {
             source,
             recovery,
+            member_avatars,
             persistent_drafts: draft_store.map(PersistentDrafts::new),
             mention_picker: None,
             history: RoomHistory::default(),

@@ -266,7 +266,10 @@ impl Render for ComponentGallery {
                                 format: MessageBodyFormat::PreviewMarkdown,
                                 header: MessageHeader::Full,
                             },
-                            MessageRowAccessories::default(),
+                            MessageRowAccessories {
+                                author_photo: Some(self.thumbnail.clone()),
+                                ..MessageRowAccessories::default()
+                            },
                         )),
                     )
                     .child(composer(

@@ -3,6 +3,7 @@ use matrix_sdk::{
     config::RequestConfig,
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     ruma::{
+        OwnedMxcUri,
         api::{client::profile::get_display_name, error::ErrorKind},
         events::room::MediaSource,
     },
@@ -52,8 +53,15 @@ pub(crate) async fn load_profile_picture(client: Client) -> Result<ProfilePictur
     let Some(uri) = url.filter(|uri| !uri.as_str().is_empty()) else {
         return Ok(ProfilePicture::Unset);
     };
+    Ok(download_profile_thumbnail(&client, uri).await)
+}
+
+pub(crate) async fn download_profile_thumbnail(
+    client: &Client,
+    uri: OwnedMxcUri,
+) -> ProfilePicture {
     if !uri.is_valid() {
-        return Ok(ProfilePicture::PreviewUnavailable);
+        return ProfilePicture::PreviewUnavailable;
     }
     let edge = PROFILE_PICTURE_EDGE.into();
     let request = MediaRequestParameters {
@@ -62,14 +70,10 @@ pub(crate) async fn load_profile_picture(client: Client) -> Result<ProfilePictur
     };
     // Account media comes through the Matrix SDK's MXC path, even when the
     // profile picture originated with the identity provider.
-    Ok(
-        match client.media().get_media_content(&request, false).await {
-            Ok(bytes) if bytes.len() <= PROFILE_PICTURE_FILE_LIMIT => {
-                ProfilePicture::Thumbnail(bytes)
-            }
-            _ => ProfilePicture::PreviewUnavailable,
-        },
-    )
+    match client.media().get_media_content(&request, false).await {
+        Ok(bytes) if bytes.len() <= PROFILE_PICTURE_FILE_LIMIT => ProfilePicture::Thumbnail(bytes),
+        _ => ProfilePicture::PreviewUnavailable,
+    }
 }
 
 pub(crate) async fn save_profile_picture(

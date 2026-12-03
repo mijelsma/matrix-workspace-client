@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use matrix_workspace_core::{
     AccountDevices, AccountDirectory, AccountProfile, ConversationDraftStore, DeviceVerifier,
-    EncryptionRecovery, LocalMatrixData, MessageAlertBackend, PasswordAuthenticator, RoomAccess,
-    SessionRestorer, SessionSignOut, SsoAuthenticator,
+    EncryptionRecovery, LocalMatrixData, MemberAvatars, MessageAlertBackend, PasswordAuthenticator,
+    RoomAccess, SessionRestorer, SessionSignOut, SsoAuthenticator,
 };
 
 /// Application ports used by the account-session area of the workspace.
@@ -17,6 +17,7 @@ pub struct AccountSessionServices {
     pub(crate) encryption_recovery: Option<Rc<dyn EncryptionRecovery>>,
     pub(crate) account_directory: Option<Rc<dyn AccountDirectory>>,
     pub(crate) profile: Option<Rc<dyn AccountProfile>>,
+    pub(crate) member_avatars: Option<Rc<dyn MemberAvatars>>,
     pub(crate) devices: Option<Rc<dyn AccountDevices>>,
     pub(crate) device_verifier: Option<Rc<dyn DeviceVerifier>>,
     pub(crate) draft_store: Option<Rc<dyn ConversationDraftStore>>,
@@ -42,6 +43,7 @@ impl AccountSessionServices {
             encryption_recovery: None,
             account_directory: None,
             profile: None,
+            member_avatars: None,
             devices: None,
             device_verifier: None,
             draft_store: None,
@@ -61,6 +63,11 @@ impl AccountSessionServices {
 
     pub fn with_profile(mut self, profile: Rc<dyn AccountProfile>) -> Self {
         self.profile = Some(profile);
+        self
+    }
+
+    pub fn with_member_avatars(mut self, avatars: Rc<dyn MemberAvatars>) -> Self {
+        self.member_avatars = Some(avatars);
         self
     }
 

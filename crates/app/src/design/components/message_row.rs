@@ -1,4 +1,4 @@
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -6,16 +6,16 @@ use gpui_kit::component::{
     text::{TextView, TextViewStyle},
 };
 use gpui_kit::{
-    Anchor, AnyElement, ClipboardItem, FontWeight, IntoElement, Overflow, Pixels, StyleRefinement,
-    TestSupportExt as _, div, prelude::*, px, rems, rgb,
+    Anchor, AnyElement, ClipboardItem, FontWeight, IntoElement, Overflow, Pixels, RenderImage,
+    StyleRefinement, TestSupportExt as _, div, prelude::*, px, rems, rgb,
 };
 use matrix_workspace_core::{Message, is_message_link};
 
-use super::{attachment_card, avatar::initials};
+use super::{AvatarStyle, attachment_card, avatar};
 
 use crate::{
     MessageExtras,
-    design::tokens::{color::Palette, dimension, radius, space, typography},
+    design::tokens::{color::Palette, dimension, space, typography},
     open_external_url::open_external_url,
 };
 
@@ -42,6 +42,7 @@ pub(crate) struct MessageRowStyle {
 
 #[derive(Default)]
 pub(crate) struct MessageRowAccessories {
+    pub(crate) author_photo: Option<Arc<RenderImage>>,
     pub(crate) action: Option<AnyElement>,
     pub(crate) reply: Option<AnyElement>,
     pub(crate) reaction_chips: Vec<AnyElement>,
@@ -64,6 +65,7 @@ pub(crate) fn message_row(
         header,
     } = style;
     let MessageRowAccessories {
+        author_photo,
         action,
         reply,
         reaction_chips,
@@ -234,20 +236,12 @@ pub(crate) fn message_row(
     }
 
     let author_gutter = match header {
-        MessageHeader::Full => {
-            let (background, text) = avatar_colors(&message.sender, palette);
-            div()
-                .size(px(dimension::AVATAR))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(radius::MD))
-                .bg(rgb(background))
-                .text_color(rgb(text))
-                .text_size(px(typography::BODY))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(initials(message.author_label()))
-        }
+        MessageHeader::Full => avatar(
+            message.author_label(),
+            author_photo,
+            AvatarStyle::Author(&message.sender),
+            palette,
+        ),
         MessageHeader::Continuation => div()
             .w(px(dimension::AVATAR))
             .flex()
@@ -390,18 +384,6 @@ fn plain_text_document(text: &str) -> String {
     format!("<p>{}</p>", escaped.replace('\n', "<br>"))
 }
 
-fn avatar_colors(sender: &str, palette: Palette) -> (u32, u32) {
-    let colors = [
-        (palette.avatar_blue, palette.avatar_blue_text),
-        (palette.avatar_gold, palette.avatar_gold_text),
-        (palette.avatar_green, palette.avatar_green_text),
-        (palette.avatar_lilac, palette.avatar_lilac_text),
-    ];
-    let mut hash = DefaultHasher::new();
-    sender.hash(&mut hash);
-    colors[(hash.finish() % colors.len() as u64) as usize]
-}
-
 pub(crate) fn reaction_pill(label: String, palette: Palette, selected: bool) -> impl IntoElement {
     div()
         .flex_shrink_0()
@@ -428,13 +410,6 @@ pub(crate) fn reaction_pill(label: String, palette: Palette, selected: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn creates_initials_from_the_first_two_words() {
-        assert_eq!(initials("Maya Chen"), "MC");
-        assert_eq!(initials("Riley"), "R");
-        assert_eq!(initials("@alice:example.org"), "A");
-    }
 
     #[test]
     fn remote_message_markup_remains_literal() {

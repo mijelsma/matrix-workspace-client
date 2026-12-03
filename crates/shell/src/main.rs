@@ -119,6 +119,7 @@ fn run(launch: LaunchOptions) {
                             )
                             .with_encryption_recovery(account_session.clone())
                             .with_profile(account_session.clone())
+                            .with_member_avatars(account_session.clone())
                             .with_devices(account_session.clone())
                             .with_device_verifier(account_session.clone())
                             .with_draft_store(account_session.clone())

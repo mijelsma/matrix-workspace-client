@@ -1,7 +1,8 @@
 use std::{io::Cursor, sync::Arc};
 
-use gpui_kit::RenderImage;
+use gpui_kit::{BackgroundExecutor, RenderImage};
 use image::{DynamicImage, Frame, ImageError, ImageFormat, ImageReader, Limits};
+use matrix_workspace_core::PROFILE_PICTURE_EDGE;
 
 pub(crate) const PREVIEW_DIMENSION_LIMIT: u32 = 2048;
 const PREVIEW_DECODER_LIMIT: u64 = 32 * 1024 * 1024;
@@ -54,6 +55,20 @@ pub(crate) fn render_thumbnail(image: DynamicImage) -> Arc<RenderImage> {
     // decoded image and doesn't reuse this smaller copy.
     const THUMBNAIL_RASTER_LIMIT: u32 = 640;
     render_raster(image.thumbnail(THUMBNAIL_RASTER_LIMIT, THUMBNAIL_RASTER_LIMIT))
+}
+
+pub(crate) async fn decode_avatar(
+    bytes: Vec<u8>,
+    background: &BackgroundExecutor,
+) -> Option<Arc<RenderImage>> {
+    background
+        .spawn(async move {
+            let edge = u32::from(PROFILE_PICTURE_EDGE);
+            decode_raster(&bytes)
+                .ok()
+                .map(|bitmap| render_raster(bitmap.thumbnail(edge, edge)))
+        })
+        .await
 }
 
 #[cfg(test)]

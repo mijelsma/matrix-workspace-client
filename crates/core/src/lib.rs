@@ -51,6 +51,8 @@ mod local_matrix_data_error;
 mod mark_room_read_error;
 mod matrix_data_source;
 mod matrix_space;
+mod member_avatar;
+mod member_avatars;
 mod mention_target;
 mod message;
 mod message_alert_backend;
@@ -172,6 +174,8 @@ pub use local_matrix_data_error::LocalMatrixDataError;
 pub use mark_room_read_error::MarkRoomReadError;
 pub use matrix_data_source::MatrixDataSource;
 pub use matrix_space::MatrixSpace;
+pub use member_avatar::MemberAvatar;
+pub use member_avatars::MemberAvatars;
 pub use mention_target::MentionTarget;
 pub use message::Message;
 pub use message_alert_backend::{

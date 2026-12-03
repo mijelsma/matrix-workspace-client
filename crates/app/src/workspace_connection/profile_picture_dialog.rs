@@ -20,7 +20,7 @@ use matrix_workspace_core::{
 use super::{WorkspaceConnection, account_picture::AccountPicturePreview};
 use crate::{
     design::{
-        components::{AvatarSize, profile_avatar},
+        components::{AvatarStyle, avatar},
         tokens::{color, space, typography},
     },
     local_file_picker::{PickerError, pick_local_file},
@@ -311,12 +311,7 @@ impl Render for ProfilePictureDialog {
                 div()
                     .id("profile-picture-preview")
                     .test_support()
-                    .child(profile_avatar(
-                        &label,
-                        preview,
-                        AvatarSize::Profile,
-                        palette,
-                    )),
+                    .child(avatar(&label, preview, AvatarStyle::Profile, palette)),
             )
             .child(
                 div()

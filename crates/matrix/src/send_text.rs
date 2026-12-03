@@ -21,7 +21,7 @@ use matrix_workspace_core::{
 };
 
 use crate::{
-    message_authors::cached_member_display_name, room_directory::joined_room,
+    message_authors::apply_message_author, room_directory::joined_room,
     room_history::message_timestamp, room_mention_targets::can_mention_room,
 };
 
@@ -73,8 +73,7 @@ pub(crate) async fn send_text(
     )
     .with_formatted_body(formatted)
     .replying_to(draft.reply_to);
-    let name = cached_member_display_name(&room, account.user_id()).await;
-    message.set_display_name(name.as_deref());
+    apply_message_author(&room, &mut message).await;
     Ok(message)
 }
 

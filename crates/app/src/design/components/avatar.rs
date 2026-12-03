@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
 
 use gpui_kit::{
     Div, FontWeight, IntoElement, ObjectFit, RenderImage, TestSupportExt as _, div, img,
@@ -17,7 +20,7 @@ pub(super) fn initials(name: &str) -> String {
 }
 
 pub(super) fn sidebar_avatar(initials: String, online: bool, palette: Palette) -> impl IntoElement {
-    avatar_face(initials, None, AvatarSize::Compact, palette)
+    avatar_face(initials, None, AvatarStyle::Compact, palette)
         .relative()
         .when(online, |avatar| {
             avatar.child(
@@ -34,29 +37,47 @@ pub(super) fn sidebar_avatar(initials: String, online: bool, palette: Palette) -
         })
 }
 
-pub(crate) enum AvatarSize {
+pub(crate) enum AvatarStyle<'a> {
     Compact,
     Profile,
+    Author(&'a str),
 }
 
-pub(crate) fn profile_avatar(
+pub(crate) fn avatar(
     label: &str,
     picture: Option<Arc<RenderImage>>,
-    size: AvatarSize,
+    style: AvatarStyle<'_>,
     palette: Palette,
-) -> impl IntoElement {
-    avatar_face(initials(label), picture, size, palette)
+) -> Div {
+    avatar_face(initials(label), picture, style, palette)
 }
 
 fn avatar_face(
     initials: String,
     picture: Option<Arc<RenderImage>>,
-    size: AvatarSize,
+    style: AvatarStyle<'_>,
     palette: Palette,
 ) -> Div {
-    let (size, corner, text) = match size {
-        AvatarSize::Compact => (dimension::COMPACT_AVATAR, radius::SM, typography::SECTION),
-        AvatarSize::Profile => (dimension::PROFILE_AVATAR, radius::MD, typography::TITLE),
+    let accent = (palette.accent_soft, palette.accent);
+    let (size, corner, text, (background, foreground)) = match style {
+        AvatarStyle::Compact => (
+            dimension::COMPACT_AVATAR,
+            radius::SM,
+            typography::SECTION,
+            accent,
+        ),
+        AvatarStyle::Profile => (
+            dimension::PROFILE_AVATAR,
+            radius::MD,
+            typography::TITLE,
+            accent,
+        ),
+        AvatarStyle::Author(sender) => (
+            dimension::AVATAR,
+            radius::MD,
+            typography::BODY,
+            author_colors(sender, palette),
+        ),
     };
     div()
         .size(px(size))
@@ -65,8 +86,8 @@ fn avatar_face(
         .items_center()
         .justify_center()
         .rounded(px(corner))
-        .bg(rgb(palette.accent_soft))
-        .text_color(rgb(palette.accent))
+        .bg(rgb(background))
+        .text_color(rgb(foreground))
         .text_size(px(text))
         .font_weight(FontWeight::SEMIBOLD)
         .map(|avatar| match picture {
@@ -80,4 +101,28 @@ fn avatar_face(
                     .test_support(),
             ),
         })
+}
+
+fn author_colors(sender: &str, palette: Palette) -> (u32, u32) {
+    let colors = [
+        (palette.avatar_blue, palette.avatar_blue_text),
+        (palette.avatar_gold, palette.avatar_gold_text),
+        (palette.avatar_green, palette.avatar_green_text),
+        (palette.avatar_lilac, palette.avatar_lilac_text),
+    ];
+    let mut hash = DefaultHasher::new();
+    sender.hash(&mut hash);
+    colors[(hash.finish() % colors.len() as u64) as usize]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_initials_from_the_first_two_words() {
+        assert_eq!(initials("Maya Chen"), "MC");
+        assert_eq!(initials("Riley"), "R");
+        assert_eq!(initials("@alice:example.org"), "A");
+    }
 }

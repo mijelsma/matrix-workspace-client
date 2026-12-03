@@ -39,21 +39,22 @@ use matrix_workspace_core::{
     HomeserverDiscoveryFuture, HomeserverDiscoveryResult, IncomingDeviceVerification,
     InvitationError, InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LoadDraftFuture,
     LoadProfilePictureFuture, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataFuture,
-    MarkRoomReadError, MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit,
-    MessageMention, MessageReaction, OutgoingAttachment, OutgoingMessageEdit,
-    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, ProfileError, ProfilePicture, ProfilePictureEdit,
-    ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
-    RetainedMatrixAccount, RetainedMatrixAccountsFuture, Room, RoomAccess, RoomDirectory,
-    RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage,
-    RoomHistoryRequest, RoomInvitation, RoomMentionTargets, RoomMentionTargetsFuture,
-    RoomParticipant, RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomSyncFuture,
-    RoomTimeline, RoomTimelineUpdate, RoomTypingUpdate, SaveDisplayNameFuture, SaveDraftFuture,
-    SaveProfilePictureFuture, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture,
-    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignInCapabilities, SignInProvider, SignOutError, SignOutFuture,
-    SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
-    StartDeviceVerificationFuture, TypingNoticeFuture, VerificationEmoji, WorkspaceSnapshot,
+    MarkRoomReadError, MarkRoomReadFuture, MatrixDataSource, MatrixSpace, MemberAvatar,
+    MemberAvatars, Message, MessageEdit, MessageMention, MessageReaction, OutgoingAttachment,
+    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ProfileError, ProfilePicture,
+    ProfilePictureEdit, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
+    RemoteSignOutStatus, RetainedMatrixAccount, RetainedMatrixAccountsFuture, Room, RoomAccess,
+    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomHistoryPage, RoomHistoryRequest, RoomInvitation, RoomMentionTargets,
+    RoomMentionTargetsFuture, RoomParticipant, RoomReadState, RoomReadUpdate, RoomSyncBatch,
+    RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate, RoomTypingUpdate,
+    SaveDisplayNameFuture, SaveDraftFuture, SaveProfilePictureFuture, SavedAccountsFuture,
+    SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
+    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
+    SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
+    SsoSignInOutcome, StartDeviceVerificationFuture, TypingNoticeFuture, VerificationEmoji,
+    WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -3152,6 +3153,136 @@ fn groups_nearby_messages_and_keeps_each_time_and_action_available(cx: &mut Test
         })
         .unwrap();
     }
+}
+
+struct FixtureMemberAvatars {
+    requests: RefCell<Vec<String>>,
+    payload: Vec<u8>,
+    pending_cancelled: Rc<Cell<bool>>,
+}
+
+impl MemberAvatars for FixtureMemberAvatars {
+    fn load_member_avatar(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        source: MemberAvatar,
+    ) -> LoadProfilePictureFuture {
+        assert_eq!(account, authenticated_account());
+        assert_eq!(room_id, "!studio:example.org");
+        self.requests.borrow_mut().push(source.as_mxc().to_owned());
+        match source.as_mxc() {
+            "mxc://example.org/broken" => {
+                Box::pin(async { Ok(ProfilePicture::Thumbnail(b"not a raster".to_vec())) })
+            }
+            "mxc://example.org/pending" => {
+                let signal = DropSignal(self.pending_cancelled.clone());
+                Box::pin(async move {
+                    let _signal = signal;
+                    pending().await
+                })
+            }
+            "mxc://example.org/new" => {
+                let bytes = self.payload.clone();
+                Box::pin(async move { Ok(ProfilePicture::Thumbnail(bytes)) })
+            }
+            source => panic!("unexpected avatar reference in synthetic fixture: {source}"),
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn timeline_author_photos_share_visible_requests_and_release_them_on_room_switch(
+    cx: &mut TestAppContext,
+) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!other:example.org", "other", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().extend([
+        (
+            "!studio:example.org",
+            Box::pin(async {
+                let messages =
+                    [
+                        ("$1", "maya", Some("old")),
+                        ("$2", "sam", None),
+                        ("$3", "maya", Some("new")),
+                        ("$4", "max", Some("broken")),
+                        ("$5", "alex", Some("pending")),
+                    ]
+                    .into_iter()
+                    .map(|(event, author, avatar)| {
+                        let mut message = Message::new(
+                            event,
+                            format!("@{author}:example.org"),
+                            "09:12",
+                            "Synthetic note",
+                        );
+                        message.set_author_avatar(avatar.and_then(|id| {
+                            MemberAvatar::from_mxc(&format!("mxc://example.org/{id}"))
+                        }));
+                        message
+                    })
+                    .collect();
+                Ok(RoomHistoryPage {
+                    source: MatrixDataSource::Homeserver,
+                    timeline: RoomTimeline {
+                        messages,
+                        ..RoomTimeline::default()
+                    },
+                    previous: None,
+                })
+            }) as RoomHistoryFuture,
+        ),
+        (
+            "!other:example.org",
+            Box::pin(async { Ok(RoomHistoryPage::default()) }),
+        ),
+    ]);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(32, 32, image::Rgb([13, 117, 200]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let avatars = Rc::new(FixtureMemberAvatars {
+        requests: RefCell::default(),
+        payload: png.into_inner(),
+        pending_cancelled: Rc::default(),
+    });
+    let window = open_restored_workspace_with_services(cx, adapter, |services| {
+        services.with_member_avatars(avatars.clone())
+    });
+    cx.run_until_parked();
+    assert!(avatars.requests.borrow().is_empty());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("avatar-photo").len(), 2);
+        assert_eq!(
+            avatars.requests.borrow().as_slice(),
+            [
+                "mxc://example.org/new",
+                "mxc://example.org/broken",
+                "mxc://example.org/pending",
+            ]
+        );
+        assert!(!avatars.pending_cancelled.get());
+        window.click(("room", 1usize), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(avatars.pending_cancelled.get());
 }
 
 #[gpui_kit::test]
