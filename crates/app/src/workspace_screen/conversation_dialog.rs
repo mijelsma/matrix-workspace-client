@@ -1,0 +1,323 @@
+use std::{cell::Cell, rc::Rc};
+
+use gpui_kit::{
+    App, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    assets::IconName,
+    component::{
+        ActiveTheme as _, Disableable as _, WindowExt as _,
+        button::{Button, ButtonCustomVariant, ButtonVariants as _},
+        input::{Input, InputEvent, InputState},
+    },
+    div,
+    prelude::*,
+    px, rgb,
+};
+use matrix_workspace_core::{
+    AuthenticatedAccount, ChannelCreationError, DirectChatError, Room, RoomAccess,
+};
+
+use super::WorkspaceScreen;
+use crate::design::tokens::{color, space, typography};
+
+#[derive(Clone, Copy)]
+pub(super) enum ConversationOperation {
+    DirectMessage,
+    CreateChannel,
+}
+
+struct DialogCopy {
+    trigger: &'static str,
+    title: &'static str,
+    description: Option<&'static str>,
+    input: &'static str,
+    label: &'static str,
+    placeholder: &'static str,
+    required: &'static str,
+    error: &'static str,
+    cancel: &'static str,
+    submit: &'static str,
+    action: &'static str,
+    pending: &'static str,
+}
+
+const SESSION_CHANGED: &str = "The active Matrix account changed.";
+
+impl ConversationOperation {
+    fn copy(self) -> DialogCopy {
+        match self {
+            Self::DirectMessage => DialogCopy {
+                trigger: "new-direct-message",
+                title: "New direct message",
+                description: None,
+                input: "direct-message-user-id",
+                label: "Matrix user ID",
+                placeholder: "@person:example.org",
+                required: "Enter a full Matrix user ID.",
+                error: "open-direct-chat-error",
+                cancel: "cancel-direct-chat",
+                submit: "open-direct-chat",
+                action: "Open conversation",
+                pending: "Opening…",
+            },
+            Self::CreateChannel => DialogCopy {
+                trigger: "new-channel",
+                title: "Create channel",
+                description: Some("Only invited members can join this encrypted channel."),
+                input: "channel-name",
+                label: "Channel name",
+                placeholder: "e.g. project planning",
+                required: "Enter a channel name.",
+                error: "create-channel-error",
+                cancel: "cancel-create-channel",
+                submit: "create-channel",
+                action: "Create channel",
+                pending: "Creating…",
+            },
+        }
+    }
+
+    async fn request(
+        self,
+        source: Rc<dyn RoomAccess>,
+        account: AuthenticatedAccount,
+        input: String,
+    ) -> Result<Room, &'static str> {
+        match self {
+            Self::DirectMessage => source
+                .open_direct_chat(account, input)
+                .await
+                .map_err(|error| match error {
+                    DirectChatError::InvalidUserId => self.copy().required,
+                    DirectChatError::OwnAccount => "Enter another person's Matrix user ID.",
+                    DirectChatError::SessionChanged => SESSION_CHANGED,
+                    DirectChatError::PermissionDenied => "The homeserver denied the invitation.",
+                    DirectChatError::RequestFailed => "Could not open the conversation. Try again.",
+                }),
+            Self::CreateChannel => source
+                .create_channel(account, input)
+                .await
+                .map_err(|error| match error {
+                    ChannelCreationError::MissingName => self.copy().required,
+                    ChannelCreationError::SessionChanged => SESSION_CHANGED,
+                    ChannelCreationError::PermissionDenied => {
+                        "The homeserver denied channel creation."
+                    }
+                    ChannelCreationError::RequestFailed => {
+                        "Could not create the channel. Check the channel list before retrying."
+                    }
+                }),
+        }
+    }
+}
+
+struct ConversationDialog {
+    operation: ConversationOperation,
+    account: AuthenticatedAccount,
+    source: Rc<dyn RoomAccess>,
+    workspace: WeakEntity<WorkspaceScreen>,
+    input: Entity<InputState>,
+    _submit: Subscription,
+    request: Option<Task<()>>,
+    error: Option<&'static str>,
+}
+
+impl WorkspaceScreen {
+    pub(super) fn conversation_action_button(
+        &self,
+        operation: ConversationOperation,
+        style: ButtonCustomVariant,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
+        let live = self.current_live_rooms(cx)?;
+        Some(
+            Button::new(operation.copy().trigger)
+                .compact()
+                .custom(style)
+                .icon(IconName::Plus)
+                .disabled(!live.is_loaded())
+                .accessibility_label(operation.copy().title)
+                .on_click(cx.listener(move |screen, _: &ClickEvent, window, cx| {
+                    screen.open_conversation_dialog(operation, window, cx);
+                })),
+        )
+    }
+
+    fn open_conversation_dialog(
+        &self,
+        operation: ConversationOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.active_account(cx).cloned() else {
+            return;
+        };
+        let Some(live) = self.current_live_rooms(cx).filter(|live| live.is_loaded()) else {
+            return;
+        };
+        let source = live.source.clone();
+        let workspace = cx.weak_entity();
+        let form =
+            cx.new(|cx| ConversationDialog::new(operation, account, source, workspace, window, cx));
+        let initial_focus = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if initial_focus.replace(false) {
+                form.read(cx)
+                    .input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            }
+            let cancel = form.clone();
+            dialog
+                .title(operation.copy().title)
+                .max_w(window.viewport_size().width - px(space::XL))
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, _, cx| cancel.update(cx, |form, _| form.request = None))
+                .child(form.clone())
+        });
+    }
+}
+
+impl ConversationDialog {
+    fn new(
+        operation: ConversationOperation,
+        account: AuthenticatedAccount,
+        source: Rc<dyn RoomAccess>,
+        workspace: WeakEntity<WorkspaceScreen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(operation.copy().placeholder));
+        let submit = cx.subscribe_in(&input, window, |form, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                form.submit(window, cx);
+            }
+        });
+        Self {
+            operation,
+            account,
+            source,
+            workspace,
+            input,
+            _submit: submit,
+            request: None,
+            error: None,
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.request.is_some() {
+            return;
+        }
+        let input = self.input.read(cx).value().trim().to_owned();
+        if input.is_empty() {
+            self.error = Some(self.operation.copy().required);
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        let (operation, source, account) =
+            (self.operation, self.source.clone(), self.account.clone());
+        self.request = Some(cx.spawn_in(window, async move |form, cx| {
+            let result = operation.request(source, account, input).await;
+            let _ = form.update_in(cx, |form, window, cx| {
+                if form.request.take().is_none() {
+                    return;
+                }
+                match result {
+                    Ok(room) => {
+                        if let Some(focus) = form.open_conversation(room, window, cx) {
+                            window.close_dialog(cx);
+                            window.defer(cx, move |window, cx| focus.focus(window, cx));
+                        } else {
+                            form.error = Some(SESSION_CHANGED);
+                        }
+                    }
+                    Err(error) => form.error = Some(error),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn open_conversation(
+        &self,
+        room: Room,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<FocusHandle> {
+        self.workspace
+            .update(cx, |workspace, cx| {
+                if workspace.active_account(cx) != Some(&self.account) {
+                    return None;
+                }
+                let room_id = room.id.clone();
+                workspace.workspace.upsert_room(room);
+                workspace.select_room(room_id, window, cx);
+                Some(workspace.composer.read(cx).focus_handle(cx))
+            })
+            .ok()
+            .flatten()
+    }
+}
+
+impl Render for ConversationDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = color::for_dark_mode(cx.theme().is_dark());
+        let copy = self.operation.copy();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(space::MD))
+            .children(copy.description.map(|description| {
+                div()
+                    .text_size(px(typography::META))
+                    .text_color(rgb(palette.text_muted))
+                    .child(description)
+            }))
+            .child(
+                Input::new(&self.input)
+                    .id(copy.input)
+                    .aria_label(copy.label)
+                    .w_full(),
+            )
+            .children(self.error.map(|error| {
+                div()
+                    .id(copy.error)
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label(error)
+                    .text_size(px(typography::META))
+                    .text_color(rgb(palette.danger))
+                    .child(error)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(space::SM))
+                    .child(
+                        Button::new(copy.cancel)
+                            .label("Cancel")
+                            .on_click(cx.listener(|form, _, window, cx| {
+                                form.request = None;
+                                window.close_dialog(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(copy.submit)
+                            .primary()
+                            .label(if self.request.is_some() {
+                                copy.pending
+                            } else {
+                                copy.action
+                            })
+                            .disabled(self.request.is_some())
+                            .on_click(cx.listener(|form, _, window, cx| form.submit(window, cx))),
+                    ),
+            )
+    }
+}

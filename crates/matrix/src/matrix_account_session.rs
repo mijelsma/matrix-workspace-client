@@ -12,14 +12,15 @@ use std::sync::Mutex;
 
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
-    AccountActivationFuture, AccountDirectory, AuthenticatedAccount, DirectChatError,
-    DirectChatFuture, InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData,
-    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
-    SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    AccountActivationFuture, AccountDirectory, AuthenticatedAccount, ChannelCreationError,
+    ChannelCreationFuture, DirectChatError, DirectChatFuture, InvitationError, InvitationFuture,
+    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    LocalMatrixDataStatusFuture, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, PasswordSignInRequest, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
+    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomSyncError, RoomSyncFuture, SavedAccountsFuture, SendTextError, SendTextFuture,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError,
+    SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -28,6 +29,7 @@ use crate::BrowserSessionPersistence as PlatformSessionPersistence;
 use crate::NativeSessionPersistence as PlatformSessionPersistence;
 use crate::{
     PersistentClientError, PersistentMatrixClient,
+    create_channel::create_channel,
     direct_chat::open_direct_chat,
     homeserver_input::validate_homeserver_input,
     open_persistent_client,
@@ -312,6 +314,15 @@ impl RoomAccess for MatrixAccountSession {
             open_direct_chat(client, peer).await
         };
         run_sdk_operation(operation, DirectChatError::RequestFailed)
+    }
+    fn create_channel(&self, account: AuthenticatedAccount, name: String) -> ChannelCreationFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(ChannelCreationError::SessionChanged)?;
+            create_channel(client, name).await
+        };
+        run_sdk_operation(operation, ChannelCreationError::RequestFailed)
     }
 }
 
@@ -913,6 +924,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn creates_an_invite_only_channel_with_encryption_in_the_initial_state() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+        let account = session.authenticate(request).await.expect("mock login");
+        assert_eq!(
+            session.create_channel(account.clone(), "  ".into()).await,
+            Err(ChannelCreationError::MissingName),
+        );
+
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/createRoom"))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "name": "Project planning",
+                "preset": "private_chat",
+                "initial_state": [{
+                    "type": "m.room.encryption",
+                    "state_key": "",
+                    "content": {"algorithm": "m.megolm.v1.aes-sha2"}
+                }]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "room_id": "!planning:example.org"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let channel = session
+            .create_channel(account, "  Project planning  ".into())
+            .await
+            .expect("create encrypted channel");
+        assert_eq!(channel.id, "!planning:example.org");
+        assert_eq!(channel.name, "Project planning");
+        assert_eq!(channel.kind, matrix_workspace_core::RoomKind::Channel);
+    }
+
+    #[tokio::test]
     async fn reads_joined_channels_direct_messages_and_recent_text_for_the_account() {
         let server = matrix_homeserver().await;
         mock_login(&server, 200, successful_login()).await;
@@ -1058,6 +1115,38 @@ mod tests {
                 .joined
                 .iter()
                 .any(|room| room.kind == matrix_workspace_core::RoomKind::Direct)
+        );
+
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .and(wiremock::matchers::query_param("since", "updated-direct"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{
+                    "next_batch":"updated-name",
+                    "rooms":{"join":{
+                        "!zebra:example.org":{"timeline":{"events":[
+                            {"type":"m.room.name","state_key":"","sender":"@alice:example.org",
+                             "origin_server_ts":12345,"event_id":"$new-name","content":{"name":"New name"}}
+                        ]}}
+                    }}
+                }"#,
+                "application/json",
+            ))
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let updated_directory = session
+            .sync_room_updates(account.clone())
+            .await
+            .expect("sync should register the room name")
+            .directory
+            .expect("room state in the timeline updates the sidebar without a membership change");
+        assert!(
+            updated_directory
+                .joined
+                .iter()
+                .any(|room| { room.id == "!zebra:example.org" && room.name == "New name" })
         );
 
         assert!(matches!(

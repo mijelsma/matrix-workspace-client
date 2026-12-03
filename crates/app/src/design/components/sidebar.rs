@@ -23,6 +23,7 @@ pub(crate) struct SidebarLayout {
     pub(crate) workspace_control: Option<AnyElement>,
     pub(crate) invitations: Vec<AnyElement>,
     pub(crate) start_direct_message: Option<AnyElement>,
+    pub(crate) create_channel: Option<AnyElement>,
     pub(crate) palette: Palette,
     pub(crate) scroll: ScrollHandle,
 }
@@ -41,6 +42,7 @@ pub(crate) fn conversation_sidebar(
         workspace_control,
         invitations,
         start_direct_message,
+        create_channel,
         palette,
         scroll,
     } = layout;
@@ -163,7 +165,7 @@ pub(crate) fn conversation_sidebar(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(palette.nav_muted))
                 .child("Channels")
-                .child("+"),
+                .children(create_channel),
         )
         .child(
             div()

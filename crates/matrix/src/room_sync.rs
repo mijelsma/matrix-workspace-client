@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use matrix_sdk::{Client, Error, config::SyncSettings};
+use matrix_sdk::{Client, Error, config::SyncSettings, ruma::serde::Raw, sync::State};
 use matrix_workspace_core::{RoomSyncBatch, RoomSyncError, RoomTimelineUpdate};
 
 use crate::{
@@ -23,7 +23,23 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
     let direct_rooms_changed = update.account_data.iter().any(|event| {
         event.get_field::<String>("type").ok().flatten().as_deref() == Some("m.direct")
     });
-    let directory = if !direct_rooms_changed && before == visible_memberships(&client) {
+    // Creating or joining inserts a room into the SDK before its room state
+    // arrives. Refresh the projection when that state catches up.
+    let room_metadata_changed = update.rooms.joined.values().any(|room| match &room.state {
+        State::Before(events) => {
+            events.iter().any(updates_room_metadata)
+                || room
+                    .timeline
+                    .events
+                    .iter()
+                    .any(|event| updates_room_metadata(event.raw()))
+        }
+        State::After(events) => events.iter().any(updates_room_metadata),
+    });
+    let directory = if !direct_rooms_changed
+        && !room_metadata_changed
+        && before == visible_memberships(&client)
+    {
         None
     } else {
         Some(project_directory(&client).await)
@@ -46,4 +62,11 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
         directory,
         timelines,
     })
+}
+
+fn updates_room_metadata<T>(event: &Raw<T>) -> bool {
+    matches!(
+        event.get_field::<String>("type").ok().flatten().as_deref(),
+        Some("m.room.name" | "m.room.canonical_alias" | "m.room.topic")
+    )
 }

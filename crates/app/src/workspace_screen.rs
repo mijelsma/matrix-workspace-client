@@ -1,4 +1,4 @@
-mod direct_message_dialog;
+mod conversation_dialog;
 mod live_rooms;
 mod message_delivery;
 mod room_history;
@@ -37,6 +37,7 @@ use crate::{
     presentation::{conversation_label, message_prompt},
     workspace_connection::WorkspaceConnection,
 };
+use conversation_dialog::ConversationOperation;
 use live_rooms::LiveRooms;
 
 pub struct WorkspaceScreen {
@@ -347,9 +348,15 @@ impl Render for WorkspaceScreen {
         let has_accounts = account_menu.is_some();
         let invitations = self.invitation_rows(palette, cx);
         let start_direct_message = self
-            .start_direct_message_button(nav_button, cx)
+            .conversation_action_button(ConversationOperation::DirectMessage, nav_button, cx)
             .map(IntoElement::into_any_element);
-        let can_navigate = has_conversations || has_accounts || !invitations.is_empty();
+        let create_channel = self
+            .conversation_action_button(ConversationOperation::CreateChannel, nav_button, cx)
+            .map(IntoElement::into_any_element);
+        let can_navigate = has_conversations
+            || has_accounts
+            || create_channel.is_some()
+            || !invitations.is_empty();
         let navigation_open = is_narrow && can_navigate && self.narrow_navigation.is_open;
         let back = navigation_open.then(|| {
             Button::new("back-to-conversation")
@@ -456,6 +463,7 @@ impl Render for WorkspaceScreen {
                         workspace_control: account_menu,
                         invitations,
                         start_direct_message,
+                        create_channel,
                         palette,
                         scroll: self.sidebar_scroll.clone(),
                     },

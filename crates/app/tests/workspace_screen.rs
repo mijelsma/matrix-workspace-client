@@ -23,8 +23,9 @@ use matrix_workspace_client::{
 };
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
-    AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount, DirectChatError,
-    DirectChatFuture, HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
+    AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount,
+    ChannelCreationError, ChannelCreationFuture, DirectChatError, DirectChatFuture,
+    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
     HomeserverDiscoveryResult, InvitationError, InvitationFuture, InvitationResponse,
     LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
     Message, OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
@@ -2880,6 +2881,83 @@ fn opens_direct_chat_with_enter_and_preserves_the_channel_draft(cx: &mut TestApp
     );
 }
 
+#[gpui_kit::test]
+fn creates_a_channel_with_enter_and_keeps_the_name_when_the_homeserver_denies_it(
+    cx: &mut TestAppContext,
+) {
+    let adapter = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!planning:example.org",
+        Box::pin(async { Ok(RoomHistoryPage::default()) }),
+    ));
+    let responses: [ChannelCreationFuture; 2] = [
+        Box::pin(async { Err(ChannelCreationError::PermissionDenied) }),
+        Box::pin(async {
+            Ok(Room::new(
+                "!planning:example.org",
+                "Project planning",
+                "",
+                0,
+                Vec::new(),
+            ))
+        }),
+    ];
+    adapter.channel_requests.borrow_mut().extend(responses);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-channel-navigation", cx);
+        window.render_frame(cx);
+        window.click("new-channel", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Channel name").focused(), Some(true));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("create-channel-error").label(),
+            Some("Enter a channel name.")
+        );
+        assert!(adapter.channel_names.borrow().is_empty());
+        window.input("  Project planning  ", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("create-channel-error").label(),
+            Some("The homeserver denied channel creation."),
+        );
+        assert_eq!(
+            window.find_by_label("Channel name").value(),
+            Some("  Project planning  "),
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("channel-name").is_none());
+        assert_eq!(
+            window.find_by_label("Message #Project planning").focused(),
+            Some(true)
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        adapter.channel_names.borrow().as_slice(),
+        &["Project planning", "Project planning"],
+    );
+}
+
 type FixtureRoomListFuture = Pin<Box<dyn Future<Output = Result<Vec<Room>, RoomDirectoryError>>>>;
 
 struct RoomRequests {
@@ -2893,6 +2971,8 @@ struct RoomRequests {
     responded: RefCell<Vec<(String, InvitationResponse)>>,
     direct_chats: RefCell<VecDeque<DirectChatFuture>>,
     direct_peers: RefCell<Vec<String>>,
+    channel_requests: RefCell<VecDeque<ChannelCreationFuture>>,
+    channel_names: RefCell<Vec<String>>,
     expected_accounts: RefCell<Vec<AuthenticatedAccount>>,
 }
 
@@ -2965,6 +3045,15 @@ impl RoomAccess for RoomRequests {
             .pop_front()
             .expect("expected a direct chat")
     }
+
+    fn create_channel(&self, account: AuthenticatedAccount, name: String) -> ChannelCreationFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.channel_names.borrow_mut().push(name);
+        self.channel_requests
+            .borrow_mut()
+            .pop_front()
+            .expect("expected a channel creation")
+    }
 }
 
 fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> Rc<RoomRequests> {
@@ -2979,6 +3068,8 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         responded: RefCell::default(),
         direct_chats: RefCell::default(),
         direct_peers: RefCell::default(),
+        channel_requests: RefCell::default(),
+        channel_names: RefCell::default(),
         expected_accounts: RefCell::new(vec![authenticated_account()]),
     })
 }
