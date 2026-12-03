@@ -265,7 +265,7 @@ impl Render for ComponentGallery {
                             is_narrow,
                             width - px(2. * space::XXL + 2.),
                             palette,
-                            MessageBodyFormat::Markdown,
+                            MessageBodyFormat::PreviewMarkdown,
                         )),
                     )
                     .child(composer(

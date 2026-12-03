@@ -1,8 +1,10 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use gpui_kit::component::text::TextView;
-use gpui_kit::{FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*, px, rgb};
-use matrix_workspace_core::Message;
+use gpui_kit::{
+    App, FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*, px, rgb,
+};
+use matrix_workspace_core::{Message, is_message_link};
 
 use super::avatar::initials;
 
@@ -12,8 +14,8 @@ use crate::{
 };
 
 pub(crate) enum MessageBodyFormat {
-    PlainText,
-    Markdown,
+    Matrix,
+    PreviewMarkdown,
 }
 
 pub(crate) fn message_row(
@@ -27,13 +29,18 @@ pub(crate) fn message_row(
 ) -> impl IntoElement {
     let (avatar_background, avatar_text) = avatar_colors(&message.sender, palette);
     let sender_initials = initials(&message.sender);
-    let horizontal_padding = if narrow { space::LG } else { space::XXL } * 2.;
-    let available_body_width = row_width - px(horizontal_padding + dimension::AVATAR + space::MD);
-    let body_width = available_body_width.min(px(760.));
+    let available_body_width = available_body_width(narrow, row_width);
+    let body_width = message_body_width(narrow, row_width);
     let body_id = ("message-body", index);
     let body = match format {
-        MessageBodyFormat::PlainText => TextView::html(body_id, plain_text_document(&message.body)),
-        MessageBodyFormat::Markdown => TextView::markdown(body_id, message.body),
+        MessageBodyFormat::Matrix => {
+            let html = message.formatted_body().map_or_else(
+                || plain_text_document(&message.body),
+                |formatted| formatted.html().to_owned(),
+            );
+            TextView::html(body_id, html)
+        }
+        MessageBodyFormat::PreviewMarkdown => TextView::markdown(body_id, message.body),
     };
     let mut content = div()
         .id(("message-content", index))
@@ -66,7 +73,13 @@ pub(crate) fn message_row(
                 ),
         )
         .child(
-            body.selectable(true)
+            body.link(|link, _| is_message_link(link.url.as_str()).then(|| link.clone()))
+                .on_link_click(|url, _, _, cx| {
+                    if is_message_link(url.as_str()) {
+                        open_message_link(url.as_str(), cx);
+                    }
+                })
+                .selectable(true)
                 .scrollable(false)
                 .w(body_width)
                 .max_w(body_width)
@@ -122,6 +135,27 @@ pub(crate) fn message_row(
                 .child(sender_initials),
         )
         .child(content)
+}
+
+pub(crate) fn message_body_width(narrow: bool, row_width: Pixels) -> Pixels {
+    available_body_width(narrow, row_width).min(px(760.))
+}
+
+fn available_body_width(narrow: bool, row_width: Pixels) -> Pixels {
+    let horizontal_padding = if narrow { space::LG } else { space::XXL } * 2.;
+    (row_width - px(horizontal_padding + dimension::AVATAR + space::MD)).max(px(1.))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn open_message_link(url: &str, cx: &mut App) {
+    cx.open_url(url);
+}
+
+#[cfg(target_family = "wasm")]
+fn open_message_link(url: &str, _: &mut App) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.open_with_url_and_target_and_features(url, "_blank", "noopener,noreferrer");
+    }
 }
 
 fn plain_text_document(text: &str) -> String {

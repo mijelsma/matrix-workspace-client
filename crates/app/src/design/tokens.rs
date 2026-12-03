@@ -126,6 +126,10 @@ pub mod dimension {
     pub const MESSAGE_ROW_MAX: f32 = 166.;
     pub const INVITATION_LIST_MAX: f32 = 176.;
     pub const MESSAGE_LINE: f32 = 21.;
+    pub const MESSAGE_CODE_FRAME: f32 = 44.;
+    pub const MESSAGE_CODE_INSET: f32 = 34.;
+    pub const MESSAGE_CODE_CHARACTER: f32 = 8.1;
+    pub const MESSAGE_BLOCK_GAP: f32 = 8.;
     pub const MESSAGE_ACCESSORIES: f32 = 30.;
 }
 

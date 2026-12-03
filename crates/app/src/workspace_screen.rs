@@ -30,10 +30,10 @@ use crate::{
     design::{
         components::{
             MessageBodyFormat, SelectRoom, SidebarLayout, WorkspaceEmptyState, WorkspaceHeading,
-            composer, conversation_sidebar, message_row, status_banner, workspace_empty_state,
-            workspace_header, workspace_rail,
+            composer, conversation_sidebar, message_body_width, message_row, status_banner,
+            workspace_empty_state, workspace_header, workspace_rail,
         },
-        tokens::{breakpoint, color, dimension},
+        tokens::{breakpoint, color, dimension, typography},
     },
     narrow_navigation::NarrowNavigation,
     presentation::{conversation_label, message_prompt},
@@ -288,9 +288,9 @@ impl WorkspaceScreen {
                                     timeline_width,
                                     palette,
                                     if is_live {
-                                        MessageBodyFormat::PlainText
+                                        MessageBodyFormat::Matrix
                                     } else {
-                                        MessageBodyFormat::Markdown
+                                        MessageBodyFormat::PreviewMarkdown
                                     },
                                 )
                             })
@@ -546,20 +546,50 @@ fn timeline_row_height(
     } else {
         82
     };
-    let lines = message
-        .body
-        .split('\n')
-        .map(|line| line.chars().count().div_ceil(characters_per_line).max(1))
-        .sum::<usize>();
+    let wrapped_lines = |length: usize| length.div_ceil(characters_per_line).max(1);
+    let lines: usize = message.formatted_body().map_or_else(
+        || {
+            message
+                .body
+                .split('\n')
+                .map(|line| wrapped_lines(line.chars().count()))
+                .sum()
+        },
+        |formatted| {
+            let body_width = f32::from(message_body_width(narrow, timeline_width));
+            let count_lines = |lengths: &[usize], width: f32, character_width: f32| {
+                let capacity = (width / character_width).floor().max(1.) as usize;
+                lengths
+                    .iter()
+                    .map(|length| length.div_ceil(capacity).max(1))
+                    .sum::<usize>()
+            };
+            count_lines(
+                formatted.line_lengths(),
+                body_width,
+                typography::BODY * 0.53,
+            ) + count_lines(
+                formatted.code_line_lengths(),
+                body_width - dimension::MESSAGE_CODE_INSET,
+                dimension::MESSAGE_CODE_CHARACTER,
+            )
+        },
+    );
     let decoration = if has_accessories {
         dimension::MESSAGE_ACCESSORIES
     } else {
         0.
     };
-    (dimension::MESSAGE_ROW_MIN
+    let height = dimension::MESSAGE_ROW_MIN
         + (lines.saturating_sub(1) as f32 * dimension::MESSAGE_LINE)
-        + decoration)
-        .min(dimension::MESSAGE_ROW_MAX)
+        + decoration;
+    if let Some(formatted) = message.formatted_body() {
+        height
+            + formatted.code_block_count() as f32 * dimension::MESSAGE_CODE_FRAME
+            + formatted.block_count().saturating_sub(1) as f32 * dimension::MESSAGE_BLOCK_GAP
+    } else {
+        height.min(dimension::MESSAGE_ROW_MAX)
+    }
 }
 
 #[cfg(test)]
@@ -574,6 +604,34 @@ mod tests {
             timeline_row_height(&message, true, px(620.), false)
                 > timeline_row_height(&message, false, px(868.), false)
         );
+    }
+
+    #[test]
+    fn formatted_rows_make_space_for_rich_blocks_even_with_a_short_plain_fallback() {
+        let plain = Message::new("one", "Maya", "09:12", "Status");
+        let formatted = plain.clone().with_formatted_body(
+            matrix_workspace_core::FormattedMessageBody::from_html(
+                "<p>Status</p><pre><code>let ready = true;\nready;</code></pre>",
+            ),
+        );
+        assert!(
+            timeline_row_height(&formatted, true, px(360.), false)
+                >= timeline_row_height(&plain, true, px(360.), false)
+                    + 2. * dimension::MESSAGE_LINE
+                    + dimension::MESSAGE_CODE_FRAME
+        );
+    }
+
+    #[test]
+    fn code_wrap_accounts_for_the_wider_font_and_the_code_block_inset() {
+        let code = "x".repeat(130);
+        let html = format!("<pre><code>{code}</code></pre><p>After the code block.</p>");
+        let message = Message::new("one", "Maya", "09:12", &code).with_formatted_body(
+            matrix_workspace_core::FormattedMessageBody::from_html(&html),
+        );
+        let narrow_height = timeline_row_height(&message, true, px(360.), false);
+        let desktop_height = timeline_row_height(&message, false, px(850.), false);
+        assert_eq!(narrow_height - desktop_height, 3. * dimension::MESSAGE_LINE);
     }
 
     #[test]

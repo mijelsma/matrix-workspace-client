@@ -7,8 +7,11 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-gpui-kit.workspace = true
+gpui-kit = { workspace = true, features = ["syntect"] }
 matrix-workspace-core.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+web-sys.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

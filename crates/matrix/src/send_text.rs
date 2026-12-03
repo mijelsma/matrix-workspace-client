@@ -1,8 +1,13 @@
 use matrix_sdk::{
     Client,
-    ruma::{MilliSecondsSinceUnixEpoch, events::room::message::RoomMessageEventContent},
+    ruma::{
+        MilliSecondsSinceUnixEpoch,
+        events::room::message::{FormattedBody, RoomMessageEventContent},
+    },
 };
-use matrix_workspace_core::{AuthenticatedAccount, Message, OutgoingText, SendTextError};
+use matrix_workspace_core::{
+    AuthenticatedAccount, FormattedMessageBody, Message, OutgoingText, SendTextError,
+};
 
 use crate::{room_directory::joined_room, room_history::message_timestamp};
 
@@ -12,7 +17,12 @@ pub(crate) async fn send_text(
     request: OutgoingText,
 ) -> Result<Message, SendTextError> {
     let room = joined_room(&client, request.room_id()).ok_or(SendTextError::RoomUnavailable)?;
-    let content = RoomMessageEventContent::text_plain(request.body().to_owned());
+    let formatted = FormattedBody::markdown(request.body())
+        .and_then(|formatted| FormattedMessageBody::from_html(&formatted.body));
+    let content = match &formatted {
+        Some(formatted) => RoomMessageEventContent::text_html(request.body(), formatted.html()),
+        None => RoomMessageEventContent::text_plain(request.body()),
+    };
     let result = room
         .send(content)
         .with_transaction_id(request.transaction_id().into())
@@ -32,5 +42,6 @@ pub(crate) async fn send_text(
         account.user_id(),
         message_timestamp(MilliSecondsSinceUnixEpoch::now()),
         request.into_body(),
-    ))
+    )
+    .with_formatted_body(formatted))
 }

@@ -1504,7 +1504,7 @@ mod tests {
                 r#"{
                     "start":"newest",
                     "chunk":[
-                        {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":120000,"room_id":"!zebra:example.org","event_id":"$new","content":{"msgtype":"m.text","body":"Newer synthetic message"}},
+                        {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":120000,"room_id":"!zebra:example.org","event_id":"$new","content":{"msgtype":"m.text","body":"Newer synthetic message","format":"org.matrix.custom.html","formatted_body":"<strong>Newer synthetic message</strong><img src=\"https://example.org/tracker\">"}},
                         {"type":"m.room.encrypted","sender":"@alice:example.org","origin_server_ts":90000,"room_id":"!zebra:example.org","event_id":"$encrypted","content":{"algorithm":"m.megolm.v1.aes-sha2","ciphertext":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","session_id":"fixture-only","sender_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","device_id":"TESTDEVICE"}},
                         {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":60000,"room_id":"!zebra:example.org","event_id":"$old","content":{"msgtype":"m.text","body":"First synthetic message"}},
                         {"type":"m.room.message","sender":"@alice:example.org","origin_server_ts":60000,"room_id":"!zebra:example.org","event_id":"$old","content":{"msgtype":"m.text","body":"First synthetic message"}}
@@ -1525,9 +1525,16 @@ mod tests {
         assert_eq!(history.messages[0].sender, "@alice:example.org");
         assert_eq!(history.messages[0].timestamp, "1970-01-01 00:01 UTC");
         assert_eq!(history.messages[1].body, "Newer synthetic message");
+        assert_eq!(
+            history.messages[1].formatted_body().map(|body| body.html()),
+            Some("<strong>Newer synthetic message</strong>"),
+        );
 
-        let request = OutgoingText::new("!zebra:example.org".into(), "Send 🌍\nSecond line".into())
-            .expect("nonempty synthetic text");
+        let request = OutgoingText::new(
+            "!zebra:example.org".into(),
+            "**Send 🌍**\nSecond line".into(),
+        )
+        .expect("nonempty synthetic text");
         Mock::given(method("GET"))
             .and(wiremock::matchers::path_regex(
                 r"/_matrix/client/v3/rooms/.*zebra.*/state/m\.room\.encryption/?$",
@@ -1546,7 +1553,9 @@ mod tests {
             .and(wiremock::matchers::path_regex(transaction_match))
             .and(wiremock::matchers::body_partial_json(serde_json::json!({
                 "msgtype": "m.text",
-                "body": "Send 🌍\nSecond line",
+                "body": "**Send 🌍**\nSecond line",
+                "format": "org.matrix.custom.html",
+                "formatted_body": "<strong>Send 🌍</strong><br>\nSecond line",
             })))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -1560,7 +1569,11 @@ mod tests {
             .await
             .expect("SDK should send the text");
         assert_eq!(sent.id, "$sent");
-        assert_eq!(sent.body, "Send 🌍\nSecond line");
+        assert_eq!(sent.body, "**Send 🌍**\nSecond line");
+        assert!(
+            sent.formatted_body()
+                .is_some_and(|body| body.html().contains("<strong>Send 🌍</strong>"))
+        );
     }
 
     #[tokio::test]

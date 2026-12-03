@@ -8,11 +8,11 @@ use matrix_sdk::{
         MilliSecondsSinceUnixEpoch,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent,
-            room::message::{MessageType, Relation},
+            room::message::{MessageFormat, MessageType, Relation},
         },
     },
 };
-use matrix_workspace_core::{Message, RoomHistoryError, RoomHistoryPage};
+use matrix_workspace_core::{FormattedMessageBody, Message, RoomHistoryError, RoomHistoryPage};
 
 use crate::room_directory::joined_room;
 
@@ -58,12 +58,20 @@ pub(crate) fn project_timeline(events: impl IntoIterator<Item = TimelineEvent>) 
                 return None;
             }
             let timestamp = event.timestamp.map(message_timestamp).unwrap_or_default();
-            Some(Message::new(
-                message.event_id.to_string(),
-                message.sender.to_string(),
-                timestamp,
-                &text.body,
-            ))
+            let formatted = text
+                .formatted
+                .as_ref()
+                .filter(|formatted| formatted.format == MessageFormat::Html)
+                .and_then(|formatted| FormattedMessageBody::from_html(&formatted.body));
+            Some(
+                Message::new(
+                    message.event_id.to_string(),
+                    message.sender.to_string(),
+                    timestamp,
+                    &text.body,
+                )
+                .with_formatted_body(formatted),
+            )
         })
         .collect();
     RoomHistoryPage {

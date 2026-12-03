@@ -22,7 +22,7 @@ zeroize.workspace = true
 directories.workspace = true
 getrandom.workspace = true
 keyring.workspace = true
-matrix-sdk = { workspace = true, features = ["bundled-sqlite", "e2e-encryption", "local-server", "rustls-aws-lc-rs"] }
+matrix-sdk = { workspace = true, features = ["bundled-sqlite", "e2e-encryption", "local-server", "markdown", "rustls-aws-lc-rs"] }
 open = "=5.4.5"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
@@ -30,7 +30,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
 js-sys = "=0.3.107"
-matrix-sdk = { workspace = true, features = ["e2e-encryption", "indexeddb", "js"] }
+matrix-sdk = { workspace = true, features = ["e2e-encryption", "indexeddb", "js", "markdown"] }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures = "=0.4.80"
 web-sys = { workspace = true, features = ["History", "Location"] }
