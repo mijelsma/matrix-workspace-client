@@ -123,10 +123,13 @@ fn skills() -> Result<(), Box<dyn Error>> {
 }
 
 fn repository_root() -> Result<PathBuf, Box<dyn Error>> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
+    // The executable may be shared by Cargo builds in multiple worktrees.
+    // Resolve the workspace that invoked it, including calls from subdirectories.
+    env::current_dir()?
+        .ancestors()
+        .find(|path| path.join("Cargo.toml").is_file() && path.join("xtask/Cargo.toml").is_file())
         .map(Path::to_path_buf)
-        .ok_or_else(|| "xtask manifest directory has no repository parent".into())
+        .ok_or_else(|| "run xtask from a Matrix Workspace Client checkout".into())
 }
 
 fn wasm() -> Result<(), Box<dyn Error>> {
