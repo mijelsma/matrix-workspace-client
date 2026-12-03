@@ -11,13 +11,19 @@ use matrix_sdk::{
         events::{
             EventContentFromType, GlobalAccountDataEventType,
             secret::request::SecretName,
-            secret_storage::{key::SecretStorageKeyEventContent, secret::SecretEventContent},
+            secret_storage::{
+                key::{SecretStorageEncryptionAlgorithm, SecretStorageKeyEventContent},
+                secret::SecretEventContent,
+            },
         },
     },
 };
 use matrix_sdk_crypto::{
-    encrypt_room_key_export, olm::ExportedRoomKey, secret_storage::SecretStorageKey,
-    store::types::BackupDecryptionKey, types::RoomKeyBackupInfo,
+    encrypt_room_key_export,
+    olm::ExportedRoomKey,
+    secret_storage::{AesHmacSha2EncryptedData, DecodeError, SecretStorageKey},
+    store::types::BackupDecryptionKey,
+    types::RoomKeyBackupInfo,
 };
 use matrix_workspace_core::HistoryRecoveryError;
 use tempfile::NamedTempFile;
@@ -122,24 +128,15 @@ async fn find_wrapped_backup_key(
             .fetch_account_data(event_type.clone())
             .await
             .map_err(|_| HistoryRecoveryError::RequestFailed)?;
-        let Some(key) = metadata
-            .and_then(|raw| {
-                SecretStorageKeyEventContent::from_parts(&event_type.to_string(), raw.json()).ok()
-            })
-            .and_then(|metadata| SecretStorageKey::from_account_data(input, metadata).ok())
-        else {
+        let Some(metadata) = metadata.and_then(|raw| {
+            SecretStorageKeyEventContent::from_parts(&event_type.to_string(), raw.json()).ok()
+        }) else {
             continue;
         };
         let Ok(payload) = encrypted.deserialize_as() else {
             continue;
         };
-        let Ok(decoded) = key.decrypt(&payload, &secret_name).map(Zeroizing::new) else {
-            continue;
-        };
-        let Some(backup_key) = std::str::from_utf8(&decoded)
-            .ok()
-            .and_then(|secret| BackupDecryptionKey::from_base64(secret).ok())
-        else {
+        let Some(backup_key) = decrypt_wrapped_backup_key(input, metadata, &payload) else {
             continue;
         };
         if backup_key.backup_key_matches(info) {
@@ -151,6 +148,32 @@ async fn find_wrapped_backup_key(
         return Err(HistoryRecoveryError::BackupKeyMismatch);
     }
     Ok(None)
+}
+
+fn decrypt_wrapped_backup_key(
+    input: &str,
+    mut metadata: SecretStorageKeyEventContent,
+    payload: &AesHmacSha2EncryptedData,
+) -> Option<BackupDecryptionKey> {
+    let key = match SecretStorageKey::from_account_data(input, metadata.clone()) {
+        Ok(key) => key,
+        Err(DecodeError::Mac(_)) => {
+            // A stale optional check can disagree with the actual backup secret.
+            // Only try a valid raw key here. The SDK still authenticates the
+            // ciphertext below and the caller verifies the current backup key.
+            let SecretStorageEncryptionAlgorithm::V1AesHmacSha2(check) = &mut metadata.algorithm
+            else {
+                return None;
+            };
+            check.iv = None;
+            check.mac = None;
+            metadata.passphrase = None;
+            SecretStorageKey::from_account_data(input, metadata).ok()?
+        }
+        Err(_) => return None,
+    };
+    let decoded = Zeroizing::new(key.decrypt(payload, &SecretName::RecoveryKey).ok()?);
+    BackupDecryptionKey::from_base64(std::str::from_utf8(&decoded).ok()?).ok()
 }
 
 fn map_download_error(error: HttpError, absent: HistoryRecoveryError) -> HistoryRecoveryError {

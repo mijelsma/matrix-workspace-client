@@ -1970,15 +1970,26 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_rechecks_a_backup_created_after_the_first_attempt() {
-        restore_from_backup_fixture(false).await;
+        restore_from_backup_fixture(BackupFixtureKey::Direct).await;
     }
 
     #[tokio::test]
     async fn recovery_uses_the_secret_storage_key_that_wraps_the_backup() {
-        restore_from_backup_fixture(true).await;
+        restore_from_backup_fixture(BackupFixtureKey::NonDefault).await;
     }
 
-    async fn restore_from_backup_fixture(use_non_default_key: bool) {
+    #[tokio::test]
+    async fn recovery_authenticates_the_backup_when_the_key_description_is_stale() {
+        restore_from_backup_fixture(BackupFixtureKey::StaleDefaultCheck).await;
+    }
+
+    enum BackupFixtureKey {
+        Direct,
+        NonDefault,
+        StaleDefaultCheck,
+    }
+
+    async fn restore_from_backup_fixture(fixture_key: BackupFixtureKey) {
         use matrix_sdk::ruma::{events::secret::request::SecretName, room_id};
         use matrix_sdk_crypto::{
             olm::{InboundGroupSession, SenderData},
@@ -2135,29 +2146,68 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let raw = if use_non_default_key {
-            let alternate = SecretStorageKey::new();
-            let backup_secret = Zeroizing::new(backup_key.to_base64());
-            let encrypted =
-                alternate.encrypt(backup_secret.as_bytes().to_vec(), &SecretName::RecoveryKey);
-            Mock::given(method("GET"))
-                .and(path(format!(
-                    "/_matrix/client/v3/user/@alice:example.org/account_data/{}",
-                    alternate.event_type()
-                )))
-                .respond_with(ResponseTemplate::new(200).set_body_json(alternate.event_content()))
-                .mount(&server)
-                .await;
-            Mock::given(method("GET"))
-                .and(path(backup_secret_path))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "encrypted": {(alternate.key_id()): encrypted}
-                })))
-                .mount(&server)
-                .await;
-            Zeroizing::new(alternate.to_base58())
-        } else {
-            Zeroizing::new(backup_key.to_base58())
+        let raw = match fixture_key {
+            BackupFixtureKey::Direct => Zeroizing::new(backup_key.to_base58()),
+            BackupFixtureKey::NonDefault | BackupFixtureKey::StaleDefaultCheck => {
+                let wrapper = SecretStorageKey::new();
+                let key_id = if matches!(fixture_key, BackupFixtureKey::StaleDefaultCheck) {
+                    saved.key_id()
+                } else {
+                    Mock::given(method("GET"))
+                        .and(path(format!(
+                            "/_matrix/client/v3/user/@alice:example.org/account_data/{}",
+                            wrapper.event_type()
+                        )))
+                        .respond_with(
+                            ResponseTemplate::new(200).set_body_json(wrapper.event_content()),
+                        )
+                        .mount(&server)
+                        .await;
+                    wrapper.key_id()
+                };
+                let raw_wrapper = Zeroizing::new(wrapper.to_base58());
+                let wrapped = |backup_key: &BackupDecryptionKey| {
+                    let secret = Zeroizing::new(backup_key.to_base64());
+                    let encrypted =
+                        wrapper.encrypt(secret.as_bytes().to_vec(), &SecretName::RecoveryKey);
+                    Mock::given(method("GET"))
+                        .and(path(backup_secret_path))
+                        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                            "encrypted": {(key_id): encrypted}
+                        })))
+                };
+                if matches!(fixture_key, BackupFixtureKey::StaleDefaultCheck) {
+                    let stale_backup = wrapped(&BackupDecryptionKey::new())
+                        .mount_as_scoped(&server)
+                        .await;
+                    assert_eq!(
+                        session
+                            .recover_room_history(
+                                account.clone(),
+                                HistoryRecoveryRequest::new(
+                                    room_id.to_string(),
+                                    raw_wrapper.as_str().into()
+                                )
+                                .unwrap(),
+                            )
+                            .await,
+                        Err(HistoryRecoveryError::BackupKeyMismatch),
+                    );
+                    drop(stale_backup);
+                }
+                wrapped(&backup_key).mount(&server).await;
+                assert_eq!(
+                    session
+                        .recover_room_history(
+                            account.clone(),
+                            HistoryRecoveryRequest::new(room_id.to_string(), other.as_str().into())
+                                .unwrap(),
+                        )
+                        .await,
+                    Err(HistoryRecoveryError::KeyMismatch),
+                );
+                raw_wrapper
+            }
         };
         session
             .recover_room_history(
