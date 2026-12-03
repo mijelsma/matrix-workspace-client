@@ -12,23 +12,23 @@ use std::sync::Mutex;
 
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
-    AccountActivationFuture, AccountDirectory, AccountProfile, AuthenticatedAccount,
-    ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
-    DirectChatError, DirectChatFuture, DisplayNameEdit, DownloadAttachmentError,
-    DownloadAttachmentFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
-    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
-    HistoryRecoveryRequest, InvitationError, InvitationFuture, InvitationResponse,
-    LoadDisplayNameFuture, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, MarkRoomReadError, MarkRoomReadFuture, OutgoingAttachment,
-    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
-    ProfileError, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
-    SaveDisplayNameFuture, SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture,
-    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
-    SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome, TypingNoticeError,
-    TypingNoticeFuture,
+    AccountActivationFuture, AccountDevices, AccountDirectory, AccountProfile,
+    AuthenticatedAccount, ChannelCreationError, ChannelCreationFuture, ChannelJoinError,
+    ChannelJoinFuture, DeviceListError, DeviceListFuture, DirectChatError, DirectChatFuture,
+    DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture, EditMessageError,
+    EditMessageFuture, EncryptionRecovery, GroupCreationError, GroupCreationFuture,
+    HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest, InvitationError,
+    InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LocalMatrixData,
+    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError,
+    MarkRoomReadFuture, OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction,
+    OutgoingReaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, PasswordSignInRequest, ProfileError, ReactionError, ReactionFuture,
+    RedactMessageError, RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
+    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomSyncError, RoomSyncFuture, SaveDisplayNameFuture, SavedAccountsFuture, SendAttachmentError,
+    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
+    TypingNoticeError, TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -37,6 +37,7 @@ use crate::BrowserSessionPersistence as PlatformSessionPersistence;
 use crate::NativeSessionPersistence as PlatformSessionPersistence;
 use crate::{
     PersistentClientError, PersistentMatrixClient,
+    account_devices::list_devices,
     account_profile::{load_display_name, save_display_name},
     create_channel::create_channel,
     create_group::create_group,
@@ -264,6 +265,18 @@ impl AccountDirectory for MatrixAccountSession {
             Ok(account)
         };
         run_sdk_operation(operation, SessionRestoreError::RestoreFailed)
+    }
+}
+
+impl AccountDevices for MatrixAccountSession {
+    fn list_devices(&self, account: AuthenticatedAccount) -> DeviceListFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(DeviceListError::AccountUnavailable)?;
+            list_devices(client).await
+        };
+        run_sdk_operation(operation, DeviceListError::RequestFailed)
     }
 }
 
@@ -1109,6 +1122,72 @@ mod tests {
             .expect("restore saved SSO session")
             .expect("saved account");
         assert_eq!(restored, account);
+    }
+
+    #[tokio::test]
+    async fn lists_active_account_devices_even_if_verification_is_unavailable() {
+        use matrix_workspace_core::DeviceVerification;
+
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .unwrap();
+        let account = session.authenticate(request).await.unwrap();
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/devices"))
+            .and(bearer_token("synthetic-access-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"devices":[
+                {"device_id":"NODATE"},
+                {"device_id":"OTHER", "display_name":"Synthetic Browser", "last_seen_ts": 1760000060000u64, "last_seen_ip":"192.0.2.1"},
+                {"device_id":"TESTDEVICE", "display_name":"Synthetic Desktop", "last_seen_ts": 1760000000000u64}
+            ]})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/keys/query"))
+            .and(body_partial_json(
+                serde_json::json!({"device_keys":{"@alice:example.org":[]}}),
+            ))
+            .respond_with(ResponseTemplate::new(403).set_body_json(
+                serde_json::json!({"errcode":"M_FORBIDDEN","error":"Synthetic denied key query"}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let inactive = AuthenticatedAccount::new(
+            account.user_id().to_owned(),
+            "https://different.example.org".into(),
+        );
+        assert_eq!(
+            session.list_devices(inactive).await,
+            Err(DeviceListError::AccountUnavailable)
+        );
+        let devices = session.list_devices(account).await.unwrap();
+        assert_eq!(
+            devices
+                .iter()
+                .map(|device| device.identifier())
+                .collect::<Vec<_>>(),
+            ["TESTDEVICE", "OTHER", "NODATE"]
+        );
+        assert!(devices[0].is_current());
+        assert_eq!(devices[0].name(), Some("Synthetic Desktop"));
+        assert_eq!(devices[0].last_active(), Some("2025-10-09 08:53 UTC"));
+        assert_eq!(devices[2].last_active(), None);
+        assert!(
+            devices
+                .iter()
+                .all(|device| device.verification() == DeviceVerification::Unavailable)
+        );
     }
 
     #[tokio::test]

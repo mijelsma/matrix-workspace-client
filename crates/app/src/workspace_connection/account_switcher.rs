@@ -60,7 +60,9 @@ impl WorkspaceConnection {
         let switcher = self.account_switcher.as_ref()?;
         let choices = switcher.choices.clone();
         let active = self.authenticated_account().cloned();
-        let has_profile = self.profile.is_some() && self.profile_account().is_some();
+        let manages_account = self.managed_account().is_some();
+        let has_profile = manages_account && self.profile.is_some();
+        let has_devices = manages_account && self.devices.is_some();
         let busy = switcher.busy()
             || self.sign_in_request.is_some()
             || self.sign_out_request.is_some()
@@ -121,14 +123,17 @@ impl WorkspaceConnection {
                         }
                     }
                     if has_profile {
-                        let connection = connection.clone();
-                        menu = menu.item(PopupMenuItem::new("Edit profile").on_click(
-                            move |_, window: &mut Window, cx: &mut App| {
-                                let connection = connection.clone();
-                                window.defer(cx, move |window, cx| {
-                                    connection.update(cx, |view, cx| view.open_profile(window, cx));
-                                });
-                            },
+                        menu = menu.item(account_dialog_item(
+                            "Edit profile",
+                            &connection,
+                            Self::open_profile,
+                        ));
+                    }
+                    if has_devices {
+                        menu = menu.item(account_dialog_item(
+                            "Devices",
+                            &connection,
+                            Self::open_devices,
                         ));
                     }
                     let add_account = add_account.clone();
@@ -245,6 +250,21 @@ impl WorkspaceConnection {
         }
         cx.notify();
     }
+}
+
+fn account_dialog_item(
+    label: &'static str,
+    connection: &Entity<WorkspaceConnection>,
+    open: fn(&WorkspaceConnection, &mut Window, &mut Context<WorkspaceConnection>),
+) -> PopupMenuItem {
+    let connection = connection.clone();
+    PopupMenuItem::new(label).on_click(move |_, window: &mut Window, cx: &mut App| {
+        let connection = connection.clone();
+        // The menu restores its own focus on dismissal before the dialog takes focus.
+        window.defer(cx, move |window, cx| {
+            connection.update(cx, |view, cx| open(view, window, cx));
+        });
+    })
 }
 
 fn account_choice(account: &AuthenticatedAccount) -> PopupMenuItem {

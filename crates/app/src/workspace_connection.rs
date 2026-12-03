@@ -1,4 +1,5 @@
 mod account_switcher;
+mod devices_dialog;
 mod profile_dialog;
 
 use std::{future::Future, rc::Rc};
@@ -11,7 +12,7 @@ use gpui_kit::{
     px, rgb,
 };
 use matrix_workspace_core::{
-    AccountProfile, AuthenticatedAccount, HomeserverDiscovery, LocalMatrixData,
+    AccountDevices, AccountProfile, AuthenticatedAccount, HomeserverDiscovery, LocalMatrixData,
     LocalMatrixDataError, LocalMatrixDataStatus, PasswordAuthenticator, PasswordSignInError,
     PasswordSignInRequest, SessionSignOut, SignInProvider, SsoAuthenticator, SsoSignInOutcome,
 };
@@ -53,6 +54,7 @@ pub(crate) struct WorkspaceConnection {
     sign_in_request_id: u64,
     account_switcher: Option<AccountSwitcher>,
     profile: Option<Rc<dyn AccountProfile>>,
+    devices: Option<Rc<dyn AccountDevices>>,
     suspended_account: Option<AuthenticatedAccount>,
 }
 
@@ -71,6 +73,7 @@ impl WorkspaceConnection {
             local_matrix_data,
             account_directory,
             profile,
+            devices,
             ..
         } = account_session_services;
         let homeserver_input = cx.new(|cx| {
@@ -125,6 +128,7 @@ impl WorkspaceConnection {
             account_switcher: account_directory
                 .map(|directory| AccountSwitcher::new(directory, cx)),
             profile,
+            devices,
             suspended_account: None,
         }
     }
@@ -135,6 +139,19 @@ impl WorkspaceConnection {
             | AccountSessionState::SignOutFailed(account, _) => Some(account),
             _ => self.suspended_account.as_ref(),
         }
+    }
+
+    fn managed_account(&self) -> Option<&AuthenticatedAccount> {
+        if self.suspended_account.is_some()
+            || self.sign_out_request.is_some()
+            || self
+                .account_switcher
+                .as_ref()
+                .is_some_and(AccountSwitcher::busy)
+        {
+            return None;
+        }
+        self.authenticated_account()
     }
 
     fn connect_homeserver(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,3 +1,4 @@
+mod account_devices;
 mod account_profile;
 mod attachment_metadata;
 #[cfg(any(target_family = "wasm", test))]
@@ -12,6 +13,7 @@ mod homeserver_probe;
 mod join_channel;
 mod matrix_account_session;
 mod matrix_homeserver_discovery;
+mod matrix_timestamp;
 mod message_authors;
 #[cfg(not(target_family = "wasm"))]
 mod native_session_persistence;

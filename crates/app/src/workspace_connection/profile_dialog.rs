@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{AccountProfile, AuthenticatedAccount, DisplayNameEdit, ProfileError};
 
-use super::{AccountSessionState, AccountSwitcher, WorkspaceConnection};
+use super::WorkspaceConnection;
 use crate::design::tokens::{color, space, typography};
 
 struct ProfileDialog {
@@ -29,26 +29,9 @@ struct ProfileDialog {
 }
 
 impl WorkspaceConnection {
-    pub(super) fn profile_account(&self) -> Option<&AuthenticatedAccount> {
-        if self.suspended_account.is_some()
-            || self.sign_out_request.is_some()
-            || self
-                .account_switcher
-                .as_ref()
-                .is_some_and(AccountSwitcher::busy)
-        {
-            return None;
-        }
-        match &self.account_session_state {
-            AccountSessionState::Authenticated(account)
-            | AccountSessionState::SignOutFailed(account, _) => Some(account),
-            _ => None,
-        }
-    }
-
     pub(super) fn open_profile(&self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(account), Some(service)) =
-            (self.profile_account().cloned(), self.profile.clone())
+            (self.managed_account().cloned(), self.profile.clone())
         else {
             return;
         };
@@ -89,7 +72,7 @@ impl ProfileDialog {
             });
         let account_updates = cx.observe_in(connection, window, |form, connection, window, cx| {
             if form.account_updates.is_some()
-                && connection.read(cx).profile_account() != Some(&form.account)
+                && connection.read(cx).managed_account() != Some(&form.account)
             {
                 form.clear();
                 window.close_dialog(cx);

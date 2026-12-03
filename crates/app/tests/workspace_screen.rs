@@ -22,10 +22,11 @@ use matrix_workspace_client::{
     WorkspaceStatus, demo_presentation,
 };
 use matrix_workspace_core::{
-    AccountActivationFuture, AccountDirectory, AccountProfile, AppearancePreference,
-    AppearancePreferenceStore, AppearanceStorageFuture, AppearanceStorageUnavailable,
-    AttachmentInfo, AttachmentKind, AuthenticatedAccount, ChannelCreationError,
-    ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture, DirectChatError, DirectChatFuture,
+    AccountActivationFuture, AccountDevice, AccountDevices, AccountDirectory, AccountProfile,
+    AppearancePreference, AppearancePreferenceStore, AppearanceStorageFuture,
+    AppearanceStorageUnavailable, AttachmentInfo, AttachmentKind, AuthenticatedAccount,
+    ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
+    DeviceListError, DeviceListFuture, DeviceVerification, DirectChatError, DirectChatFuture,
     DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture, EditMessageError,
     EditMessageFuture, EncryptionRecovery, GroupCreationError, GroupCreationFuture,
     HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest, HomeserverDiscovery,
@@ -4083,6 +4084,153 @@ fn open_account_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     );
 }
 
+fn open_account_dialog(label: &str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    open_account_picker(window, cx);
+    let item = window.find_by_label(label).path().last().unwrap().clone();
+    window.click(item, cx);
+}
+
+#[gpui_kit::test]
+fn device_list_retries_scrolls_and_isolates_accounts(cx: &mut TestAppContext) {
+    let first = authenticated_account();
+    let second =
+        AuthenticatedAccount::new("@other:second.test".into(), "https://second.test".into());
+    let directory = Rc::new(FixtureAccountDirectory {
+        accounts: vec![first.clone(), second.clone()],
+        fail_next: Cell::new(false),
+    });
+    let cancelled = Rc::new(Cell::new(false));
+    let active = AccountDevice::new(
+        "PRIMARY",
+        Some("Synthetic Desktop"),
+        true,
+        DeviceVerification::Verified,
+        None,
+    );
+    let others = (1..=16).map(|index| {
+        AccountDevice::new(
+            &format!("OTHER{index}"),
+            None,
+            false,
+            DeviceVerification::Unavailable,
+            None,
+        )
+    });
+    let rows = std::iter::once(active).chain(others).collect::<Vec<_>>();
+    let signal = DropSignal(cancelled.clone());
+    let responses = VecDeque::from([
+        (
+            first.clone(),
+            Box::pin(async { Err(DeviceListError::RequestFailed) }) as DeviceListFuture,
+        ),
+        (first.clone(), Box::pin(async { Ok(rows) })),
+        (
+            first,
+            Box::pin(async move {
+                let _signal = signal;
+                pending().await
+            }),
+        ),
+        (second.clone(), Box::pin(async { Ok(Vec::new()) })),
+    ]);
+    let devices = Rc::new(FixtureDevices(RefCell::new(responses)));
+    let rooms = room_requests([
+        Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture,
+        Box::pin(async { Ok(Vec::new()) }),
+    ]);
+    rooms.expected_accounts.borrow_mut().push(second);
+    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+        services
+            .with_account_directory(directory)
+            .with_devices(devices.clone())
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        open_account_dialog("Devices", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("matrix-device-list-status").is_some());
+        window.click("refresh-matrix-devices", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let current = "Synthetic Desktop, PRIMARY, this device, Verified";
+        assert!(
+            window.find_by_label(current).bounds().top()
+                >= window.find("matrix-device-list").bounds().top()
+        );
+        let last = "Unnamed device, OTHER16, Verification unavailable";
+        assert!(
+            window.find_by_label(last).bounds().top()
+                > window.find("matrix-device-list").bounds().bottom()
+        );
+        for _ in 0..4 {
+            if window.find("matrix-device-list").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(window.find("matrix-device-list").focused(), Some(true));
+        window.press("end", cx);
+        window.render_frame(cx);
+        let last_row = window.find_by_label(last).bounds();
+        let list = window.find("matrix-device-list").bounds();
+        assert!(last_row.top() >= list.top() && last_row.bottom() <= list.bottom() + px(1.), "last device should be inside the scroll viewport after End: row {last_row:?}, list {list:?}");
+        window.click("refresh-matrix-devices", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Loading devices…").len(), 1);
+        assert_eq!(window.find("close-matrix-devices").focused(), Some(true));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("matrix-devices-dialog").is_none());
+        open_account_picker(window, cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cancelled.get());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        open_account_dialog("Devices", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find_all_by_label("Your homeserver returned no devices.")
+                .len(),
+            1
+        );
+        assert!(window.try_find("matrix-device-list").is_none());
+    })
+    .unwrap();
+    assert!(devices.0.borrow().is_empty());
+}
+
+struct FixtureDevices(RefCell<VecDeque<(AuthenticatedAccount, DeviceListFuture)>>);
+
+impl AccountDevices for FixtureDevices {
+    fn list_devices(&self, account: AuthenticatedAccount) -> DeviceListFuture {
+        let (expected, result) = self.0.borrow_mut().pop_front().unwrap();
+        assert_eq!(account, expected);
+        result
+    }
+}
+
 #[gpui_kit::test]
 fn profile_keeps_edits_on_failure_and_loads_each_accounts_display_name(cx: &mut TestAppContext) {
     let first = authenticated_account();
@@ -4103,20 +4251,10 @@ fn profile_keeps_edits_on_failure_and_loads_each_accounts_display_name(cx: &mut 
             .with_account_directory(directory)
             .with_profile(profile.clone())
     });
-    let open_profile = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
-        open_account_picker(window, cx);
-        let profile_item = window
-            .find_by_label("Edit profile")
-            .path()
-            .last()
-            .unwrap()
-            .clone();
-        window.click(profile_item, cx);
-    };
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        open_profile(window, cx);
+        open_account_dialog("Edit profile", window, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -4170,7 +4308,7 @@ fn profile_keeps_edits_on_failure_and_loads_each_accounts_display_name(cx: &mut 
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        open_profile(window, cx);
+        open_account_dialog("Edit profile", window, cx);
     })
     .unwrap();
     cx.run_until_parked();

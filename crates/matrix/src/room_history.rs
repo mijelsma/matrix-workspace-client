@@ -22,7 +22,9 @@ use matrix_workspace_core::{
 };
 
 use crate::{
-    attachment_metadata::read_attachment, message_authors::apply_message_authors,
+    attachment_metadata::read_attachment,
+    matrix_timestamp::{utc_datetime, utc_minute_label},
+    message_authors::apply_message_authors,
     room_directory::joined_room,
 };
 
@@ -199,15 +201,10 @@ fn formatted_text(text: &TextMessageEventContent) -> Option<FormattedMessageBody
 
 pub(crate) fn message_timestamp(timestamp: MilliSecondsSinceUnixEpoch) -> MessageTimestamp {
     let millis = u64::from(timestamp.0);
-    i64::try_from(millis)
-        .ok()
-        .and_then(chrono::DateTime::from_timestamp_millis)
+    utc_datetime(millis)
         .map(|time| {
-            MessageTimestamp::new(
-                time.format("%Y-%m-%d %H:%M UTC").to_string(),
-                time.format("%H:%M").to_string(),
-            )
-            .with_calendar_time(millis, time.format("%A, %-d %B %Y").to_string())
+            MessageTimestamp::new(utc_minute_label(time), time.format("%H:%M").to_string())
+                .with_calendar_time(millis, time.format("%A, %-d %B %Y").to_string())
         })
         .unwrap_or_default()
 }
