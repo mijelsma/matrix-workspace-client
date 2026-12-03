@@ -44,8 +44,10 @@ mod local_matrix_data_status;
 mod mark_room_read_error;
 mod matrix_data_source;
 mod matrix_space;
+mod mention_target;
 mod message;
 mod message_edit;
+mod message_mention;
 mod message_reaction;
 mod message_timestamp;
 mod outgoing_attachment;
@@ -68,8 +70,9 @@ mod room_history_error;
 mod room_history_page;
 mod room_invitation;
 mod room_kind;
+mod room_mention_targets;
+mod room_mention_targets_error;
 mod room_participant;
-mod room_participants_error;
 mod room_read_state;
 mod room_read_update;
 mod room_sync_batch;
@@ -88,7 +91,6 @@ mod sso_authenticator;
 mod sso_sign_in_error;
 mod sso_sign_in_outcome;
 mod typing_notice_error;
-mod user_mention;
 mod verification_emoji;
 mod workspace;
 
@@ -145,8 +147,10 @@ pub use local_matrix_data_status::LocalMatrixDataStatus;
 pub use mark_room_read_error::MarkRoomReadError;
 pub use matrix_data_source::MatrixDataSource;
 pub use matrix_space::MatrixSpace;
+pub use mention_target::MentionTarget;
 pub use message::Message;
 pub use message_edit::MessageEdit;
+pub use message_mention::MessageMention;
 pub use message_reaction::MessageReaction;
 pub use message_timestamp::MessageTimestamp;
 pub use outgoing_attachment::{ATTACHMENT_BUFFER_LIMIT, OutgoingAttachment};
@@ -166,7 +170,7 @@ pub use room_access::{
     ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, DownloadAttachmentFuture,
     EditMessageFuture, GroupCreationFuture, InvitationFuture, MarkRoomReadFuture, ReactionFuture,
     RedactMessageFuture, RoomAccess, RoomDirectoryFuture, RoomHistoryFuture,
-    RoomParticipantsFuture, RoomSyncFuture, SendAttachmentFuture, SendTextFuture,
+    RoomMentionTargetsFuture, RoomSyncFuture, SendAttachmentFuture, SendTextFuture,
     TypingNoticeFuture,
 };
 pub use room_directory::RoomDirectory;
@@ -175,8 +179,9 @@ pub use room_history_error::RoomHistoryError;
 pub use room_history_page::RoomHistoryPage;
 pub use room_invitation::RoomInvitation;
 pub use room_kind::RoomKind;
+pub use room_mention_targets::RoomMentionTargets;
+pub use room_mention_targets_error::RoomMentionTargetsError;
 pub use room_participant::RoomParticipant;
-pub use room_participants_error::RoomParticipantsError;
 pub use room_read_state::RoomReadState;
 pub use room_read_update::RoomReadUpdate;
 pub use room_sync_batch::RoomSyncBatch;
@@ -197,6 +202,5 @@ pub use sso_authenticator::{SsoAuthenticator, SsoSignInFuture};
 pub use sso_sign_in_error::SsoSignInError;
 pub use sso_sign_in_outcome::SsoSignInOutcome;
 pub use typing_notice_error::TypingNoticeError;
-pub use user_mention::UserMention;
 pub use verification_emoji::VerificationEmoji;
 pub use workspace::{SelectRoomError, WorkspaceSnapshot};

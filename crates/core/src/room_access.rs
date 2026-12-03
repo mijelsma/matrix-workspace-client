@@ -6,7 +6,7 @@ use crate::{
     InvitationResponse, MarkRoomReadError, Message, MessageEdit, MessageReaction,
     OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
     OutgoingText, ReactionError, RedactMessageError, Room, RoomDirectory, RoomDirectoryError,
-    RoomHistoryError, RoomHistoryPage, RoomParticipant, RoomParticipantsError, RoomSyncBatch,
+    RoomHistoryError, RoomHistoryPage, RoomMentionTargets, RoomMentionTargetsError, RoomSyncBatch,
     RoomSyncError, SendAttachmentError, SendTextError, TypingNoticeError,
 };
 
@@ -14,8 +14,8 @@ pub type RoomDirectoryFuture =
     Pin<Box<dyn Future<Output = Result<RoomDirectory, RoomDirectoryError>>>>;
 pub type RoomHistoryFuture =
     Pin<Box<dyn Future<Output = Result<RoomHistoryPage, RoomHistoryError>>>>;
-pub type RoomParticipantsFuture =
-    Pin<Box<dyn Future<Output = Result<Vec<RoomParticipant>, RoomParticipantsError>>>>;
+pub type RoomMentionTargetsFuture =
+    Pin<Box<dyn Future<Output = Result<RoomMentionTargets, RoomMentionTargetsError>>>>;
 
 pub type SendTextFuture = Pin<Box<dyn Future<Output = Result<Message, SendTextError>>>>;
 pub type SendAttachmentFuture = Pin<Box<dyn Future<Output = Result<Message, SendAttachmentError>>>>;
@@ -46,11 +46,11 @@ pub trait RoomAccess {
         before: Option<String>,
     ) -> RoomHistoryFuture;
 
-    fn load_room_participants(
+    fn load_room_mention_targets(
         &self,
         account: AuthenticatedAccount,
         room_id: String,
-    ) -> RoomParticipantsFuture;
+    ) -> RoomMentionTargetsFuture;
 
     fn send_text(&self, account: AuthenticatedAccount, request: OutgoingText) -> SendTextFuture;
 

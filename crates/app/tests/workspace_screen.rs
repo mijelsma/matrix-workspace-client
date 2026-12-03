@@ -37,19 +37,19 @@ use matrix_workspace_core::{
     HomeserverDiscoveryResult, IncomingDeviceVerification, InvitationError, InvitationFuture,
     InvitationResponse, LoadDisplayNameFuture, LoadDraftFuture, LocalMatrixData,
     LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError,
-    MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit, MessageReaction,
-    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
-    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ProfileError,
-    ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
-    RoomParticipant, RoomParticipantsFuture, RoomReadState, RoomReadUpdate, RoomSyncBatch,
-    RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate, RoomTypingUpdate,
-    SaveDisplayNameFuture, SaveDraftFuture, SavedAccountsFuture, SendAttachmentError,
-    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
-    SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
-    StartDeviceVerificationFuture, TypingNoticeFuture, UserMention, VerificationEmoji,
+    MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit, MessageMention,
+    MessageReaction, OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction,
+    OutgoingReaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, ProfileError, ReactionError, ReactionFuture, RedactMessageError,
+    RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
+    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomHistoryPage, RoomInvitation, RoomMentionTargets, RoomMentionTargetsFuture, RoomParticipant,
+    RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline,
+    RoomTimelineUpdate, RoomTypingUpdate, SaveDisplayNameFuture, SaveDraftFuture,
+    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
+    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
+    SsoSignInOutcome, StartDeviceVerificationFuture, TypingNoticeFuture, VerificationEmoji,
     WorkspaceSnapshot,
 };
 
@@ -2353,10 +2353,15 @@ fn selects_a_room_member_from_the_composer_and_saves_the_mention(cx: &mut TestAp
     let expected = RoomParticipant::new("@bob:example.org".into(), Some("Bob Chen"));
     let another = RoomParticipant::new("@carol:example.org".into(), Some("Carol"));
     let members = vec![another, expected.clone()];
-    adapter
-        .participants
-        .borrow_mut()
-        .push_back(("!studio:example.org", Box::pin(async { Ok(members) })));
+    adapter.participants.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async {
+            Ok(RoomMentionTargets {
+                members,
+                can_mention_room: true,
+            })
+        }),
+    ));
     let store = Rc::new(FixtureDraftStore::default());
     let window = open_restored_workspace_with_services(cx, adapter, |services| {
         services.with_draft_store(store.clone())
@@ -2376,6 +2381,7 @@ fn selects_a_room_member_from_the_composer_and_saves_the_mention(cx: &mut TestAp
             window.find_by_label("Find room members").focused(),
             Some(true)
         );
+        assert!(window.try_find("mention-entire-room").is_some());
         window.input("bob", cx);
         window.render_frame(cx);
         assert!(
@@ -2383,6 +2389,7 @@ fn selects_a_room_member_from_the_composer_and_saves_the_mention(cx: &mut TestAp
                 .try_find("mention-person-@carol:example.org")
                 .is_none()
         );
+        assert!(window.try_find("mention-entire-room").is_none());
         window.press("tab", cx);
         window.render_frame(cx);
         assert_eq!(
@@ -2405,7 +2412,7 @@ fn selects_a_room_member_from_the_composer_and_saves_the_mention(cx: &mut TestAp
     .unwrap();
     cx.run_until_parked();
     let key = (authenticated_account(), "!studio:example.org".into());
-    let expected = format!("{} please check", UserMention::markdown(&expected));
+    let expected = format!("{} please check", MessageMention::user_markdown(&expected));
     assert_eq!(store.drafts.borrow().get(&key).unwrap().text, expected);
 }
 
@@ -6108,7 +6115,7 @@ struct RoomRequests {
     directory_source: Cell<MatrixDataSource>,
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
     requested_history: RefCell<Vec<(String, Option<String>)>>,
-    participants: RefCell<VecDeque<(&'static str, RoomParticipantsFuture)>>,
+    participants: RefCell<VecDeque<(&'static str, RoomMentionTargetsFuture)>>,
     sends: RefCell<VecDeque<SendTextFuture>>,
     uploads: RefCell<VecDeque<SendAttachmentFuture>>,
     uploaded: RefCell<Vec<OutgoingAttachment>>,
@@ -6180,11 +6187,11 @@ impl RoomAccess for RoomRequests {
         }
     }
 
-    fn load_room_participants(
+    fn load_room_mention_targets(
         &self,
         account: AuthenticatedAccount,
         room_id: String,
-    ) -> RoomParticipantsFuture {
+    ) -> RoomMentionTargetsFuture {
         assert!(self.expected_accounts.borrow().contains(&account));
         let (expected, result) = self
             .participants

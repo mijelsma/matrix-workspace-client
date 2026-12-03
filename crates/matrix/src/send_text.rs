@@ -16,12 +16,13 @@ use matrix_sdk::{
     },
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, FormattedMessageBody, Message, OutgoingText, SendTextError, UserMention,
+    AuthenticatedAccount, FormattedMessageBody, MentionTarget, Message, MessageMention,
+    OutgoingText, SendTextError,
 };
 
 use crate::{
     message_authors::cached_member_display_name, room_directory::joined_room,
-    room_history::message_timestamp,
+    room_history::message_timestamp, room_mention_targets::can_mention_room,
 };
 
 pub(crate) async fn send_text(
@@ -91,22 +92,31 @@ pub(crate) async fn outgoing_message_content(
         None => RoomMessageEventContent::text_plain(body),
     };
     let mut mentions = Mentions::new();
-    for mention in UserMention::in_markdown(body) {
-        let Ok(user) = UserId::parse(mention.user_id) else {
-            continue;
-        };
-        if user.as_str() != room.own_user_id().as_str()
-            && !mentions.user_ids.contains(&user)
-            && room
-                .get_member_no_sync(&user)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|member| member.membership() == &MembershipState::Join)
-        {
-            mentions.user_ids.insert(user);
+    let mut room_mention_requested = false;
+    for mention in MessageMention::in_markdown(body) {
+        match mention.target {
+            MentionTarget::Room(room_id) => {
+                room_mention_requested |= room_id == room.room_id().as_str();
+            }
+            MentionTarget::User(user_id) => {
+                let Ok(user) = UserId::parse(user_id) else {
+                    continue;
+                };
+                if user.as_str() != room.own_user_id().as_str()
+                    && !mentions.user_ids.contains(&user)
+                    && room
+                        .get_member_no_sync(&user)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|member| member.membership() == &MembershipState::Join)
+                {
+                    mentions.user_ids.insert(user);
+                }
+            }
         }
     }
+    mentions.room = room_mention_requested && can_mention_room(room).await;
     // An empty intentional-mentions object suppresses legacy matching against
     // ordinary text, including pasted Matrix IDs and code samples.
     (

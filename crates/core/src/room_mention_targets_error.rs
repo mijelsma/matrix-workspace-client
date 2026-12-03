@@ -1,5 +1,5 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RoomParticipantsError {
+pub enum RoomMentionTargetsError {
     RoomUnavailable,
     RequestFailed,
 }

@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    Anchor, AnyElement, Context, Entity, Focusable, IntoElement, Render, Role, SharedString,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    Anchor, AnyElement, Context, ElementId, Entity, Focusable, Hsla, IntoElement, Render, Role,
+    SharedString, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     component::{
         ActiveTheme as _,
         button::{Button, ButtonVariants as _},
@@ -13,14 +13,14 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use matrix_workspace_core::{AuthenticatedAccount, RoomAccess, RoomParticipant, UserMention};
+use matrix_workspace_core::{AuthenticatedAccount, MessageMention, RoomAccess, RoomMentionTargets};
 
 use super::{WorkspaceScreen, live_rooms::LiveRooms};
 use crate::design::tokens::{dimension, space, typography};
 
 enum Participants {
     Loading { _task: Task<()> },
-    Ready(Vec<RoomParticipant>),
+    Ready(RoomMentionTargets),
     Failed,
 }
 
@@ -65,7 +65,7 @@ impl ComposerMentionPicker {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let load = self
             .source
-            .load_room_participants(self.account.clone(), self.room_id.clone());
+            .load_room_mention_targets(self.account.clone(), self.room_id.clone());
         let task = cx.spawn_in(window, async move |picker, cx| {
             let result = load.await;
             let _ = picker.update_in(cx, |picker, _, cx| {
@@ -77,7 +77,11 @@ impl ComposerMentionPicker {
         cx.notify();
     }
 
-    fn choose(&self, participant: &RoomParticipant, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose(&self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mention) = MessageMention::in_markdown(&source).pop() else {
+            return;
+        };
+        let token = InlineToken::new(mention.target.identifier(), source).with_label(mention.label);
         let _ = self.screen.update(cx, |screen, cx| {
             if screen.active_account(cx) != Some(&self.account)
                 || screen
@@ -89,11 +93,6 @@ impl ComposerMentionPicker {
             }
             screen.set_mention_picker(None, cx);
             screen.focus_composer(window, cx);
-            let source = UserMention::markdown(participant);
-            let Some(mention) = UserMention::in_markdown(&source).pop() else {
-                return;
-            };
-            let token = InlineToken::new(mention.user_id, source).with_label(mention.label);
             screen.composer.update(cx, |composer, cx| {
                 let _ = composer.replace_with_token(token, window, cx);
             });
@@ -126,9 +125,10 @@ impl Render for ComposerMentionPicker {
                         .on_click(cx.listener(|picker, _, window, cx| picker.load(window, cx))),
                 )
                 .into_any_element(),
-            Participants::Ready(members) => {
+            Participants::Ready(targets) => {
                 let query = self.query.read(cx).value().trim().to_lowercase();
-                let peers: Vec<_> = members
+                let peers: Vec<_> = targets
+                    .members
                     .iter()
                     .filter(|member| {
                         member.label().to_lowercase().contains(&query)
@@ -136,8 +136,12 @@ impl Render for ComposerMentionPicker {
                     })
                     .take(24)
                     .collect();
-                if peers.is_empty() {
-                    status(if members.is_empty() {
+                let offer_room = targets.can_mention_room
+                    && ["@room", "everyone"]
+                        .iter()
+                        .any(|label| label.contains(&query));
+                if peers.is_empty() && !offer_room {
+                    status(if targets.members.is_empty() {
                         "No other joined members."
                     } else {
                         "No matching room members."
@@ -151,37 +155,43 @@ impl Render for ComposerMentionPicker {
                         .w_full()
                         .max_h(px(dimension::MENTION_PICKER_LIST_HEIGHT))
                         .overflow_y_scroll()
+                        .when(offer_room, |list| {
+                            list.child(
+                                mention_choice(
+                                    "mention-entire-room",
+                                    "@room",
+                                    "Notify everyone in this room",
+                                    "Mention everyone in this room",
+                                    muted,
+                                )
+                                .on_click(cx.listener(
+                                    |picker, _, window, cx| {
+                                        picker.choose(
+                                            MessageMention::room_markdown(&picker.room_id),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            )
+                        })
                         .children(peers.into_iter().map(|member| {
                             let member = member.clone();
-                            Button::new(SharedString::from(format!(
-                                "mention-person-{}",
-                                member.user_id()
-                            )))
-                            .ghost()
-                            .w_full()
-                            .h(px(dimension::MENTION_PICKER_ROW_HEIGHT))
-                            .accessibility_label(format!(
-                                "Mention {}, {}",
-                                member.label(),
-                                member.user_id()
-                            ))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .flex_col()
-                                    .min_w_0()
-                                    .child(div().truncate().child(member.label().to_owned()))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(typography::SECTION))
-                                            .text_color(muted)
-                                            .child(member.user_id().to_owned()),
-                                    ),
+                            mention_choice(
+                                SharedString::from(format!("mention-person-{}", member.user_id())),
+                                member.label().to_owned(),
+                                member.user_id().to_owned(),
+                                format!("Mention {}, {}", member.label(), member.user_id()),
+                                muted,
                             )
                             .on_click(cx.listener(
-                                move |picker, _, window, cx| picker.choose(&member, window, cx),
+                                move |picker, _, window, cx| {
+                                    picker.choose(
+                                        MessageMention::user_markdown(&member),
+                                        window,
+                                        cx,
+                                    )
+                                },
                             ))
                         }))
                         .into_any_element()
@@ -192,7 +202,7 @@ impl Render for ComposerMentionPicker {
             .id("composer-mention-picker")
             .test_support()
             .role(Role::Group)
-            .aria_label("Mention someone in this room")
+            .aria_label("Mention in this room")
             .w(width)
             .flex()
             .flex_col()
@@ -204,6 +214,35 @@ impl Render for ComposerMentionPicker {
             )
             .child(results)
     }
+}
+
+fn mention_choice(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    accessibility_label: impl Into<SharedString>,
+    muted: Hsla,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .h(px(dimension::MENTION_PICKER_ROW_HEIGHT))
+        .accessibility_label(accessibility_label)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(div().truncate().child(title.into()))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(typography::SECTION))
+                        .text_color(muted)
+                        .child(detail.into()),
+                ),
+        )
 }
 
 impl WorkspaceScreen {
@@ -264,8 +303,8 @@ impl WorkspaceScreen {
                     .ghost()
                     .compact()
                     .label("@")
-                    .accessibility_label("Mention someone")
-                    .tooltip("Mention someone"),
+                    .accessibility_label("Add a mention")
+                    .tooltip("Add a mention"),
             )
             .children(live.mention_picker.clone())
             .into_any_element()
@@ -284,11 +323,14 @@ impl WorkspaceScreen {
 }
 
 pub(super) fn mention_input_content(text: String) -> InputContent {
-    let mentions = UserMention::in_markdown(&text);
+    let mentions = MessageMention::in_markdown(&text);
     let mut content = InputContent::new(text);
     for mention in mentions {
-        let token = InlineToken::new(mention.user_id, &content.text()[mention.range.clone()])
-            .with_label(mention.label);
+        let token = InlineToken::new(
+            mention.target.identifier(),
+            &content.text()[mention.range.clone()],
+        )
+        .with_label(mention.label);
         if let Ok(annotated) = content.clone().with_token(mention.range, token) {
             content = annotated;
         }
