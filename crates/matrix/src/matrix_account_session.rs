@@ -901,10 +901,7 @@ fn map_local_data_error(error: SessionPersistenceError) -> LocalMatrixDataError 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use matrix_workspace_core::{ConversationDraft, ConversationDraftStore, DraftStorageError};
-    use std::sync::Arc;
-
-    #[cfg(target_os = "macos")]
-    use std::{env, process::Command};
+    use std::{env, process::Command, sync::Arc};
 
     use tempfile::TempDir;
     use wiremock::{
@@ -914,8 +911,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        NativeSessionPersistence, native_session_persistence::NativeSessionSecretStore,
-        session_credential_storage::LEGACY_SESSION_KEY, test_secret_store::MemorySecretStore,
+        NativeSessionPersistence,
+        native_session_persistence::NativeSessionSecretStore,
+        session_credential_storage::{LEGACY_SESSION_KEY, SESSION_INDEX_KEY},
+        test_secret_store::MemorySecretStore,
     };
 
     #[tokio::test]
@@ -2675,19 +2674,20 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg(target_os = "macos")]
-    #[ignore = "uses an isolated macOS Keychain entry and a second test process"]
+    #[ignore = "uses an isolated entry in the operating-system credential store and a second process"]
     async fn restores_the_same_sdk_store_after_a_process_restart() {
         let server = matrix_homeserver().await;
         mock_login(&server, 200, successful_login()).await;
+        mock_whoami(&server, 200, successful_whoami()).await;
         let directory = TempDir::new().expect("create isolated app data");
         let (service, account) = isolated_keyring_identity();
         let homeserver = format!("{}/", server.uri());
         let key = account_id(&homeserver, "@alice:example.org");
         let secure_entry = format!("{account}.account.{key}");
-        let entry = keyring::Entry::new(&service, &secure_entry)
-            .expect("open isolated Keychain verification entry");
-        let _cleanup = KeyringCleanup(entry);
+        let index_entry = format!("{account}.{SESSION_INDEX_KEY}");
+        let _cleanup = KeyringCleanup([secure_entry, index_entry].map(|entry| {
+            keyring::Entry::new(&service, &entry).expect("open isolated verification credential")
+        }));
         let persistence = NativeSessionPersistence::with_keyring(
             directory.path().into(),
             service.clone(),
@@ -2719,25 +2719,37 @@ mod tests {
                 .any(|part| part == draft.text.as_bytes())
         );
         drop(session);
-        drop(server);
 
-        let status = Command::new(env::current_exe().expect("locate Matrix test executable"))
-            .arg("matrix_account_session::tests::restore_saved_session_in_fresh_process")
-            .arg("--exact")
-            .arg("--ignored")
-            .arg("--nocapture")
-            .env("MATRIX_TEST_DATA_ROOT", directory.path())
-            .env("MATRIX_TEST_KEYRING_SERVICE", &service)
-            .env("MATRIX_TEST_KEYRING_ACCOUNT", &account)
-            .status()
-            .expect("start fresh Matrix restore test process");
+        let data_root = directory.path().to_owned();
+        // Keep servicing the fixture while the child proves online restoration.
+        let status = tokio::task::spawn_blocking(move || {
+            Command::new(env::current_exe().expect("locate Matrix test executable"))
+                .arg("matrix_account_session::tests::restore_saved_session_in_fresh_process")
+                .arg("--exact")
+                .arg("--ignored")
+                .arg("--nocapture")
+                .env("MATRIX_TEST_DATA_ROOT", data_root)
+                .env("MATRIX_TEST_KEYRING_SERVICE", service)
+                .env("MATRIX_TEST_KEYRING_ACCOUNT", account)
+                .status()
+                .expect("start fresh Matrix restore test process")
+        })
+        .await
+        .expect("join Matrix restore worker");
 
         assert!(status.success(), "fresh restore process should succeed");
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .any(|request| { request.url.path() == "/_matrix/client/v3/account/whoami" })
+        );
         assert!(directory.path().join("matrix-sdk").is_dir());
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
     #[ignore = "helper for the process-restart integration test"]
     fn restore_saved_session_in_fresh_process() {
         let Some(data_root) = env::var_os("MATRIX_TEST_DATA_ROOT") else {
@@ -2757,6 +2769,15 @@ mod tests {
             .expect("saved session should restore in a fresh process")
             .expect("saved session should exist in a fresh process");
         assert_eq!(restored.user_id(), "@alice:example.org");
+        let client = session.authenticated_client.lock().unwrap();
+        assert_eq!(
+            client
+                .as_ref()
+                .and_then(|active| active.client.device_id())
+                .map(|device| device.as_str()),
+            Some("TESTDEVICE"),
+        );
+        drop(client);
         assert_eq!(
             runtime
                 .block_on(session.load_draft(restored, "!room:example.org".into()))
@@ -2765,10 +2786,9 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     fn process_restart_draft() -> ConversationDraft {
         ConversationDraft::new(
-            "Synthetic Keychain restart draft".into(),
+            "Synthetic secure-storage restart draft".into(),
             Some("$parent".into()),
         )
     }
@@ -3272,23 +3292,22 @@ mod tests {
         r#"{"user_id":"@alice:example.org","device_id":"TESTDEVICE","is_guest":false}"#
     }
 
-    #[cfg(target_os = "macos")]
     fn isolated_keyring_identity() -> (String, String) {
         let mut suffix = zeroize::Zeroizing::new([0_u8; 8]);
-        getrandom::fill(&mut *suffix).expect("generate isolated keychain account suffix");
+        getrandom::fill(&mut *suffix).expect("generate isolated credential account suffix");
         (
             "com.jelsmadevelopment.matrix-workspace-client.verification".into(),
             format!("process-restart-{}", hex::encode(*suffix)),
         )
     }
 
-    #[cfg(target_os = "macos")]
-    struct KeyringCleanup(keyring::Entry);
+    struct KeyringCleanup([keyring::Entry; 2]);
 
-    #[cfg(target_os = "macos")]
     impl Drop for KeyringCleanup {
         fn drop(&mut self) {
-            let _ = self.0.delete_credential();
+            for entry in &self.0 {
+                let _ = entry.delete_credential();
+            }
         }
     }
 }
