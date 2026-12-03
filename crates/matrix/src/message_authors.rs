@@ -10,7 +10,7 @@ pub(crate) async fn cached_member_display_name(room: &Room, sender: &str) -> Opt
         .map(str::to_owned)
 }
 
-async fn cached_member(room: &Room, sender: &str) -> Option<RoomMember> {
+pub(crate) async fn cached_member(room: &Room, sender: &str) -> Option<RoomMember> {
     let sender = UserId::parse(sender).ok()?;
     room.get_member_no_sync(&sender).await.ok()?
 }
@@ -22,12 +22,12 @@ pub(crate) async fn apply_message_author(room: &Room, message: &mut Message) {
 
 fn apply_author(message: &mut Message, member: Option<&RoomMember>) {
     message.set_display_name(member.and_then(|member| member.display_name()));
-    message.set_author_avatar(
-        member
-            .and_then(|member| member.avatar_url())
-            .filter(|uri| uri.is_valid())
-            .and_then(|uri| MemberAvatar::from_mxc(uri.as_str())),
-    );
+    message.set_author_avatar(member.and_then(member_avatar));
+}
+
+pub(crate) fn member_avatar(member: &RoomMember) -> Option<MemberAvatar> {
+    let uri = member.avatar_url().filter(|uri| uri.is_valid())?;
+    MemberAvatar::from_mxc(uri.as_str())
 }
 
 pub(crate) async fn apply_timeline_authors(room: &Room, timeline: &mut RoomTimeline) {

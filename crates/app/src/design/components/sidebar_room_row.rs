@@ -1,7 +1,11 @@
+use std::rc::Rc;
+
 use gpui_kit::{
-    App, FontWeight, IntoElement, Pixels, RenderOnce, ScrollHandle, SharedString, Window,
+    AnyElement, App, FontWeight, IntoElement, Pixels, RenderOnce, ScrollHandle, SharedString,
+    Window,
     assets::IconName,
     base::Button,
+    canvas,
     component::{Icon, Sizable as _},
     div,
     prelude::*,
@@ -15,6 +19,7 @@ use super::{
     sidebar_row_focus::sidebar_row_focus,
 };
 use crate::{
+    conversation_avatars::ConversationAvatars,
     design::tokens::{color::Palette, dimension, radius, space, typography},
     presentation::conversation_label,
 };
@@ -26,6 +31,7 @@ pub(super) struct SidebarRoomRow {
     pub(super) focus_scope: String,
     pub(super) depth: usize,
     pub(super) room: Room,
+    pub(super) avatars: Option<Rc<ConversationAvatars>>,
     pub(super) is_selected: bool,
     pub(super) on_select: SelectRoom,
     pub(super) palette: Palette,
@@ -41,6 +47,7 @@ impl RenderOnce for SidebarRoomRow {
             focus_scope,
             depth,
             room,
+            avatars,
             is_selected,
             on_select,
             palette,
@@ -49,6 +56,18 @@ impl RenderOnce for SidebarRoomRow {
         } = self;
         let key = SharedString::from(format!("sidebar-room-focus:{} {}", room.id, focus_scope));
         let focus = sidebar_row_focus(key, scroll, scroll_index, window, cx);
+        let symbol = match room.kind {
+            RoomKind::Channel => div()
+                .flex_shrink_0()
+                .text_color(rgb(palette.nav_muted))
+                .child("#")
+                .into_any_element(),
+            RoomKind::Direct => direct_avatar(&room, avatars, palette),
+            RoomKind::Group => Icon::new(IconName::Users)
+                .small()
+                .text_color(rgb(palette.nav_muted))
+                .into_any_element(),
+        };
         Button::new(("room", index))
             .track_focus(&focus)
             .accessibility_label(format!("Open {}", conversation_label(&room)))
@@ -79,20 +98,7 @@ impl RenderOnce for SidebarRoomRow {
                     } else {
                         FontWeight::NORMAL
                     })
-                    .child(match room.kind {
-                        RoomKind::Channel => div()
-                            .flex_shrink_0()
-                            .text_color(rgb(palette.nav_muted))
-                            .child("#")
-                            .into_any_element(),
-                        RoomKind::Direct => {
-                            sidebar_avatar(initials(&room.name), false, palette).into_any_element()
-                        }
-                        RoomKind::Group => Icon::new(IconName::Users)
-                            .small()
-                            .text_color(rgb(palette.nav_muted))
-                            .into_any_element(),
-                    })
+                    .child(symbol)
                     .child(div().min_w(px(0.)).truncate().child(room.name)),
             )
             .when(room.read_state.unread_count > 0, |row| {
@@ -113,4 +119,37 @@ impl RenderOnce for SidebarRoomRow {
                 )
             })
     }
+}
+
+fn direct_avatar(
+    room: &Room,
+    avatars: Option<Rc<ConversationAvatars>>,
+    palette: Palette,
+) -> AnyElement {
+    let initials = initials(&room.name);
+    let (Some(avatars), Some(reference)) = (avatars, room.direct_peer_avatar().cloned()) else {
+        return sidebar_avatar(initials, None, false, palette).into_any_element();
+    };
+    let room_id = room.id.clone();
+    // The full sidebar keeps offscreen rows mounted for keyboard focus.
+    // Prepaint knows their actual clipped bounds, including after scrolling.
+    canvas(
+        move |bounds, window, cx| {
+            if bounds.intersect(&window.content_mask().bounds).is_empty() {
+                return None;
+            }
+            let photo = avatars.photo(&room_id, &reference, window, cx);
+            let mut element = sidebar_avatar(initials, photo, false, palette).into_any_element();
+            element.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+            Some(element)
+        },
+        |_, element, window, cx| {
+            if let Some(mut element) = element {
+                element.paint(window, cx);
+            }
+        },
+    )
+    .size(px(dimension::COMPACT_AVATAR))
+    .flex_shrink_0()
+    .into_any_element()
 }

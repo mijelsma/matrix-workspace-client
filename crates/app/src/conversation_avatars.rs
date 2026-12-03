@@ -1,43 +1,47 @@
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::{App, RenderImage, SharedString, Task, Window};
-use matrix_workspace_core::{MemberAvatar, ProfilePicture};
+use matrix_workspace_core::{AuthenticatedAccount, MemberAvatar, MemberAvatars, ProfilePicture};
 
-use super::WorkspaceScreen;
 use crate::raster_image::decode_avatar;
 
-enum MessageAvatar {
+enum AvatarPhoto {
     Loading { _task: Task<()> },
     Ready(Option<Arc<RenderImage>>),
 }
 
-impl WorkspaceScreen {
-    pub(super) fn message_avatar(
+pub(crate) struct ConversationAvatars {
+    pub(crate) account: AuthenticatedAccount,
+    pub(crate) source: Rc<dyn MemberAvatars>,
+}
+
+impl ConversationAvatars {
+    pub(crate) fn photo(
         &self,
+        room_id: &str,
         avatar: &MemberAvatar,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Arc<RenderImage>> {
-        let account = self.active_account(cx)?.clone();
-        let room_id = &self.workspace.selected_room()?.id;
-        let source = self.current_live_rooms(cx)?.member_avatars.as_ref()?;
+        let account = &self.account;
         let key = SharedString::from(format!(
-            "timeline-avatar-{:?}-{:?}-{room_id:?}-{:?}",
+            "conversation-avatar-{:?}-{:?}-{room_id:?}-{:?}",
             account.homeserver(),
             account.user_id(),
             avatar.as_mxc(),
         ));
-        // State belongs to the virtual list, not to an individual message.
-        // Equal references share a request while visible. Room/account changes
-        // and scrolling away release the state, including unfinished work.
+        // Call only from visible rows. Equal references within the same
+        // element scope share a request; leaving view releases any work.
         let state = window.use_keyed_state(key, cx, move |window, cx| {
             cx.on_release_in(window, |avatar, window, cx| {
-                if let MessageAvatar::Ready(Some(image)) = avatar {
+                if let AvatarPhoto::Ready(Some(image)) = avatar {
                     cx.drop_image(image.clone(), Some(window));
                 }
             })
             .detach();
-            let request = source.load_member_avatar(account, room_id.clone(), avatar.clone());
+            let request =
+                self.source
+                    .load_member_avatar(account.clone(), room_id.to_owned(), avatar.clone());
             let background = cx.background_executor().clone();
             let task = cx.spawn_in(window, async move |avatar, cx| {
                 let image = match request.await {
@@ -45,15 +49,15 @@ impl WorkspaceScreen {
                     _ => None,
                 };
                 let _ = avatar.update_in(cx, |avatar, _, cx| {
-                    *avatar = MessageAvatar::Ready(image);
+                    *avatar = AvatarPhoto::Ready(image);
                     cx.notify();
                 });
             });
-            MessageAvatar::Loading { _task: task }
+            AvatarPhoto::Loading { _task: task }
         });
         match state.read(cx) {
-            MessageAvatar::Ready(image) => image.clone(),
-            MessageAvatar::Loading { .. } => None,
+            AvatarPhoto::Ready(image) => image.clone(),
+            AvatarPhoto::Loading { .. } => None,
         }
     }
 }

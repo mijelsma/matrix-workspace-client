@@ -3,6 +3,7 @@ mod account_session_state;
 mod appearance_settings;
 mod attachment_destination;
 mod component_gallery;
+mod conversation_avatars;
 mod demo;
 mod design;
 mod homeserver_connection_state;

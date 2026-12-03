@@ -11,7 +11,6 @@ mod history_recovery_dialog;
 mod live_rooms;
 mod message_actions;
 mod message_alert_history;
-mod message_avatar;
 mod message_delete_dialog;
 mod message_delivery;
 mod message_edit_dialog;
@@ -46,6 +45,7 @@ use crate::{
     AccountSessionServices, DirectMessageItem, MessageExtras, WorkspacePresentation,
     WorkspaceStatus,
     appearance_settings::AppearanceSettings,
+    conversation_avatars::ConversationAvatars,
     demo::{demo_presentation, demo_spaces},
     design::{
         components::{
@@ -344,6 +344,8 @@ impl WorkspaceScreen {
         cx: &Context<Self>,
     ) -> gpui_kit::AnyElement {
         let messages: Rc<[Message]> = Rc::from(messages);
+        let avatar_source = self.conversation_avatars(cx);
+        let room_id = self.workspace.selected_room().map(|room| room.id.clone());
         let is_live = self.live_rooms.is_some();
         let message_extras = self.message_extras.clone();
         let live_timeline = self
@@ -357,15 +359,14 @@ impl WorkspaceScreen {
         });
         // Use the newest observed membership for a sender across the visible
         // history. A changed or removed MXC reference retires the old key.
-        let author_avatars = self.current_live_rooms(cx).and_then(|live| {
-            live.member_avatars.as_ref()?;
+        let author_avatars = avatar_source.as_ref().map(|_| {
             let mut authors = HashMap::new();
             for message in messages.iter().rev() {
                 if !authors.contains_key(&message.sender) {
                     authors.insert(message.sender.clone(), message.author_avatar().cloned());
                 }
             }
-            Some(authors)
+            authors
         });
         let layouts: Rc<[TimelineRowLayout]> = messages
             .iter()
@@ -453,7 +454,12 @@ impl WorkspaceScreen {
                                         return None;
                                     }
                                     let avatar = authors.get(&message.sender)?.as_ref()?;
-                                    screen.message_avatar(avatar, window, cx)
+                                    avatar_source.as_ref()?.photo(
+                                        room_id.as_deref()?,
+                                        avatar,
+                                        window,
+                                        cx,
+                                    )
                                 });
                                 let row = message_row(
                                     index,
@@ -510,6 +516,13 @@ impl WorkspaceScreen {
                 .track_scroll(&self.timeline_scroll),
             )
             .into_any_element()
+    }
+
+    fn conversation_avatars(&self, cx: &gpui_kit::App) -> Option<ConversationAvatars> {
+        Some(ConversationAvatars {
+            account: self.active_account(cx)?.clone(),
+            source: self.current_live_rooms(cx)?.member_avatars.clone()?,
+        })
     }
 
     fn navigate_timeline(
@@ -750,6 +763,7 @@ impl Render for WorkspaceScreen {
                     self.direct_messages.clone(),
                     on_select,
                     SidebarLayout {
+                        avatars: self.conversation_avatars(cx).map(Rc::new),
                         back,
                         workspace_control: sidebar_workspace,
                         account_control: sidebar_account,

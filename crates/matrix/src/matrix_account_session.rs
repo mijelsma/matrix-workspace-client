@@ -2710,7 +2710,9 @@ mod tests {
                         "!direct:example.org":{
                             "summary":{"m.joined_member_count":2,"m.invited_member_count":0},
                             "state":{"events":[
-                                {"type":"m.room.name","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$direct","content":{"name":"Sam"}}
+                                {"type":"m.room.name","state_key":"","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$direct","content":{"name":"Sam"}},
+                                {"type":"m.room.member","state_key":"@alice:example.org","sender":"@alice:example.org","origin_server_ts":0,"event_id":"$own-dm","content":{"membership":"join","avatar_url":"mxc://example.org/own-avatar"}},
+                                {"type":"m.room.member","state_key":"@bob:example.org","sender":"@bob:example.org","origin_server_ts":0,"event_id":"$peer-dm","content":{"membership":"join","avatar_url":"mxc://example.org/dm-peer"}}
                             ]}
                         },
                         "!space:example.org":{
@@ -2761,6 +2763,11 @@ mod tests {
         assert_eq!(rooms[0].kind, matrix_workspace_core::RoomKind::Channel);
         assert_eq!(rooms[1].id, "!direct:example.org");
         assert_eq!(rooms[1].kind, matrix_workspace_core::RoomKind::Direct);
+        assert_eq!(
+            rooms[1].direct_peer_avatar().map(MemberAvatar::as_mxc),
+            Some("mxc://example.org/dm-peer")
+        );
+        assert!(rooms[2].direct_peer_avatar().is_none());
         assert_eq!(rooms[2].id, "!zebra:example.org");
         assert_eq!(rooms[2].name, "Zebra");
         assert_eq!(rooms[2].topic, "Planning");
@@ -2896,6 +2903,9 @@ mod tests {
             .and(wiremock::matchers::query_param("since", "updated-name"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "next_batch":"main-receipt", "rooms":{"join":{"!direct:example.org":{
+                    "state":{"events":[{"type":"m.room.member","state_key":"@bob:example.org",
+                        "sender":"@bob:example.org","origin_server_ts":9,"event_id":"$peer-dm-new",
+                        "content":{"membership":"join","avatar_url":"mxc://example.org/dm-peer-new"}}]},
                     "ephemeral":{"events":[{"type":"m.receipt","content":{
                         "$second":{"m.read":{"@bob:example.org":{"ts":9,"thread_id":"main"}}}
                     }}]}
@@ -2906,6 +2916,17 @@ mod tests {
             .mount(&server)
             .await;
         let live = session.sync_room_updates(account.clone()).await.unwrap();
+        assert_eq!(
+            live.directory
+                .as_ref()
+                .and_then(|directory| directory
+                    .joined
+                    .iter()
+                    .find(|room| room.id == "!direct:example.org"))
+                .and_then(|room| room.direct_peer_avatar())
+                .map(MemberAvatar::as_mxc),
+            Some("mxc://example.org/dm-peer-new"),
+        );
         let latest = &live.timelines[0].timeline.public_receipts;
         assert_eq!(latest.len(), 1);
         assert_eq!(latest[0].event_id, "$second");

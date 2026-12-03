@@ -3156,9 +3156,23 @@ fn groups_nearby_messages_and_keeps_each_time_and_action_available(cx: &mut Test
 }
 
 struct FixtureMemberAvatars {
-    requests: RefCell<Vec<String>>,
+    requests: RefCell<Vec<(AuthenticatedAccount, String, String)>>,
     payload: Vec<u8>,
     pending_cancelled: Rc<Cell<bool>>,
+}
+
+impl FixtureMemberAvatars {
+    fn new() -> Self {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(32, 32, image::Rgb([13, 117, 200]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        Self {
+            requests: RefCell::default(),
+            payload: png.into_inner(),
+            pending_cancelled: Rc::default(),
+        }
+    }
 }
 
 impl MemberAvatars for FixtureMemberAvatars {
@@ -3168,9 +3182,13 @@ impl MemberAvatars for FixtureMemberAvatars {
         room_id: String,
         source: MemberAvatar,
     ) -> LoadProfilePictureFuture {
-        assert_eq!(account, authenticated_account());
-        assert_eq!(room_id, "!studio:example.org");
-        self.requests.borrow_mut().push(source.as_mxc().to_owned());
+        let first = account == authenticated_account();
+        self.requests
+            .borrow_mut()
+            .push((account, room_id, source.as_mxc().to_owned()));
+        if !first {
+            return Box::pin(async { Ok(ProfilePicture::Unset) });
+        }
         match source.as_mxc() {
             "mxc://example.org/broken" => {
                 Box::pin(async { Ok(ProfilePicture::Thumbnail(b"not a raster".to_vec())) })
@@ -3242,15 +3260,7 @@ fn timeline_author_photos_share_visible_requests_and_release_them_on_room_switch
             Box::pin(async { Ok(RoomHistoryPage::default()) }),
         ),
     ]);
-    let mut png = std::io::Cursor::new(Vec::new());
-    image::RgbImage::from_pixel(32, 32, image::Rgb([13, 117, 200]))
-        .write_to(&mut png, image::ImageFormat::Png)
-        .unwrap();
-    let avatars = Rc::new(FixtureMemberAvatars {
-        requests: RefCell::default(),
-        payload: png.into_inner(),
-        pending_cancelled: Rc::default(),
-    });
+    let avatars = Rc::new(FixtureMemberAvatars::new());
     let window = open_restored_workspace_with_services(cx, adapter, |services| {
         services.with_member_avatars(avatars.clone())
     });
@@ -3268,14 +3278,25 @@ fn timeline_author_photos_share_visible_requests_and_release_them_on_room_switch
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all("avatar-photo").len(), 2);
+        let requests = avatars.requests.borrow();
+        assert!(
+            requests
+                .iter()
+                .all(|(account, room, _)| account == &authenticated_account()
+                    && room == "!studio:example.org")
+        );
         assert_eq!(
-            avatars.requests.borrow().as_slice(),
+            requests
+                .iter()
+                .map(|(_, _, source)| source.as_str())
+                .collect::<Vec<_>>(),
             [
                 "mxc://example.org/new",
                 "mxc://example.org/broken",
                 "mxc://example.org/pending",
             ]
         );
+        drop(requests);
         assert!(!avatars.pending_cancelled.get());
         window.click(("room", 1usize), cx);
         window.render_frame(cx);
@@ -3283,6 +3304,144 @@ fn timeline_author_photos_share_visible_requests_and_release_them_on_room_switch
     .unwrap();
     cx.run_until_parked();
     assert!(avatars.pending_cancelled.get());
+}
+
+#[gpui_kit::test]
+fn dm_sidebar_photos_follow_visibility_room_identity_and_account(cx: &mut TestAppContext) {
+    let direct = |index, name, reference: Option<&str>| {
+        Room::new(format!("!dm-{index}:example.org"), name, "", 3, Vec::new())
+            .with_kind(matrix_workspace_core::RoomKind::Direct)
+            .with_direct_peer_avatar(reference.and_then(MemberAvatar::from_mxc))
+    };
+    let new = "mxc://example.org/new";
+    let broken = "mxc://example.org/broken";
+    let pending = "mxc://example.org/pending";
+    let mut first_rooms = vec![joined_channel(), direct(0, "Sam Lee", Some(new))];
+    first_rooms.extend((1..49).map(|index| direct(index, "Synthetic person", None)));
+    first_rooms.push(direct(49, "Sam Lee", Some(pending)));
+    let second_rooms = vec![direct(0, "Sam Lee", Some(new))];
+    let mut updated_rooms = first_rooms.clone();
+    updated_rooms[1] = direct(0, "Sam Lee", Some(broken));
+    let adapter = room_requests([
+        Box::pin(async { Ok(first_rooms) }) as FixtureRoomListFuture,
+        Box::pin(async { Ok(second_rooms) }),
+    ]);
+    let second =
+        AuthenticatedAccount::new("@two:example.org".into(), "https://two.example.org/".into());
+    adapter.expected_accounts.borrow_mut().push(second.clone());
+    let signal = Rc::new(Cell::new(None::<Waker>));
+    let release = Rc::new(Cell::new(false));
+    adapter.updates.borrow_mut().push_back(Box::pin(poll_fn({
+        let signal = signal.clone();
+        let release = release.clone();
+        move |cx| {
+            if !release.get() {
+                signal.set(Some(cx.waker().clone()));
+                return Poll::Pending;
+            }
+            Poll::Ready(Ok(RoomSyncBatch {
+                directory: Some(RoomDirectory {
+                    joined: updated_rooms.clone(),
+                    ..RoomDirectory::default()
+                }),
+                ..RoomSyncBatch::default()
+            }))
+        }
+    })));
+    let avatars = Rc::new(FixtureMemberAvatars::new());
+    let window = open_restored_workspace_with_services(cx, adapter, |services| {
+        services
+            .with_member_avatars(avatars.clone())
+            .with_account_directory(Rc::new(FixtureAccountDirectory {
+                accounts: vec![authenticated_account(), second.clone()],
+                fail_next: Cell::new(false),
+            }))
+    });
+    cx.simulate_window_resize(window, size(px(1180.), px(390.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("avatar-photo").len(), 1);
+        assert!(
+            avatars
+                .requests
+                .borrow()
+                .iter()
+                .all(|(_, room, _)| room == "!dm-0:example.org")
+        );
+        window.click("rail-dms", cx);
+        window.render_frame(cx);
+        window.scroll(
+            "conversation-sidebar-list",
+            ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        avatars
+            .requests
+            .borrow()
+            .iter()
+            .any(|(_, room, reference)| room == "!dm-49:example.org" && reference == pending)
+    );
+    assert!(!avatars.pending_cancelled.get());
+    cx.update_window(window, |_, window, cx| {
+        window.scroll(
+            "conversation-sidebar-list",
+            ScrollDelta::Pixels(point(px(0.), px(5000.))),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(avatars.pending_cancelled.get());
+
+    // A changed member reference must not move the row or retain the old image.
+    release.set(true);
+    signal.take().unwrap().wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("avatar-photo").is_none());
+        assert!(
+            avatars
+                .requests
+                .borrow()
+                .iter()
+                .any(|(_, room, reference)| room == "!dm-0:example.org" && reference == broken)
+        );
+        open_account_picker(window, cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("avatar-photo").is_none());
+        window.find_by_label("Open Sam Lee");
+    })
+    .unwrap();
+    assert!(
+        avatars
+            .requests
+            .borrow()
+            .contains(&(second, "!dm-0:example.org".into(), new.into()))
+    );
 }
 
 #[gpui_kit::test]

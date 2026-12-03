@@ -216,6 +216,7 @@ impl Render for ComponentGallery {
                         presentation.direct_messages().to_vec(),
                         no_op,
                         SidebarLayout {
+                            avatars: None,
                             back: None,
                             workspace_control: None,
                             account_control: None,

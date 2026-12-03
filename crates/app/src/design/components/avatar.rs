@@ -19,8 +19,13 @@ pub(super) fn initials(name: &str) -> String {
         .collect()
 }
 
-pub(super) fn sidebar_avatar(initials: String, online: bool, palette: Palette) -> impl IntoElement {
-    avatar_face(initials, None, AvatarStyle::Compact, palette)
+pub(super) fn sidebar_avatar(
+    initials: String,
+    photo: Option<Arc<RenderImage>>,
+    online: bool,
+    palette: Palette,
+) -> impl IntoElement {
+    avatar_face(initials, photo, AvatarStyle::Compact, palette)
         .relative()
         .when(online, |avatar| {
             avatar.child(

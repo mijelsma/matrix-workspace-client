@@ -24,6 +24,7 @@ use crate::{
     matrix_data_source::{
         CACHE_FALLBACK_DEADLINE, homeserver_unavailable, local_store_unavailable,
     },
+    message_authors::{cached_member, member_avatar},
     session_refresh::session_was_rejected,
     space_directory::project_spaces,
 };
@@ -163,6 +164,19 @@ pub(crate) async fn project_joined_room(
     } else {
         room_name(room, fallback).await
     };
+    // The m.direct target (or the explicit, validated peer for a newly opened
+    // DM) identifies whose member avatar to use. Never infer it from the room
+    // name or fall back to another member when the local SDK state is incomplete.
+    let avatar = match (kind, fallback) {
+        (RoomKind::Direct, Some(peer)) if peer != room.own_user_id().as_str() => {
+            cached_member(room, peer)
+                .await
+                .filter(|member| member.membership() == &MembershipState::Join)
+                .as_ref()
+                .and_then(member_avatar)
+        }
+        _ => None,
+    };
     let mut projected = Room::new(
         room.room_id().to_string(),
         name,
@@ -170,7 +184,8 @@ pub(crate) async fn project_joined_room(
         0,
         Vec::new(),
     )
-    .with_kind(kind);
+    .with_kind(kind)
+    .with_direct_peer_avatar(avatar);
     projected.read_state = crate::room_read::project_room_read_state(room).await;
     projected
 }

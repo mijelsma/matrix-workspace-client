@@ -12,12 +12,14 @@ use super::{
 };
 use crate::{
     DirectMessageItem,
+    conversation_avatars::ConversationAvatars,
     design::tokens::{color::Palette, dimension, radius, space, typography},
 };
 
 pub type SelectRoom = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 pub(crate) struct SidebarLayout {
+    pub(crate) avatars: Option<Rc<ConversationAvatars>>,
     pub(crate) back: Option<AnyElement>,
     pub(crate) workspace_control: Option<AnyElement>,
     pub(crate) account_control: Option<AnyElement>,
@@ -43,6 +45,7 @@ pub(crate) fn conversation_sidebar(
     layout: SidebarLayout,
 ) -> impl IntoElement {
     let SidebarLayout {
+        avatars,
         back,
         workspace_control,
         account_control,
@@ -107,6 +110,7 @@ pub(crate) fn conversation_sidebar(
         depth,
         focus_scope,
         is_selected: selected_room_id.as_deref() == Some(room.id.as_str()),
+        avatars: room.direct_peer_avatar().and(avatars.as_ref()).cloned(),
         room,
         on_select: on_select.clone(),
         palette,
@@ -384,6 +388,6 @@ fn direct_message(item: DirectMessageItem, height: Pixels, palette: Palette) -> 
         .gap(px(space::SM))
         .rounded(px(radius::SM))
         .hover(|style| style.bg(rgb(palette.nav_hover)))
-        .child(sidebar_avatar(item.initial, item.online, palette))
+        .child(sidebar_avatar(item.initial, None, item.online, palette))
         .child(item.name)
 }
