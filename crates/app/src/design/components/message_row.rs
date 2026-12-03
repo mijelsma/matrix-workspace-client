@@ -3,11 +3,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     menu::{DropdownMenu as _, PopupMenuItem},
-    text::TextView,
+    text::{TextView, TextViewStyle},
 };
 use gpui_kit::{
-    Anchor, AnyElement, FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*, px,
-    rgb,
+    Anchor, AnyElement, ClipboardItem, FontWeight, IntoElement, Overflow, Pixels, StyleRefinement,
+    TestSupportExt as _, div, prelude::*, px, rems, rgb,
 };
 use matrix_workspace_core::{Message, is_message_link};
 
@@ -79,35 +79,70 @@ pub(crate) fn message_row(
     } else if let Some(file) = message.attachment() {
         attachment_card(file, palette).into_any_element()
     } else {
-        let body = match (redacted, format) {
-            (true, _) => TextView::html("message-body", "<p>Message deleted</p>"),
-            (false, MessageBodyFormat::Matrix) => {
-                let html = message.formatted_body().map_or_else(
-                    || plain_text_document(message.body()),
-                    |formatted| formatted.html().to_owned(),
-                );
-                TextView::html("message-body", html)
+        let body = match (redacted, message.formatted_body(), format) {
+            (true, _, _) => TextView::html("message-body", "<p>Message deleted</p>"),
+            (false, Some(formatted), _) => {
+                TextView::html("message-body", formatted.html().to_owned())
             }
-            (false, MessageBodyFormat::PreviewMarkdown) => {
+            (false, None, MessageBodyFormat::Matrix) => {
+                TextView::html("message-body", plain_text_document(message.body()))
+            }
+            (false, None, MessageBodyFormat::PreviewMarkdown) => {
                 TextView::markdown("message-body", message.body().to_owned())
             }
         };
-        body.link(|link, _| is_message_link(link.url.as_str()).then(|| link.clone()))
-            .on_link_click(|url, _, _, cx| {
-                if is_message_link(url.as_str()) {
-                    open_external_url(url.as_str(), cx);
-                }
-            })
-            .selectable(true)
-            .scrollable(false)
-            .w(body_width)
-            .max_w(body_width)
-            .min_w(px(0.))
-            .whitespace_normal()
-            .text_size(px(typography::BODY))
-            .when(redacted, |text| text.text_color(rgb(palette.text_muted)))
-            .line_height(px(dimension::MESSAGE_LINE))
-            .into_any_element()
+        let mut code = StyleRefinement::default()
+            .whitespace_nowrap()
+            .pt(px(dimension::MESSAGE_CODE_HEADER))
+            .pb(px(space::SM))
+            .bg(rgb(palette.surface_subtle))
+            .border_color(rgb(palette.border));
+        code.overflow.x = Some(Overflow::Scroll);
+        // Keep vertical mouse-wheel gestures for the conversation rather than
+        // converting them into horizontal movement inside the code block.
+        code.restrict_scroll_to_axis = Some(true);
+        body.style(
+            TextViewStyle::default()
+                .paragraph_gap(rems(0.5))
+                .code_block(code),
+        )
+        .code_block_actions(move |block, _, _| {
+            let code = block.code();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::SM))
+                .text_size(px(typography::SECTION))
+                .text_color(rgb(palette.text_muted))
+                .child(block.lang().unwrap_or_else(|| "Code".into()))
+                .child(
+                    Button::new("copy-code")
+                        .ghost()
+                        .compact()
+                        .h(px(space::XL))
+                        .label("Copy")
+                        .accessibility_label("Copy code")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                        }),
+                )
+        })
+        .link(|link, _| is_message_link(link.url.as_str()).then(|| link.clone()))
+        .on_link_click(|url, _, _, cx| {
+            if is_message_link(url.as_str()) {
+                open_external_url(url.as_str(), cx);
+            }
+        })
+        .selectable(true)
+        .scrollable(false)
+        .w(body_width)
+        .max_w(body_width)
+        .min_w(px(0.))
+        .whitespace_normal()
+        .text_size(px(typography::BODY))
+        .when(redacted, |text| text.text_color(rgb(palette.text_muted)))
+        .line_height(px(dimension::MESSAGE_LINE))
+        .into_any_element()
     };
     let mut content = div()
         .id(("message-content", index))
@@ -140,7 +175,7 @@ pub(crate) fn message_row(
                         .flex_shrink_0()
                         .text_size(px(typography::SECTION))
                         .text_color(rgb(palette.text_muted))
-                        .child("Edited")
+                        .child("(edited)")
                 }))
         }))
         .children(reply)
@@ -222,10 +257,15 @@ pub(crate) fn message_row(
         .h_full()
         .min_w(px(0.))
         .px(px(if narrow { space::LG } else { space::XXL }))
-        .py(px(if header == MessageHeader::Full {
+        .pt(px(if header == MessageHeader::Full {
             space::SM
         } else {
+            space::XS / 2.
+        }))
+        .pb(px(if header == MessageHeader::Full {
             space::XS
+        } else {
+            space::XS / 2.
         }))
         .flex()
         .gap(px(space::MD))
@@ -249,7 +289,10 @@ fn message_details(
 ) -> AnyElement {
     let full = message.timestamp.full();
     let compact = message.timestamp.compact();
-    if full == compact {
+    let links = message
+        .formatted_body()
+        .map_or(&[][..], |body| body.links());
+    if full == compact && links.is_empty() {
         return div()
             .flex_shrink_0()
             .text_size(px(typography::META))
@@ -259,6 +302,7 @@ fn message_details(
     }
     let full = full.to_owned();
     let sender = message.sender.clone();
+    let links = links.to_vec();
     let label = if header == MessageHeader::Continuation {
         format!("Message details · {} · {full}", message.author_label())
     } else {
@@ -286,9 +330,24 @@ fn message_details(
             button.tooltip(format!("{full} · {sender}"))
         })
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-            menu.accessibility_label("Message details")
+            let mut menu = menu
+                .accessibility_label("Message details")
                 .item(PopupMenuItem::label(full.clone()))
-                .item(PopupMenuItem::label(sender.clone()))
+                .item(PopupMenuItem::label(sender.clone()));
+            // TextView links respond to the pointer. The message's existing
+            // keyboard-reachable details menu exposes the same safe URLs.
+            if !links.is_empty() {
+                menu = menu
+                    .separator()
+                    .item(PopupMenuItem::label("Links in this message"));
+                for url in &links {
+                    let url = url.clone();
+                    menu = menu.item(PopupMenuItem::new(url.clone()).on_click(move |_, _, cx| {
+                        open_external_url(&url, cx);
+                    }));
+                }
+            }
+            menu
         })
         .into_any_element()
 }

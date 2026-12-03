@@ -12,12 +12,21 @@ pub(crate) fn timeline_date(label: String, narrow: bool, palette: Palette) -> im
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(space::MD))
         .px(px(if narrow { space::LG } else { space::XXL }))
         .text_size(px(typography::SECTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(palette.text_muted))
         .child(rule())
-        .child(label)
+        .child(
+            div()
+                .h(px(space::XXL))
+                .px(px(space::MD))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(palette.border))
+                .child(label),
+        )
         .child(rule())
 }

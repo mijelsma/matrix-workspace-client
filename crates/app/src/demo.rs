@@ -4,7 +4,7 @@
 //! treating this module as a fallback when an integration is unavailable.
 
 use matrix_workspace_core::{
-    MatrixSpace, Message, MessageTimestamp, Room, RoomKind, WorkspaceSnapshot,
+    FormattedMessageBody, MatrixSpace, Message, MessageTimestamp, Room, RoomKind, WorkspaceSnapshot,
 };
 
 use crate::{DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus};
@@ -104,6 +104,17 @@ pub fn demo_presentation() -> WorkspacePresentation {
             "I’ll bring the wider screenshot and the phone layout to the review.",
         ),
     ];
+    let rust_example = concat!(
+        "let status = release_checklist.with_workspace(\"Acme Studio\").with_notes(\"The end of this deliberately long line remains available by horizontal scrolling\");\n",
+        "assert!(status.ready());"
+    );
+    let rich_example = format!(
+        "<p><strong>Release checklist</strong> · <a href=\"https://example.test/guide\">read the guide</a></p>\
+         <blockquote><p>Keep code on its original lines even in a narrow window.</p></blockquote>\
+         <pre><code class=\"language-rust\">{rust_example}</code></pre>\
+         <p>Unknown fence labels still show plain code:</p>\
+         <pre><code class=\"language-example\">release --dry-run</code></pre>"
+    );
     let rooms = vec![
         Room::new(
             "!general:example.org",
@@ -136,7 +147,21 @@ pub fn demo_presentation() -> WorkspacePresentation {
             "engineering",
             "Implementation notes, reviews, and release confidence",
             0,
-            Vec::new(),
+            vec![
+                Message::new(
+                    "$release-checklist",
+                    "Alex Morgan",
+                    morning(43),
+                    format!("Release checklist\n{rust_example}\nrelease --dry-run"),
+                )
+                .with_formatted_body(FormattedMessageBody::from_html(&rich_example)),
+                Message::new(
+                    "$checklist-followup",
+                    "Alex Morgan",
+                    morning(44),
+                    "Keep the dry run in this channel so the release notes stay easy to find.",
+                ),
+            ],
         ),
         Room::new(
             "!random:example.org",

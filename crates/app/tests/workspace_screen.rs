@@ -10,8 +10,8 @@ use std::{
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, ElementInputHandler, KeyBinding,
-    Point, ScrollDelta, TestAppContext, WindowBounds, WindowOptions,
+    AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, ElementInputHandler, InputEvent as _,
+    KeyBinding, Point, ScrollDelta, ScrollEvent, TestAppContext, WindowBounds, WindowOptions,
     base::TextSelection,
     component::input::Copy,
     point, px, size,
@@ -33,9 +33,9 @@ use matrix_workspace_core::{
     DeviceVerificationNotice, DeviceVerificationNoticeFuture, DeviceVerificationProgress,
     DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError, DirectChatFuture,
     DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture, DraftStorageError,
-    EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
-    GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryOutcome,
-    HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
+    EditMessageError, EditMessageFuture, EncryptionRecovery, FormattedMessageBody,
+    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
+    HistoryRecoveryOutcome, HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
     HomeserverDiscoveryFuture, HomeserverDiscoveryResult, IncomingDeviceVerification,
     InvitationError, InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LoadDraftFuture,
     LoadProfilePictureFuture, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataFuture,
@@ -3722,7 +3722,11 @@ fn detailed_message_metadata_remains_available_with_a_compact_header(cx: &mut Te
         room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
     let timestamp =
         matrix_workspace_core::MessageTimestamp::new("2026-12-03 09:12 UTC".into(), "09:12".into());
-    let mut message = Message::new("$metadata", "@bob:example.org", timestamp, "Peer message");
+    let mut message = Message::new("$metadata", "@bob:example.org", timestamp, "Peer message")
+        .with_formatted_body(FormattedMessageBody::from_html(
+            r#"<p>Peer message: <a href="https://example.test/guide">guide</a>
+            <a href="javascript:ignored">unsafe</a></p>"#,
+        ));
     message.set_display_name(Some("Bob from Design"));
     adapter.history.borrow_mut().push_back((
         "!studio:example.org",
@@ -3774,8 +3778,105 @@ fn detailed_message_metadata_remains_available_with_a_compact_header(cx: &mut Te
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all_by_label("Message details").len(), 1);
+        assert!(window.find_all_by_label("javascript:ignored").is_empty());
+        window.press("down", cx);
+        assert_eq!(
+            window
+                .find_by_label("https://example.test/guide")
+                .selected(),
+            Some(true),
+        );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn formatted_code_keeps_its_width_and_copies_the_full_block(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for (width, appearance) in [
+        (1180., AppearancePreference::Light),
+        (620., AppearancePreference::Light),
+        (1180., AppearancePreference::Dark),
+        (620., AppearancePreference::Dark),
+    ] {
+        let window = open_test_workspace(
+            cx,
+            width,
+            demo_presentation(),
+            Rc::new(TestAppearanceStore {
+                preference: Cell::new(appearance),
+                ..Default::default()
+            }),
+        );
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                cx.theme().is_dark(),
+                appearance == AppearancePreference::Dark
+            );
+            if width == 620. {
+                window.click("open-channel-navigation", cx);
+                window.render_frame(cx);
+            }
+            let room = window
+                .find_by_label("Open #engineering")
+                .path()
+                .last()
+                .unwrap()
+                .clone();
+            window.click(room, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let body = window.find(("message-content", 0usize)).bounds();
+            let copy = window.find_all_by_label("Copy code");
+            assert_eq!(copy.len(), 2);
+            assert!(copy[0].bounds().right() <= body.right());
+            window.click_at(
+                ("message-content", 0usize),
+                copy[0].bounds().center() - body.origin,
+                cx,
+            );
+            let code_bounds = |window: &gpui_kit::Window| {
+                gpui_kit::base::test_support::texts(window)
+                    .into_iter()
+                    .find(|text| text.text().starts_with("let status = release_checklist."))
+                    .unwrap()
+                    .bounds()
+            };
+            let before = code_bounds(window);
+            window.dispatch_event(
+                ScrollEvent {
+                    position: point(before.left() + px(16.), before.top() + px(8.)),
+                    delta: ScrollDelta::Pixels(point(px(-200.), px(0.))),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            let after = code_bounds(window);
+            assert!(
+                after.left() < before.left(),
+                "long code should scroll horizontally"
+            );
+            assert_eq!(
+                after.top(),
+                before.top(),
+                "code scrolling must not move the timeline"
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let clipboard = cx
+            .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .unwrap();
+        assert!(clipboard.starts_with("let status = release_checklist."));
+        assert!(clipboard.contains("assert!(status.ready());"));
+    }
 }
 
 #[gpui_kit::test]

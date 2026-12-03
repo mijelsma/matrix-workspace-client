@@ -80,7 +80,8 @@ static SANITIZER: LazyLock<SanitizerConfig> = LazyLock::new(|| {
 pub struct FormattedMessageBody {
     html: String,
     line_lengths: Vec<usize>,
-    code_line_lengths: Vec<usize>,
+    links: Vec<String>,
+    code_line_count: usize,
     block_count: usize,
     code_block_count: usize,
 }
@@ -100,11 +101,8 @@ impl FormattedMessageBody {
         Some(Self {
             html: parsed.to_string(),
             line_lengths: visible.lines().map(|line| line.chars().count()).collect(),
-            code_line_lengths: layout
-                .code
-                .lines()
-                .map(|line| line.chars().count())
-                .collect(),
+            links: layout.links,
+            code_line_count: layout.code.lines().count(),
             block_count: layout.block_count,
             code_block_count: layout.code_block_count,
         })
@@ -118,8 +116,12 @@ impl FormattedMessageBody {
         &self.line_lengths
     }
 
-    pub fn code_line_lengths(&self) -> &[usize] {
-        &self.code_line_lengths
+    pub fn links(&self) -> &[String] {
+        &self.links
+    }
+
+    pub fn code_line_count(&self) -> usize {
+        self.code_line_count
     }
 
     pub fn block_count(&self) -> usize {
@@ -144,6 +146,7 @@ pub fn is_message_link(url: &str) -> bool {
 struct MarkupLayout {
     text: String,
     code: String,
+    links: Vec<String>,
     block_count: usize,
     code_block_count: usize,
 }
@@ -162,7 +165,17 @@ impl MarkupLayout {
         self.code_block_count += usize::from(tag == "pre");
         if tag == "a" {
             element.attrs.borrow_mut().retain(|attribute| {
-                attribute.name.local.as_ref() != "href" || is_message_link(attribute.value.as_ref())
+                if attribute.name.local.as_ref() != "href" {
+                    return true;
+                }
+                let url = attribute.value.as_ref();
+                if !is_message_link(url) {
+                    return false;
+                }
+                if !in_code && !self.links.iter().any(|link| link == url) {
+                    self.links.push(url.to_owned());
+                }
+                true
             });
         }
         let is_block = matches!(
@@ -229,6 +242,7 @@ mod tests {
         )
         .expect("formatted message with visible content");
         let html = formatted.html();
+        assert_eq!(formatted.links(), ["https://example.org/docs"]);
         assert!(html.contains("<strong>bold</strong>"));
         assert!(html.contains(r#"<a href="https://example.org/docs">documentation</a>"#));
         assert!(html.contains("unsafe link text"));
@@ -287,7 +301,7 @@ mod tests {
         )
         .expect("formatted message");
         assert_eq!(formatted.line_lengths(), &[8, 6]);
-        assert_eq!(formatted.code_line_lengths(), &[3, 3]);
+        assert_eq!(formatted.code_line_count(), 2);
         assert_eq!(formatted.block_count(), 2);
         assert_eq!(formatted.code_block_count(), 1);
     }

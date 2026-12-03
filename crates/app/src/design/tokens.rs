@@ -119,7 +119,7 @@ pub mod dimension {
     pub(crate) const IMAGE_PREVIEW_HEIGHT: f32 = 460.;
     pub(crate) const UNREAD_DIVIDER: f32 = 20.;
     pub(crate) const TIMELINE_DATE_DIVIDER: f32 = 34.;
-    pub(crate) const MESSAGE_CONTINUATION_MIN: f32 = 33.;
+    pub(crate) const MESSAGE_CONTINUATION_MIN: f32 = 29.;
     pub(crate) const READ_STATUS_HEIGHT: f32 = 34.;
     pub const WORKSPACE_RAIL: f32 = 64.;
     pub(crate) const WORKSPACE_MARK: f32 = 42.;
@@ -147,16 +147,15 @@ pub mod dimension {
         // Keep room names readable even when joined Spaces are deeply nested.
         depth.min(5) as f32 * super::space::MD
     }
-    pub const MESSAGE_ROW_MIN: f32 = 64.;
+    pub const MESSAGE_ROW_MIN: f32 = 60.;
     pub const HISTORY_CONTROL_ROW: f32 = 38.;
     pub const MESSAGE_ACTION: f32 = 36.;
     pub const MESSAGE_REPLY_CONTEXT: f32 = 36.;
     pub const MESSAGE_READ_RECEIPT: f32 = 16.;
     pub const INVITATION_LIST_MAX: f32 = 176.;
     pub const MESSAGE_LINE: f32 = 21.;
-    pub const MESSAGE_CODE_FRAME: f32 = 44.;
-    pub const MESSAGE_CODE_INSET: f32 = 34.;
-    pub const MESSAGE_CODE_CHARACTER: f32 = 8.1;
+    pub const MESSAGE_CODE_HEADER: f32 = 32.;
+    pub const MESSAGE_CODE_FRAME: f32 = MESSAGE_CODE_HEADER + super::space::SM + 2.;
     pub const MESSAGE_BLOCK_GAP: f32 = 8.;
     pub const MESSAGE_ACCESSORIES: f32 = 30.;
 }
@@ -200,6 +199,8 @@ mod tests {
             assert!(contrast(palette.nav_rail, palette.nav_muted) >= 4.5);
             assert!(contrast(palette.nav_hover, palette.nav_text) >= 4.5);
             assert!(contrast(palette.danger, palette.danger_soft) >= 4.5);
+            assert!(contrast(palette.text, palette.surface_subtle) >= 4.5);
+            assert!(contrast(palette.text_muted, palette.surface_subtle) >= 4.5);
             assert!(contrast(palette.focus, palette.nav_sidebar) >= 3.);
             assert!(contrast(palette.focus, palette.nav_active) >= 3.);
         }

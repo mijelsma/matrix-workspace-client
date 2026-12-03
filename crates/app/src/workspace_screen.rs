@@ -899,22 +899,15 @@ fn timeline_row_height(
                     .sum()
             },
             |formatted| {
-                let code_capacity = ((body_width - dimension::MESSAGE_CODE_INSET)
-                    / dimension::MESSAGE_CODE_CHARACTER)
-                    .floor()
-                    .max(1.) as usize;
                 let text = formatted
                     .line_lengths()
                     .iter()
                     .copied()
                     .map(wrapped_lines)
                     .sum::<usize>();
-                let code = formatted
-                    .code_line_lengths()
-                    .iter()
-                    .map(|length| length.div_ceil(code_capacity).max(1))
-                    .sum::<usize>();
-                text + code
+                // Fenced code measures in explicit lines; wide lines scroll
+                // inside the block rather than making the timeline row taller.
+                text + formatted.code_line_count()
             },
         )
     });
@@ -978,7 +971,7 @@ mod tests {
     }
 
     #[test]
-    fn code_wrap_accounts_for_the_wider_font_and_the_code_block_inset() {
+    fn long_code_lines_do_not_add_timeline_height_at_narrow_widths() {
         let code = "x".repeat(130);
         let html = format!("<pre><code>{code}</code></pre><p>After the code block.</p>");
         let message = Message::new("one", "Maya", "09:12", &code).with_formatted_body(
@@ -988,7 +981,7 @@ mod tests {
             timeline_row_height(&message, true, px(360.), false, MessageHeader::Full, None);
         let desktop_height =
             timeline_row_height(&message, false, px(850.), false, MessageHeader::Full, None);
-        assert_eq!(narrow_height - desktop_height, 3. * dimension::MESSAGE_LINE);
+        assert_eq!(narrow_height, desktop_height);
     }
 
     #[test]
