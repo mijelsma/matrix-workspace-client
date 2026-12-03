@@ -46,7 +46,6 @@ mod invitation_error;
 mod invitation_response;
 mod local_matrix_data;
 mod local_matrix_data_error;
-mod local_matrix_data_status;
 mod mark_room_read_error;
 mod matrix_data_source;
 mod matrix_space;
@@ -70,6 +69,7 @@ mod profile_picture_edit;
 mod reaction_error;
 mod reaction_summary;
 mod redact_message_error;
+mod retained_matrix_account;
 mod room;
 mod room_access;
 mod room_directory;
@@ -159,10 +159,9 @@ pub use incoming_device_verification::IncomingDeviceVerification;
 pub use invitation_error::InvitationError;
 pub use invitation_response::InvitationResponse;
 pub use local_matrix_data::{
-    LocalMatrixData, LocalMatrixDataStatusFuture, RemoveLocalMatrixDataFuture,
+    LocalMatrixData, RemoveLocalMatrixDataFuture, RetainedMatrixAccountsFuture,
 };
 pub use local_matrix_data_error::LocalMatrixDataError;
-pub use local_matrix_data_status::LocalMatrixDataStatus;
 pub use mark_room_read_error::MarkRoomReadError;
 pub use matrix_data_source::MatrixDataSource;
 pub use matrix_space::MatrixSpace;
@@ -186,6 +185,7 @@ pub use profile_picture_edit::ProfilePictureEdit;
 pub use reaction_error::ReactionError;
 pub use reaction_summary::ReactionSummary;
 pub use redact_message_error::RedactMessageError;
+pub use retained_matrix_account::RetainedMatrixAccount;
 pub use room::Room;
 pub use room_access::{
     ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, DownloadAttachmentFuture,

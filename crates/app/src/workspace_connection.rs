@@ -3,6 +3,7 @@ mod devices_dialog;
 mod incoming_verifications;
 mod profile_dialog;
 mod profile_picture_dialog;
+mod retained_data_dialog;
 
 use std::{future::Future, rc::Rc};
 
@@ -16,9 +17,8 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     AccountDevices, AccountProfile, AuthenticatedAccount, DeviceVerifier, HomeserverDiscovery,
-    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInRequest, SessionSignOut, SignInProvider, SsoAuthenticator,
-    SsoSignInOutcome,
+    LocalMatrixData, PasswordAuthenticator, PasswordSignInError, PasswordSignInRequest,
+    SessionSignOut, SignInProvider, SsoAuthenticator, SsoSignInOutcome,
 };
 
 use crate::{
@@ -32,7 +32,6 @@ use crate::{
         tokens::{breakpoint, color, space, typography},
     },
     homeserver_connection_state::HomeserverConnectionState,
-    local_matrix_data_state::LocalMatrixDataState,
 };
 use account_switcher::AccountSwitcher;
 use incoming_verifications::IncomingVerifications;
@@ -53,8 +52,6 @@ pub(crate) struct WorkspaceConnection {
     session_sign_out: Rc<dyn SessionSignOut>,
     sign_out_request: Option<Task<()>>,
     local_matrix_data: Rc<dyn LocalMatrixData>,
-    local_matrix_data_state: LocalMatrixDataState,
-    local_data_removal_request: Option<Task<()>>,
     sign_in_request: Option<Task<()>>,
     sign_in_request_id: u64,
     account_switcher: Option<AccountSwitcher>,
@@ -96,23 +93,16 @@ impl WorkspaceConnection {
                 .placeholder("Password")
                 .masked(true)
         });
-        let local_data_status = local_matrix_data.clone();
         let verification_scope = device_verifier
             .as_ref()
             .map(|_| cx.observe_self(|connection, cx| connection.track_verification_account(cx)));
         let session_restore_request = Some(cx.spawn(async move |connection, cx| {
             let result = session_restorer.restore().await;
-            let local_data_result = local_data_status.status().await;
             let _ = connection.update(cx, |connection, cx| {
                 connection.account_session_state = match result {
                     Ok(Some(account)) => AccountSessionState::Authenticated(account),
                     Ok(None) => AccountSessionState::Idle,
                     Err(error) => AccountSessionState::RestoreFailed(error),
-                };
-                connection.local_matrix_data_state = match local_data_result {
-                    Ok(LocalMatrixDataStatus::Absent) => LocalMatrixDataState::Absent,
-                    Ok(LocalMatrixDataStatus::Available) => LocalMatrixDataState::Available,
-                    Err(error) => LocalMatrixDataState::RemovalFailed(error),
                 };
                 connection.refresh_saved_accounts(cx);
                 cx.notify();
@@ -134,8 +124,6 @@ impl WorkspaceConnection {
             session_sign_out,
             sign_out_request: None,
             local_matrix_data,
-            local_matrix_data_state: LocalMatrixDataState::Checking,
-            local_data_removal_request: None,
             sign_in_request: None,
             sign_in_request_id: 0,
             account_switcher: account_directory.map(AccountSwitcher::new),
@@ -347,68 +335,16 @@ impl WorkspaceConnection {
         self.account_session_state = AccountSessionState::SigningOut;
         cx.notify();
         let session_sign_out = self.session_sign_out.clone();
-        let local_matrix_data = self.local_matrix_data.clone();
         self.sign_out_request = Some(cx.spawn(async move |connection, cx| {
             let result = session_sign_out.sign_out().await;
-            let local_data_result = if result.is_ok() {
-                Some(local_matrix_data.status().await)
-            } else {
-                None
-            };
             let _ = connection.update(cx, |connection, cx| {
                 connection.sign_out_request = None;
                 connection.account_session_state = match result {
                     Ok(outcome) => {
                         connection.refresh_saved_accounts(cx);
-                        connection.local_matrix_data_state = match local_data_result
-                            .unwrap_or(Err(LocalMatrixDataError::StorageUnavailable))
-                        {
-                            Ok(LocalMatrixDataStatus::Absent) => LocalMatrixDataState::Absent,
-                            Ok(LocalMatrixDataStatus::Available) => LocalMatrixDataState::Available,
-                            Err(error) => LocalMatrixDataState::RemovalFailed(error),
-                        };
                         AccountSessionState::SignedOut(outcome)
                     }
                     Err(error) => AccountSessionState::SignOutFailed(account, error),
-                };
-                cx.notify();
-            });
-        }));
-    }
-
-    fn request_local_data_removal(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.local_matrix_data_state,
-            LocalMatrixDataState::Available | LocalMatrixDataState::RemovalFailed(_)
-        ) {
-            self.local_matrix_data_state = LocalMatrixDataState::ConfirmingRemoval;
-            cx.notify();
-        }
-    }
-
-    fn cancel_local_data_removal(&mut self, cx: &mut Context<Self>) {
-        if self.local_matrix_data_state == LocalMatrixDataState::ConfirmingRemoval {
-            self.local_matrix_data_state = LocalMatrixDataState::Available;
-            cx.notify();
-        }
-    }
-
-    fn remove_local_data(&mut self, cx: &mut Context<Self>) {
-        if self.local_data_removal_request.is_some()
-            || self.local_matrix_data_state != LocalMatrixDataState::ConfirmingRemoval
-        {
-            return;
-        }
-        self.local_matrix_data_state = LocalMatrixDataState::Removing;
-        cx.notify();
-        let local_matrix_data = self.local_matrix_data.clone();
-        self.local_data_removal_request = Some(cx.spawn(async move |connection, cx| {
-            let result = local_matrix_data.remove().await;
-            let _ = connection.update(cx, |connection, cx| {
-                connection.local_data_removal_request = None;
-                connection.local_matrix_data_state = match result {
-                    Ok(()) => LocalMatrixDataState::Removed,
-                    Err(error) => LocalMatrixDataState::RemovalFailed(error),
                 };
                 cx.notify();
             });
@@ -456,10 +392,6 @@ impl Render for WorkspaceConnection {
                 | AccountSessionState::SigningOut
                 | AccountSessionState::SignOutFailed(_, _)
         );
-        let local_data_action_active = matches!(
-            self.local_matrix_data_state,
-            LocalMatrixDataState::ConfirmingRemoval | LocalMatrixDataState::Removing
-        );
         let signed_in = matches!(
             self.account_session_state,
             AccountSessionState::Authenticated(_)
@@ -467,11 +399,7 @@ impl Render for WorkspaceConnection {
         let show_account_session = !signed_in
             && (password_sign_in_available
                 || sso_methods.is_some()
-                || !matches!(self.account_session_state, AccountSessionState::Idle)
-                || !matches!(
-                    self.local_matrix_data_state,
-                    LocalMatrixDataState::Checking | LocalMatrixDataState::Absent
-                ));
+                || !matches!(self.account_session_state, AccountSessionState::Idle));
         let entity = cx.entity();
         let on_sso_sign_in = Rc::new(
             move |provider_id, window: &mut Window, cx: &mut gpui_kit::App| {
@@ -507,23 +435,11 @@ impl Render for WorkspaceConnection {
             entity.update(cx, |connection, cx| connection.sign_out(cx));
         });
         let entity = cx.entity();
-        let on_request_local_data_removal: LocalDataAction =
-            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+        let on_local_matrix_data: LocalDataAction =
+            Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
                 entity.update(cx, |connection, cx| {
-                    connection.request_local_data_removal(cx)
+                    connection.open_retained_data(window, cx)
                 });
-            });
-        let entity = cx.entity();
-        let on_cancel_local_data_removal: LocalDataAction =
-            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-                entity.update(cx, |connection, cx| {
-                    connection.cancel_local_data_removal(cx)
-                });
-            });
-        let entity = cx.entity();
-        let on_confirm_local_data_removal: LocalDataAction =
-            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-                entity.update(cx, |connection, cx| connection.remove_local_data(cx));
             });
 
         div()
@@ -569,28 +485,23 @@ impl Render for WorkspaceConnection {
                         ),
                 )
             })
-            .when(
-                !session_restoring && !session_account_active && !local_data_action_active,
-                |pane| {
-                    pane.child(homeserver_connection(
-                        self.homeserver_input.clone(),
-                        self.homeserver_state.clone(),
-                        is_narrow,
-                        on_connect,
-                        palette,
-                    ))
-                },
-            )
+            .when(!session_restoring && !session_account_active, |pane| {
+                pane.child(homeserver_connection(
+                    self.homeserver_input.clone(),
+                    self.homeserver_state.clone(),
+                    is_narrow,
+                    on_connect,
+                    palette,
+                ))
+            })
             .children(show_account_session.then(|| {
                 account_session_panel(
                     self.username_input.clone(),
                     self.password_input.clone(),
                     AccountSessionPanelConfig {
                         state: self.account_session_state.clone(),
-                        local_data_state: self.local_matrix_data_state,
-                        password_sign_in_available: password_sign_in_available
-                            && !local_data_action_active,
-                        sso_providers: sso_methods.filter(|_| !local_data_action_active),
+                        password_sign_in_available,
+                        sso_providers: sso_methods,
                         narrow: is_narrow,
                         palette,
                     },
@@ -599,9 +510,7 @@ impl Render for WorkspaceConnection {
                         submit_sso: on_sso_sign_in,
                         cancel_sso: on_cancel_sso,
                         sign_out: on_sign_out,
-                        request_local_data_removal: on_request_local_data_removal,
-                        cancel_local_data_removal: on_cancel_local_data_removal,
-                        confirm_local_data_removal: on_confirm_local_data_removal,
+                        open_local_data: on_local_matrix_data,
                     },
                 )
             }))

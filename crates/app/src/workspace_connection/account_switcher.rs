@@ -168,7 +168,11 @@ impl WorkspaceConnection {
                                 connection.update(cx, |view, cx| view.sign_out(cx));
                             }));
                     }
-                    menu
+                    menu.item(account_dialog_item(
+                        "Local Matrix data…",
+                        &connection,
+                        Self::open_retained_data,
+                    ))
                 })
                 .into_any_element(),
         )

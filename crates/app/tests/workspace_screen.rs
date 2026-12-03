@@ -38,13 +38,13 @@ use matrix_workspace_core::{
     HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
     HomeserverDiscoveryResult, IncomingDeviceVerification, InvitationError, InvitationFuture,
     InvitationResponse, LoadDisplayNameFuture, LoadDraftFuture, LoadProfilePictureFuture,
-    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
-    MarkRoomReadError, MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit,
-    MessageMention, MessageReaction, OutgoingAttachment, OutgoingMessageEdit,
-    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
-    PasswordSignInError, PasswordSignInFuture, ProfileError, ProfilePicture, ProfilePictureEdit,
-    ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
+    LocalMatrixData, LocalMatrixDataError, MarkRoomReadError, MarkRoomReadFuture, MatrixDataSource,
+    MatrixSpace, Message, MessageEdit, MessageMention, MessageReaction, OutgoingAttachment,
+    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ProfileError, ProfilePicture,
+    ProfilePictureEdit, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RetainedMatrixAccount,
+    RetainedMatrixAccountsFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
     RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
     RoomMentionTargets, RoomMentionTargetsFuture, RoomParticipant, RoomReadState, RoomReadUpdate,
     RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
@@ -1000,99 +1000,98 @@ fn shows_sign_out_failure_and_retry_after_leaving_narrow_navigation(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn confirms_local_data_removal_before_invoking_the_adapter(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (local_data, remove_calls) =
-        recording_local_matrix_data(LocalMatrixDataStatus::Available, Ok(()));
-    let (window, _) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(620., 780.), cx, |window, cx| {
-            cx.new(|cx| {
-                WorkspaceScreen::new(
-                    demo_presentation(),
-                    fixed_discovery(Ok(discovery_result())),
-                    account_session_services(
-                        fixed_authenticator(Ok(authenticated_account())),
-                        no_session_restorer(),
-                        no_session_sign_out(),
-                        local_data,
-                    ),
-                    Rc::new(TestAppearanceStore::default()),
-                    window,
-                    cx,
-                )
-            })
-        })
-        .expect("workspace test window should open")
-    });
+fn confirms_only_the_selected_accounts_local_data(cx: &mut TestAppContext) {
+    let accounts = retained_fixture_accounts();
+    let (service, removals) = recording_local_matrix_data(accounts.clone(), Ok(()));
+    let window = open_retained_data_workspace(cx, service);
     cx.run_until_parked();
-
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find_all("matrix-request-local-data-removal").len(),
-            1
-        );
-        window.click("matrix-request-local-data-removal", cx);
+        window.click(("remove-retained-account", 0usize), cx);
         window.render_frame(cx);
-        assert_eq!(window.find_all("matrix-local-data-confirmation").len(), 1);
+        assert!(window.try_find("matrix-local-data-confirmation").is_some());
         assert_eq!(
-            remove_calls.get(),
-            0,
-            "opening confirmation is non-destructive"
+            window.find("matrix-cancel-local-data-removal").focused(),
+            Some(true)
         );
-        window.click("matrix-cancel-local-data-removal", cx);
+        window.press("escape", cx);
         window.render_frame(cx);
-        assert_eq!(window.find_all("matrix-local-data-confirmation").len(), 0);
-        assert_eq!(remove_calls.get(), 0, "cancelling is non-destructive");
-        window.click("matrix-request-local-data-removal", cx);
+        assert!(window.try_find("matrix-local-data-confirmation").is_none());
+        assert!(removals.borrow().is_empty());
+        window.click(("remove-retained-account", 1usize), cx);
         window.render_frame(cx);
         window.click("matrix-confirm-local-data-removal", cx);
         window.render_frame(cx);
         assert_eq!(
-            remove_calls.get(),
-            0,
-            "adapter runs on the owned async task"
-        );
-        assert_eq!(
-            window
-                .find_by_label("Removing encrypted local Matrix data…")
-                .label(),
-            Some("Removing encrypted local Matrix data…")
+            window.find("retained-account-status").label(),
+            Some("Removing local Matrix data…")
         );
     })
-    .expect("confirmation flow should render");
+    .unwrap();
     cx.run_until_parked();
-    assert_eq!(remove_calls.get(), 1);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window
-                .find_by_label("Local Matrix data was removed from this device")
-                .label(),
-            Some("Local Matrix data was removed from this device")
-        );
+        assert_eq!(&*removals.borrow(), &accounts[1..]);
+        assert!(window.try_find(("retained-account", 0usize)).is_some());
+        assert!(window.try_find(("retained-account", 1usize)).is_none());
+        assert!(window.try_find("account-session").is_none());
     })
-    .expect("successful removal should render");
+    .unwrap();
 }
 
 #[gpui_kit::test]
-fn reconfirms_a_failed_local_data_removal_before_retry(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (local_data, remove_calls) = recording_local_matrix_data(
-        LocalMatrixDataStatus::Available,
+fn failed_local_data_removal_can_retry_the_same_confirmed_account(cx: &mut TestAppContext) {
+    let accounts = retained_fixture_accounts();
+    let (service, removals) = recording_local_matrix_data(
+        accounts.clone(),
         Err(LocalMatrixDataError::StorageUnavailable),
     );
+    let window = open_retained_data_workspace(cx, service);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("remove-retained-account", 0usize), cx);
+        window.render_frame(cx);
+        window.click("matrix-confirm-local-data-removal", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("retained-account-status").label(),
+            Some("Couldn’t remove the local data. Try again.")
+        );
+        assert!(window.try_find("matrix-local-data-confirmation").is_some());
+        assert_eq!(&*removals.borrow(), &accounts[..1]);
+        window.click("matrix-confirm-local-data-removal", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        &*removals.borrow(),
+        &[accounts[0].clone(), accounts[0].clone()]
+    );
+}
+
+fn open_retained_data_workspace(
+    cx: &mut TestAppContext,
+    service: Rc<dyn LocalMatrixData>,
+) -> AnyWindowHandle {
+    cx.update(gpui_kit::init);
+    let account = authenticated_account();
     let (window, _) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(620., 780.), cx, |window, cx| {
+        gpui_kit::open_window(window_options(360., 760.), cx, |window, cx| {
             cx.new(|cx| {
                 WorkspaceScreen::new(
                     demo_presentation(),
                     fixed_discovery(Ok(discovery_result())),
                     account_session_services(
-                        fixed_authenticator(Ok(authenticated_account())),
-                        no_session_restorer(),
+                        fixed_authenticator(Ok(account.clone())),
+                        fixed_session_restorer(Ok(Some(account))),
                         no_session_sign_out(),
-                        local_data,
+                        service,
                     ),
                     Rc::new(TestAppearanceStore::default()),
                     window,
@@ -1100,31 +1099,15 @@ fn reconfirms_a_failed_local_data_removal_before_retry(cx: &mut TestAppContext) 
                 )
             })
         })
-        .expect("workspace test window should open")
+        .unwrap()
     });
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        window.click("matrix-request-local-data-removal", cx);
-        window.render_frame(cx);
-        window.click("matrix-confirm-local-data-removal", cx);
+        choose_account_action("Local Matrix data…", window, cx);
     })
-    .expect("first confirmed removal should start");
-    cx.run_until_parked();
-    assert_eq!(remove_calls.get(), 1);
-
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(window.find_all("matrix-retry-local-data-removal").len(), 1);
-        window.click("matrix-retry-local-data-removal", cx);
-        window.render_frame(cx);
-        assert_eq!(window.find_all("matrix-local-data-confirmation").len(), 1);
-        assert_eq!(remove_calls.get(), 1, "retry still requires confirmation");
-        window.click("matrix-confirm-local-data-removal", cx);
-    })
-    .expect("retry confirmation should render");
-    cx.run_until_parked();
-    assert_eq!(remove_calls.get(), 2);
+    .unwrap();
+    window
 }
 
 #[gpui_kit::test]
@@ -6827,9 +6810,9 @@ struct FixedSessionRestorer(Result<Option<AuthenticatedAccount>, SessionRestoreE
 struct FixedSessionSignOut(Result<matrix_workspace_core::SignOutOutcome, SignOutError>);
 
 struct FixedLocalMatrixData {
-    status: LocalMatrixDataStatus,
+    accounts: Vec<RetainedMatrixAccount>,
     removal: Result<(), LocalMatrixDataError>,
-    remove_calls: Rc<Cell<usize>>,
+    removals: Rc<RefCell<Vec<RetainedMatrixAccount>>>,
 }
 
 impl SessionRestorer for FixedSessionRestorer {
@@ -6847,15 +6830,18 @@ impl SessionSignOut for FixedSessionSignOut {
 }
 
 impl LocalMatrixData for FixedLocalMatrixData {
-    fn status(&self) -> LocalMatrixDataStatusFuture {
-        let status = self.status;
-        Box::pin(async move { Ok(status) })
+    fn retained_accounts(&self) -> RetainedMatrixAccountsFuture {
+        let accounts = self.accounts.clone();
+        Box::pin(async move { Ok(accounts) })
     }
 
-    fn remove(&self) -> RemoveLocalMatrixDataFuture {
-        self.remove_calls.set(self.remove_calls.get() + 1);
+    fn remove(&self, account: RetainedMatrixAccount) -> RemoveLocalMatrixDataFuture {
+        let removals = self.removals.clone();
         let result = self.removal;
-        Box::pin(async move { result })
+        Box::pin(async move {
+            removals.borrow_mut().push(account);
+            result
+        })
     }
 }
 
@@ -6951,27 +6937,45 @@ fn account_session_services(
 }
 
 fn no_local_matrix_data() -> Rc<dyn LocalMatrixData> {
-    recording_local_matrix_data(LocalMatrixDataStatus::Absent, Ok(())).0
+    recording_local_matrix_data(Vec::new(), Ok(())).0
 }
 
 fn available_local_matrix_data(
     removal: Result<(), LocalMatrixDataError>,
 ) -> Rc<dyn LocalMatrixData> {
-    recording_local_matrix_data(LocalMatrixDataStatus::Available, removal).0
+    recording_local_matrix_data(retained_fixture_accounts(), removal).0
+}
+
+fn retained_fixture_accounts() -> Vec<RetainedMatrixAccount> {
+    ["first.test", "second.test"]
+        .into_iter()
+        .map(|homeserver| {
+            RetainedMatrixAccount::new(
+                homeserver.to_owned(),
+                Some(AuthenticatedAccount::new(
+                    "@former:example.org".into(),
+                    format!("https://{homeserver}/"),
+                )),
+            )
+        })
+        .collect()
 }
 
 fn recording_local_matrix_data(
-    status: LocalMatrixDataStatus,
+    accounts: Vec<RetainedMatrixAccount>,
     removal: Result<(), LocalMatrixDataError>,
-) -> (Rc<dyn LocalMatrixData>, Rc<Cell<usize>>) {
-    let remove_calls = Rc::new(Cell::new(0));
+) -> (
+    Rc<dyn LocalMatrixData>,
+    Rc<RefCell<Vec<RetainedMatrixAccount>>>,
+) {
+    let removals = Rc::new(RefCell::new(Vec::new()));
     (
         Rc::new(FixedLocalMatrixData {
-            status,
+            accounts,
             removal,
-            remove_calls: remove_calls.clone(),
+            removals: removals.clone(),
         }),
-        remove_calls,
+        removals,
     )
 }
 

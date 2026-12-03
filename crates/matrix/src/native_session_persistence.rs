@@ -1,3 +1,5 @@
+mod retained_stores;
+
 use std::{
     fs,
     io::{ErrorKind, Read as _, Write as _},
@@ -8,7 +10,6 @@ use std::{
 use directories::ProjectDirs;
 use futures_channel::oneshot;
 use matrix_workspace_core::{AuthenticatedAccount, DraftStorageError};
-use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -17,11 +18,8 @@ use crate::{
     session_credential_storage::{LEGACY_SESSION_KEY, SESSION_INDEX_KEY, SessionCredentialStorage},
     session_persistence_error::SessionPersistenceError,
     session_record::SessionRecord,
-    session_store_identity::{is_sha256_id, is_store_id},
 };
 
-const STORE_LOCATOR_VERSION: u8 = 1;
-const STORE_LOCATOR_FILE: &str = "retained-matrix-store.json";
 const SESSION_LOCK_FILE: &str = ".matrix-sessions.lock";
 const KEYRING_SERVICE: &str = "com.jelsmadevelopment.matrix-workspace-client";
 const KEYRING_ACCOUNT: &str = "active-matrix-session";
@@ -142,28 +140,6 @@ impl NativeSessionPersistence {
         operation(&SessionCatalog::new(self))
     }
 
-    pub(crate) async fn retain_store(
-        &self,
-        record: &SessionRecord,
-    ) -> Result<(), SessionPersistenceError> {
-        if !record.is_valid() {
-            return Err(SessionPersistenceError::Corrupt);
-        }
-        let locator = NativeStoreLocator::from(record);
-        let data_root = self.data_root.clone();
-        run_blocking(move || save_store_locator(&data_root, &locator)).await
-    }
-
-    pub(crate) async fn local_store_status(&self) -> Result<bool, SessionPersistenceError> {
-        let data_root = self.data_root.clone();
-        run_blocking(move || load_store_locator(&data_root).map(|locator| locator.is_some())).await
-    }
-
-    pub(crate) async fn remove_local_store(&self) -> Result<(), SessionPersistenceError> {
-        let data_root = self.data_root.clone();
-        run_blocking(move || remove_retained_store(&data_root)).await
-    }
-
     pub(crate) fn store_path(
         &self,
         record: &SessionRecord,
@@ -262,64 +238,6 @@ impl SessionCredentialStorage for NativeSessionPersistence {
     }
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
-struct NativeStoreLocator {
-    version: u8,
-    account_id: String,
-    store_id: String,
-}
-
-impl NativeStoreLocator {
-    fn validate(&self) -> Result<(), SessionPersistenceError> {
-        if self.version == STORE_LOCATOR_VERSION
-            && is_sha256_id(&self.account_id)
-            && is_store_id(&self.store_id, &self.account_id)
-        {
-            Ok(())
-        } else {
-            Err(SessionPersistenceError::Corrupt)
-        }
-    }
-}
-
-impl From<&SessionRecord> for NativeStoreLocator {
-    fn from(record: &SessionRecord) -> Self {
-        Self {
-            version: STORE_LOCATOR_VERSION,
-            account_id: record.account_id().into(),
-            store_id: record.store_id().into(),
-        }
-    }
-}
-
-fn store_locator_path(data_root: &Path) -> PathBuf {
-    data_root.join(STORE_LOCATOR_FILE)
-}
-
-fn load_store_locator(
-    data_root: &Path,
-) -> Result<Option<NativeStoreLocator>, SessionPersistenceError> {
-    let bytes = match fs::read(store_locator_path(data_root)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(SessionPersistenceError::Unavailable),
-    };
-    let locator: NativeStoreLocator =
-        serde_json::from_slice(&bytes).map_err(|_| SessionPersistenceError::Corrupt)?;
-    locator.validate()?;
-    Ok(Some(locator))
-}
-
-fn save_store_locator(
-    data_root: &Path,
-    locator: &NativeStoreLocator,
-) -> Result<(), SessionPersistenceError> {
-    locator.validate()?;
-    fs::create_dir_all(data_root).map_err(|_| SessionPersistenceError::Unavailable)?;
-    let bytes = serde_json::to_vec(locator).map_err(|_| SessionPersistenceError::Corrupt)?;
-    write_private_file(data_root, STORE_LOCATOR_FILE, &bytes)
-}
-
 fn write_private_file(
     data_root: &Path,
     name: &str,
@@ -340,32 +258,8 @@ fn write_private_file(
     Ok(())
 }
 
-fn remove_retained_store(data_root: &Path) -> Result<(), SessionPersistenceError> {
-    let Some(locator) = load_store_locator(data_root)? else {
-        return Ok(());
-    };
-    remove_owned_directory(&data_root.join("matrix-sdk").join(&locator.store_id))?;
-    remove_owned_directory(&draft_directory(data_root, &locator.store_id))?;
-    match fs::remove_file(store_locator_path(data_root)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(SessionPersistenceError::Unavailable),
-    }
-}
-
 fn draft_directory(data_root: &Path, store_id: &str) -> PathBuf {
     data_root.join("drafts").join(store_id)
-}
-
-fn remove_owned_directory(path: &Path) -> Result<(), SessionPersistenceError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            Err(SessionPersistenceError::Corrupt)
-        }
-        Ok(_) => fs::remove_dir_all(path).map_err(|_| SessionPersistenceError::Unavailable),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(SessionPersistenceError::Unavailable),
-    }
 }
 
 struct KeyringSessionSecretStore {
@@ -516,7 +410,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn removes_only_the_retained_accounts_store() {
+    async fn removes_only_the_retained_account_and_preserves_a_legacy_locator() {
         let directory = TempDir::new().expect("create isolated app data");
         let persistence = NativeSessionPersistence::new(
             directory.path().into(),
@@ -527,37 +421,57 @@ mod tests {
             session("@alice:example.org", "ALICEDEVICE"),
             None,
         )
-        .expect("create account record");
-        let retained_path = persistence
-            .store_path(&record)
-            .expect("valid retained path");
-        let other_path = directory.path().join("matrix-sdk").join("unrelated-store");
-        fs::create_dir_all(&retained_path).expect("create retained store");
-        fs::create_dir_all(&other_path).expect("create unrelated store");
-        persistence
-            .retain_store(&record)
-            .await
-            .expect("retain validated locator");
+        .unwrap();
+        let other = SessionRecord::for_account(
+            "https://legacy.example.org".into(),
+            session("@alice:example.org", "OTHERDEVICE"),
+            None,
+        )
+        .unwrap();
+        let retained_path = persistence.store_path(&record).unwrap();
+        let legacy_path = persistence.store_path(&other).unwrap();
+        for path in [&retained_path, &legacy_path] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let legacy = serde_json::json!({
+            "version": 1, "account_id": other.account_id(), "store_id": other.store_id(),
+        });
+        fs::write(
+            directory.path().join("retained-matrix-store.json"),
+            legacy.to_string(),
+        )
+        .unwrap();
+        persistence.retain_store(&record).await.unwrap();
 
-        assert!(
-            persistence
-                .local_store_status()
-                .await
-                .expect("read locator")
-        );
-        persistence
-            .remove_local_store()
-            .await
-            .expect("remove retained store");
+        let accounts = persistence.retained_accounts().await.unwrap();
+        assert_eq!(accounts.len(), 2);
+        let named = accounts
+            .iter()
+            .find(|account| account.key() == record.account_id())
+            .unwrap();
+        assert_eq!(named.identity(), Some(&record.account()));
+        let unnamed = accounts
+            .iter()
+            .find(|account| account.key() == other.account_id())
+            .unwrap();
+        assert_eq!(unnamed.identity(), None);
 
+        persistence
+            .remove_local_store(record.account_id().into())
+            .await
+            .unwrap();
         assert!(!retained_path.exists());
-        assert!(other_path.exists(), "unrelated stores must be untouched");
-        assert!(
-            !persistence
-                .local_store_status()
-                .await
-                .expect("read locator")
+        assert!(legacy_path.exists());
+        assert_eq!(
+            persistence.retained_accounts().await.unwrap().as_slice(),
+            std::slice::from_ref(unnamed)
         );
+        persistence
+            .remove_local_store(other.account_id().into())
+            .await
+            .unwrap();
+        assert!(!legacy_path.exists());
+        assert!(persistence.retained_accounts().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -579,16 +493,11 @@ mod tests {
             .expect("retain validated locator");
 
         persistence
-            .remove_local_store()
+            .remove_local_store(record.account_id().into())
             .await
             .expect("remove a locator whose store is already absent");
 
-        assert!(
-            !persistence
-                .local_store_status()
-                .await
-                .expect("read locator")
-        );
+        assert!(persistence.retained_accounts().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -601,13 +510,15 @@ mod tests {
         let protected_path = directory.path().join("matrix-sdk").join("protected");
         fs::create_dir_all(&protected_path).expect("create protected directory");
         fs::write(
-            store_locator_path(directory.path()),
+            directory.path().join("retained-matrix-store.json"),
             br#"{"version":1,"account_id":"invalid","store_id":"protected"}"#,
         )
         .expect("write corrupt locator");
 
         assert_eq!(
-            persistence.remove_local_store().await,
+            persistence
+                .remove_local_store("synthetic-missing-account".into())
+                .await,
             Err(SessionPersistenceError::Corrupt),
         );
         assert!(protected_path.exists());
@@ -637,31 +548,24 @@ mod tests {
             .retain_store(&record)
             .await
             .expect("retain validated locator");
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o555))
+        let locator_parent = directory.path().join("retained-matrix-stores");
+        fs::set_permissions(&locator_parent, fs::Permissions::from_mode(0o555))
             .expect("make locator parent read-only");
 
-        let first = persistence.remove_local_store().await;
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755))
+        let first = persistence
+            .remove_local_store(record.account_id().into())
+            .await;
+        fs::set_permissions(locator_parent, fs::Permissions::from_mode(0o755))
             .expect("restore locator parent permissions");
 
         assert_eq!(first, Err(SessionPersistenceError::Unavailable));
         assert!(!retained_path.exists(), "store deletion completed first");
-        assert!(
-            persistence
-                .local_store_status()
-                .await
-                .expect("locator remains")
-        );
+        assert!(!persistence.retained_accounts().await.unwrap().is_empty());
         persistence
-            .remove_local_store()
+            .remove_local_store(record.account_id().into())
             .await
             .expect("retry removes the remaining locator");
-        assert!(
-            !persistence
-                .local_store_status()
-                .await
-                .expect("locator removed")
-        );
+        assert!(persistence.retained_accounts().await.unwrap().is_empty());
     }
 
     struct UnavailableSecretStore;

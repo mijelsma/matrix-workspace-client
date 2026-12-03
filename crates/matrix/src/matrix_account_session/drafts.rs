@@ -78,7 +78,9 @@ async fn draft_record(
         .await
         .map_err(|error| match error {
             SessionPersistenceError::Corrupt => DraftStorageError::Corrupt,
-            SessionPersistenceError::Unavailable => DraftStorageError::Unavailable,
+            SessionPersistenceError::Unavailable | SessionPersistenceError::StoreInUse => {
+                DraftStorageError::Unavailable
+            }
         })?
         .ok_or(DraftStorageError::Unavailable)
 }

@@ -26,6 +26,7 @@ mod persistent_client_error;
 mod private_room_creation;
 mod recover_room_history;
 mod redact_message;
+mod retained_store_locator;
 mod room_directory;
 mod room_history;
 mod room_invitations;

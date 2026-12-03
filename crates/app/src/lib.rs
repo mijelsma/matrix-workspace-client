@@ -7,7 +7,6 @@ mod demo;
 mod design;
 mod homeserver_connection_state;
 mod local_file_picker;
-mod local_matrix_data_state;
 mod narrow_navigation;
 mod open_external_url;
 mod presentation;

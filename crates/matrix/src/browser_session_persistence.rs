@@ -1,7 +1,8 @@
+mod retained_stores;
+
 use std::{future::Future, pin::Pin, rc::Rc};
 
 use matrix_workspace_core::{AuthenticatedAccount, DraftStorageError};
-use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -10,17 +11,13 @@ use crate::{
     session_credential_storage::SessionCredentialStorage,
     session_persistence_error::SessionPersistenceError,
     session_record::SessionRecord,
-    session_store_identity::{is_sha256_id, is_store_id},
 };
-
-const STORE_LOCATOR_VERSION: u8 = 1;
-const STORE_LOCATOR_STORAGE_KEY: &str = "matrix-workspace-client.retained-store.v1";
 
 trait BrowserSessionStorage {
     fn load(&self, key: &str) -> Result<Option<String>, SessionPersistenceError>;
     fn save(&self, key: &str, value: &str) -> Result<(), SessionPersistenceError>;
     fn remove(&self, key: &str) -> Result<(), SessionPersistenceError>;
-    fn remove_prefix(&self, prefix: &str) -> Result<(), SessionPersistenceError>;
+    fn keys_with_prefix(&self, prefix: &str) -> Result<Vec<String>, SessionPersistenceError>;
 }
 
 type BrowserDatabaseDeletionFuture =
@@ -115,34 +112,6 @@ impl BrowserSessionPersistence {
         SessionCatalog::new(self).update_credentials(account_id, update)
     }
 
-    pub(crate) fn retain_store(
-        &self,
-        record: &SessionRecord,
-    ) -> Result<(), SessionPersistenceError> {
-        if !record.is_valid() {
-            return Err(SessionPersistenceError::Corrupt);
-        }
-        let serialized = serde_json::to_string(&BrowserStoreLocator::from(record))
-            .map_err(|_| SessionPersistenceError::Corrupt)?;
-        self.storage.save(STORE_LOCATOR_STORAGE_KEY, &serialized)
-    }
-
-    pub(crate) fn local_store_status(&self) -> Result<bool, SessionPersistenceError> {
-        self.load_store_locator().map(|locator| locator.is_some())
-    }
-
-    pub(crate) async fn remove_local_store(&self) -> Result<(), SessionPersistenceError> {
-        let Some(locator) = self.load_store_locator()? else {
-            return Ok(());
-        };
-        for database_name in locator.database_names()? {
-            self.database_deleter.delete(database_name).await?;
-        }
-        self.storage
-            .remove_prefix(&draft_prefix(&locator.store_id))?;
-        self.storage.remove(STORE_LOCATOR_STORAGE_KEY)
-    }
-
     pub(crate) async fn read_draft_bytes(
         &self,
         store_id: &str,
@@ -187,16 +156,6 @@ impl BrowserSessionPersistence {
         }
         .map_err(|_| DraftStorageError::Unavailable)
     }
-
-    fn load_store_locator(&self) -> Result<Option<BrowserStoreLocator>, SessionPersistenceError> {
-        let Some(serialized) = self.storage.load(STORE_LOCATOR_STORAGE_KEY)? else {
-            return Ok(None);
-        };
-        let locator: BrowserStoreLocator =
-            serde_json::from_str(&serialized).map_err(|_| SessionPersistenceError::Corrupt)?;
-        locator.validate()?;
-        Ok(Some(locator))
-    }
 }
 
 impl SessionCredentialStorage for BrowserSessionPersistence {
@@ -222,50 +181,6 @@ fn browser_key(key: &str) -> String {
 
 fn draft_prefix(store_id: &str) -> String {
     browser_key(&format!("draft.v1.{store_id}."))
-}
-
-#[derive(Deserialize, Serialize)]
-struct BrowserStoreLocator {
-    version: u8,
-    account_id: String,
-    store_id: String,
-}
-
-impl BrowserStoreLocator {
-    fn validate(&self) -> Result<(), SessionPersistenceError> {
-        if self.version == STORE_LOCATOR_VERSION
-            && is_sha256_id(&self.account_id)
-            && is_store_id(&self.store_id, &self.account_id)
-        {
-            Ok(())
-        } else {
-            Err(SessionPersistenceError::Corrupt)
-        }
-    }
-
-    fn database_names(&self) -> Result<[String; 6], SessionPersistenceError> {
-        self.validate()?;
-        // Matrix SDK 0.20 has no public production deletion API. Keep its exact
-        // IndexedDB naming scheme centralized here and reverify it on SDK updates.
-        Ok([
-            self.store_id.clone(),
-            format!("{}::matrix-sdk-state", self.store_id),
-            format!("{}::matrix-sdk-crypto-meta", self.store_id),
-            format!("{}::matrix-sdk-crypto", self.store_id),
-            format!("{}::event_cache", self.store_id),
-            format!("{}::media", self.store_id),
-        ])
-    }
-}
-
-impl From<&SessionRecord> for BrowserStoreLocator {
-    fn from(record: &SessionRecord) -> Self {
-        Self {
-            version: STORE_LOCATOR_VERSION,
-            account_id: record.account_id().into(),
-            store_id: record.store_id().into(),
-        }
-    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -363,7 +278,7 @@ impl BrowserSessionStorage for OriginSessionStorage {
             .map_err(|_| SessionPersistenceError::Unavailable)
     }
 
-    fn remove_prefix(&self, prefix: &str) -> Result<(), SessionPersistenceError> {
+    fn keys_with_prefix(&self, prefix: &str) -> Result<Vec<String>, SessionPersistenceError> {
         let length = self
             .0
             .length()
@@ -379,10 +294,7 @@ impl BrowserSessionStorage for OriginSessionStorage {
                 keys.push(key);
             }
         }
-        for key in keys {
-            self.remove(&key)?;
-        }
-        Ok(())
+        Ok(keys)
     }
 }
 
@@ -392,6 +304,7 @@ mod tests {
 
     use matrix_sdk::{SessionMeta, SessionTokens, authentication::matrix::MatrixSession};
 
+    use super::retained_stores::matrix_database_names;
     use super::*;
     use crate::session_credential_storage::{LEGACY_SESSION_KEY, SESSION_INDEX_KEY};
 
@@ -656,9 +569,7 @@ mod tests {
             None,
         )
         .expect("create browser record");
-        let expected_names = BrowserStoreLocator::from(&record)
-            .database_names()
-            .expect("valid SDK database names");
+        let expected_names = matrix_database_names(record.store_id());
         persistence
             .retain_store(&record)
             .expect("retain browser store locator");
@@ -705,18 +616,24 @@ mod tests {
             draft
         );
 
-        assert!(persistence.local_store_status().expect("read locator"));
+        assert!(persistence.retained_accounts().unwrap().is_empty());
+        assert_eq!(
+            persistence
+                .remove_local_store(record.account_id().into())
+                .await,
+            Err(SessionPersistenceError::StoreInUse)
+        );
         persistence
             .remove_credentials(record.account_id().into())
             .await
             .unwrap();
         persistence
-            .remove_local_store()
+            .remove_local_store(record.account_id().into())
             .await
             .expect("delete validated browser databases");
 
         assert_eq!(&*database_deleter.deleted.borrow(), &expected_names);
-        assert!(!persistence.local_store_status().expect("locator removed"));
+        assert!(persistence.retained_accounts().unwrap().is_empty());
         assert!(
             persistence
                 .read_draft_bytes(record.store_id(), draft_room)
@@ -759,7 +676,7 @@ mod tests {
         );
 
         persistence
-            .remove_local_store()
+            .remove_local_store("synthetic-missing-account".into())
             .await
             .expect("missing locator should already be removed");
 
@@ -771,7 +688,7 @@ mod tests {
         let storage = Rc::new(MemoryStorage::default());
         storage
             .save(
-                STORE_LOCATOR_STORAGE_KEY,
+                "matrix-workspace-client.retained-store.v1",
                 r#"{"version":1,"account_id":"invalid","store_id":"other-database"}"#,
             )
             .expect("write corrupt locator");
@@ -779,7 +696,9 @@ mod tests {
         let persistence = BrowserSessionPersistence::new(storage, database_deleter.clone());
 
         assert_eq!(
-            persistence.remove_local_store().await,
+            persistence
+                .remove_local_store("synthetic-missing-account".into())
+                .await,
             Err(SessionPersistenceError::Corrupt),
         );
         assert!(database_deleter.deleted.borrow().is_empty());
@@ -796,9 +715,7 @@ mod tests {
             None,
         )
         .expect("create browser record");
-        let database_names = BrowserStoreLocator::from(&record)
-            .database_names()
-            .expect("valid SDK database names");
+        let database_names = matrix_database_names(record.store_id());
         database_deleter
             .fail_once_at
             .replace(Some(database_names[2].clone()));
@@ -807,16 +724,18 @@ mod tests {
             .expect("retain browser store locator");
 
         assert_eq!(
-            persistence.remove_local_store().await,
+            persistence
+                .remove_local_store(record.account_id().into())
+                .await,
             Err(SessionPersistenceError::Unavailable),
         );
-        assert!(persistence.local_store_status().expect("locator retained"));
+        assert_eq!(persistence.retained_accounts().unwrap().len(), 1);
         persistence
-            .remove_local_store()
+            .remove_local_store(record.account_id().into())
             .await
             .expect("retry remaining browser databases");
 
-        assert!(!persistence.local_store_status().expect("locator removed"));
+        assert!(persistence.retained_accounts().unwrap().is_empty());
         assert_eq!(
             database_deleter
                 .deleted
@@ -858,11 +777,14 @@ mod tests {
             Ok(())
         }
 
-        fn remove_prefix(&self, prefix: &str) -> Result<(), SessionPersistenceError> {
-            self.values
-                .borrow_mut()
-                .retain(|key, _| !key.starts_with(prefix));
-            Ok(())
+        fn keys_with_prefix(&self, prefix: &str) -> Result<Vec<String>, SessionPersistenceError> {
+            Ok(self
+                .values
+                .borrow()
+                .keys()
+                .filter(|key| key.starts_with(prefix))
+                .cloned()
+                .collect())
         }
     }
 
@@ -904,7 +826,7 @@ mod tests {
             Err(SessionPersistenceError::Unavailable)
         }
 
-        fn remove_prefix(&self, _: &str) -> Result<(), SessionPersistenceError> {
+        fn keys_with_prefix(&self, _: &str) -> Result<Vec<String>, SessionPersistenceError> {
             Err(SessionPersistenceError::Unavailable)
         }
     }

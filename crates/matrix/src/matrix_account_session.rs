@@ -26,17 +26,18 @@ use matrix_workspace_core::{
     GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
     HistoryRecoveryRequest, InvitationError, InvitationFuture, InvitationResponse,
     LoadDisplayNameFuture, LoadProfilePictureFuture, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError, MarkRoomReadFuture,
-    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
-    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    PasswordSignInRequest, ProfileError, ProfilePictureEdit, ReactionError, ReactionFuture,
-    RedactMessageError, RedactMessageFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
-    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomMentionTargetsError, RoomMentionTargetsFuture, RoomSyncError, RoomSyncFuture,
-    SaveDisplayNameFuture, SaveProfilePictureFuture, SavedAccountsFuture, SendAttachmentError,
-    SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
-    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
-    StartDeviceVerificationFuture, TypingNoticeError, TypingNoticeFuture,
+    MarkRoomReadError, MarkRoomReadFuture, OutgoingAttachment, OutgoingMessageEdit,
+    OutgoingMessageRedaction, OutgoingReaction, OutgoingText, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest, ProfileError,
+    ProfilePictureEdit, ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RetainedMatrixAccount,
+    RetainedMatrixAccountsFuture, RoomAccess, RoomDirectoryError, RoomDirectoryFuture,
+    RoomHistoryError, RoomHistoryFuture, RoomMentionTargetsError, RoomMentionTargetsFuture,
+    RoomSyncError, RoomSyncFuture, SaveDisplayNameFuture, SaveProfilePictureFuture,
+    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError,
+    SignOutFuture, SignOutOutcome, StartDeviceVerificationFuture, TypingNoticeError,
+    TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -769,39 +770,23 @@ impl SessionSignOut for MatrixAccountSession {
 }
 
 impl LocalMatrixData for MatrixAccountSession {
-    fn status(&self) -> LocalMatrixDataStatusFuture {
+    fn retained_accounts(&self) -> RetainedMatrixAccountsFuture {
         let persistence = self.persistence.clone();
         Box::pin(async move {
             let persistence = persistence.ok_or(LocalMatrixDataError::StorageUnavailable)?;
-            let status = persistence.local_store_status();
+            let accounts = persistence.retained_accounts();
             #[cfg(not(target_family = "wasm"))]
-            let status = status.await;
-            status
-                .map(|available| {
-                    if available {
-                        LocalMatrixDataStatus::Available
-                    } else {
-                        LocalMatrixDataStatus::Absent
-                    }
-                })
-                .map_err(map_local_data_error)
+            let accounts = accounts.await;
+            accounts.map_err(map_local_data_error)
         })
     }
 
-    fn remove(&self) -> RemoveLocalMatrixDataFuture {
-        let has_active_client = self
-            .authenticated_client
-            .lock()
-            .expect("active client")
-            .is_some();
+    fn remove(&self, account: RetainedMatrixAccount) -> RemoveLocalMatrixDataFuture {
         let persistence = self.persistence.clone();
         Box::pin(async move {
-            if has_active_client {
-                return Err(LocalMatrixDataError::ActiveSession);
-            }
             persistence
                 .ok_or(LocalMatrixDataError::StorageUnavailable)?
-                .remove_local_store()
+                .remove_local_store(account.key().to_owned())
                 .await
                 .map_err(map_local_data_error)
         })
@@ -898,7 +883,9 @@ fn map_persistence_sign_in_error(_: SessionPersistenceError) -> PasswordSignInEr
 
 fn map_restore_error(error: SessionPersistenceError) -> SessionRestoreError {
     match error {
-        SessionPersistenceError::Unavailable => SessionRestoreError::CredentialStoreUnavailable,
+        SessionPersistenceError::Unavailable | SessionPersistenceError::StoreInUse => {
+            SessionRestoreError::CredentialStoreUnavailable
+        }
         SessionPersistenceError::Corrupt => SessionRestoreError::CorruptSession,
     }
 }
@@ -907,6 +894,7 @@ fn map_local_data_error(error: SessionPersistenceError) -> LocalMatrixDataError 
     match error {
         SessionPersistenceError::Unavailable => LocalMatrixDataError::StorageUnavailable,
         SessionPersistenceError::Corrupt => LocalMatrixDataError::CorruptRecord,
+        SessionPersistenceError::StoreInUse => LocalMatrixDataError::ActiveSession,
     }
 }
 
@@ -2857,12 +2845,11 @@ mod tests {
                 .expect("active client")
                 .is_none()
         );
-        assert_eq!(
-            account_session.status().await,
-            Ok(LocalMatrixDataStatus::Available),
-        );
+        let retained = account_session.retained_accounts().await.unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].identity(), Some(&record.account()));
         account_session
-            .remove()
+            .remove(retained[0].clone())
             .await
             .expect("confirmed local removal should succeed");
         assert!(
@@ -2884,9 +2871,12 @@ mod tests {
                 .count(),
             0,
         );
-        assert_eq!(
-            account_session.status().await,
-            Ok(LocalMatrixDataStatus::Absent),
+        assert!(
+            account_session
+                .retained_accounts()
+                .await
+                .unwrap()
+                .is_empty()
         );
         assert_eq!(
             account_session.sign_out().await,
@@ -2895,7 +2885,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_local_data_removal_while_a_session_is_active() {
+    async fn refuses_to_remove_a_retained_store_still_used_by_a_saved_session() {
         let server = matrix_homeserver().await;
         mock_login(&server, 200, successful_login()).await;
         let directory = TempDir::new().expect("create isolated app data");
@@ -2903,7 +2893,7 @@ mod tests {
             directory.path().into(),
             Arc::new(MemorySecretStore::default()),
         );
-        let account_session = MatrixAccountSession::with_native_persistence(persistence);
+        let account_session = MatrixAccountSession::with_native_persistence(persistence.clone());
         let request =
             PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
                 .expect("test request should be complete");
@@ -2912,8 +2902,19 @@ mod tests {
             .await
             .expect("mock login should persist");
 
+        let record = persistence.load().await.unwrap().unwrap();
+        persistence.retain_store(&record).await.unwrap();
+        let signed_in =
+            RetainedMatrixAccount::new(record.account_id().into(), Some(record.account()));
+        assert!(
+            account_session
+                .retained_accounts()
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
-            account_session.remove().await,
+            account_session.remove(signed_in).await,
             Err(LocalMatrixDataError::ActiveSession),
         );
         assert!(directory.path().join("matrix-sdk").is_dir());
@@ -2977,9 +2978,11 @@ mod tests {
             "@bob:example.org"
         );
         assert_eq!(persistence.accounts().await.unwrap().len(), 1);
+        let retained = account_session.retained_accounts().await.unwrap();
+        assert_eq!(retained.len(), 1);
         assert_eq!(
-            account_session.status().await,
-            Ok(LocalMatrixDataStatus::Available),
+            retained[0].identity().unwrap().user_id(),
+            "@alice:example.org"
         );
     }
 

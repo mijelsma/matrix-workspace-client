@@ -1,9 +1,9 @@
 use std::{future::Future, pin::Pin};
 
-use crate::{LocalMatrixDataError, LocalMatrixDataStatus};
+use crate::{LocalMatrixDataError, RetainedMatrixAccount};
 
-pub type LocalMatrixDataStatusFuture =
-    Pin<Box<dyn Future<Output = Result<LocalMatrixDataStatus, LocalMatrixDataError>>>>;
+pub type RetainedMatrixAccountsFuture =
+    Pin<Box<dyn Future<Output = Result<Vec<RetainedMatrixAccount>, LocalMatrixDataError>>>>;
 pub type RemoveLocalMatrixDataFuture =
     Pin<Box<dyn Future<Output = Result<(), LocalMatrixDataError>>>>;
 
@@ -12,6 +12,6 @@ pub type RemoveLocalMatrixDataFuture =
 /// Implementations must resolve a previously validated store identity. Callers
 /// never provide a filesystem path or browser database name.
 pub trait LocalMatrixData {
-    fn status(&self) -> LocalMatrixDataStatusFuture;
-    fn remove(&self) -> RemoveLocalMatrixDataFuture;
+    fn retained_accounts(&self) -> RetainedMatrixAccountsFuture;
+    fn remove(&self, account: RetainedMatrixAccount) -> RemoveLocalMatrixDataFuture;
 }

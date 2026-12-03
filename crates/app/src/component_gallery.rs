@@ -24,7 +24,6 @@ use crate::{
         follow_system_theme,
         tokens::{breakpoint, color, radius, space, typography},
     },
-    local_matrix_data_state::LocalMatrixDataState,
 };
 
 pub struct ComponentGallery {
@@ -153,7 +152,6 @@ impl Render for ComponentGallery {
                         self.password.clone(),
                         AccountSessionPanelConfig {
                             state: AccountSessionState::SigningOut,
-                            local_data_state: LocalMatrixDataState::Absent,
                             password_sign_in_available: true,
                             sso_providers: None,
                             narrow: is_narrow,
@@ -168,27 +166,11 @@ impl Render for ComponentGallery {
                             state: AccountSessionState::SignedOut(SignOutOutcome::new(
                                 RemoteSignOutStatus::Confirmed,
                             )),
-                            local_data_state: LocalMatrixDataState::Available,
                             password_sign_in_available: true,
                             sso_providers: Some(vec![matrix_workspace_core::SignInProvider::new(
                                 "gitlab".into(),
                                 "GitLab".into(),
                             )]),
-                            narrow: is_narrow,
-                            palette,
-                        },
-                        no_op_account_session_actions(),
-                    ))
-                    .child(account_session_panel(
-                        self.username.clone(),
-                        self.password.clone(),
-                        AccountSessionPanelConfig {
-                            state: AccountSessionState::SignedOut(SignOutOutcome::new(
-                                RemoteSignOutStatus::Confirmed,
-                            )),
-                            local_data_state: LocalMatrixDataState::ConfirmingRemoval,
-                            password_sign_in_available: false,
-                            sso_providers: None,
                             narrow: is_narrow,
                             palette,
                         },
@@ -317,8 +299,6 @@ fn no_op_account_session_actions() -> AccountSessionActions {
         submit_sso: Rc::new(|_, _, _| {}),
         cancel_sso: Rc::new(|_, _| {}),
         sign_out: Rc::new(|_, _| {}),
-        request_local_data_removal: Rc::new(|_, _| {}),
-        cancel_local_data_removal: Rc::new(|_, _| {}),
-        confirm_local_data_removal: Rc::new(|_, _| {}),
+        open_local_data: Rc::new(|_, _| {}),
     }
 }
