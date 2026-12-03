@@ -8,25 +8,28 @@ use matrix_sdk::{
             client::backup::{get_backup_keys_for_room, get_latest_backup_info},
             error::ErrorKind,
         },
+        events::{
+            EventContentFromType, GlobalAccountDataEventType,
+            secret::request::SecretName,
+            secret_storage::{key::SecretStorageKeyEventContent, secret::SecretEventContent},
+        },
     },
 };
 use matrix_sdk_crypto::{
-    encrypt_room_key_export, olm::ExportedRoomKey, store::types::BackupDecryptionKey,
+    encrypt_room_key_export, olm::ExportedRoomKey, secret_storage::SecretStorageKey,
+    store::types::BackupDecryptionKey, types::RoomKeyBackupInfo,
 };
 use matrix_workspace_core::HistoryRecoveryError;
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 
 /// The backup key and the secret-storage key have the same Base58 format.
-/// Accept a direct backup key only if it matches the current backup version.
+/// Verify the recovered backup key against the current backup before use.
 pub(crate) async fn recover_backup_key(
     client: &Client,
     room_id: &RoomId,
     input: &str,
 ) -> Result<bool, HistoryRecoveryError> {
-    let Ok(key) = BackupDecryptionKey::from_base58(input) else {
-        return Ok(false);
-    };
     let latest = client
         .send(get_latest_backup_info::v3::Request::new())
         .await
@@ -35,9 +38,15 @@ pub(crate) async fn recover_backup_key(
         .algorithm
         .deserialize_as()
         .map_err(|_| HistoryRecoveryError::BackupUnavailable)?;
-    if !key.backup_key_matches(&info) {
-        return Ok(false);
-    }
+    let key = match BackupDecryptionKey::from_base58(input) {
+        Ok(key) if key.backup_key_matches(&info) => key,
+        _ => {
+            let Some(key) = find_wrapped_backup_key(client, input, &info).await? else {
+                return Ok(false);
+            };
+            key
+        }
+    };
 
     let response = client
         .send(get_backup_keys_for_room::v3::Request::new(
@@ -85,6 +94,63 @@ pub(crate) async fn recover_backup_key(
         .await
         .map_err(|_| HistoryRecoveryError::RequestFailed)?;
     Ok(true)
+}
+
+async fn find_wrapped_backup_key(
+    client: &Client,
+    input: &str,
+    info: &RoomKeyBackupInfo,
+) -> Result<Option<BackupDecryptionKey>, HistoryRecoveryError> {
+    let secret_name = SecretName::RecoveryKey;
+    let account = client.account();
+    let content = account
+        .fetch_account_data(secret_name.clone().into())
+        .await
+        .map_err(|_| HistoryRecoveryError::RequestFailed)?;
+    let Some(secret) =
+        content.and_then(|raw| raw.deserialize_as_unchecked::<SecretEventContent>().ok())
+    else {
+        return Ok(None);
+    };
+
+    // The default key only selects a key for new secrets. The existing backup
+    // may still be wrapped by keys from before the default changed.
+    let mut stale_key_found = false;
+    for (key_id, encrypted) in secret.encrypted {
+        let event_type = GlobalAccountDataEventType::SecretStorageKey(key_id);
+        let metadata = account
+            .fetch_account_data(event_type.clone())
+            .await
+            .map_err(|_| HistoryRecoveryError::RequestFailed)?;
+        let Some(key) = metadata
+            .and_then(|raw| {
+                SecretStorageKeyEventContent::from_parts(&event_type.to_string(), raw.json()).ok()
+            })
+            .and_then(|metadata| SecretStorageKey::from_account_data(input, metadata).ok())
+        else {
+            continue;
+        };
+        let Ok(payload) = encrypted.deserialize_as() else {
+            continue;
+        };
+        let Ok(decoded) = key.decrypt(&payload, &secret_name).map(Zeroizing::new) else {
+            continue;
+        };
+        let Some(backup_key) = std::str::from_utf8(&decoded)
+            .ok()
+            .and_then(|secret| BackupDecryptionKey::from_base64(secret).ok())
+        else {
+            continue;
+        };
+        if backup_key.backup_key_matches(info) {
+            return Ok(Some(backup_key));
+        }
+        stale_key_found = true;
+    }
+    if stale_key_found {
+        return Err(HistoryRecoveryError::BackupKeyMismatch);
+    }
+    Ok(None)
 }
 
 fn map_download_error(error: HttpError, absent: HistoryRecoveryError) -> HistoryRecoveryError {

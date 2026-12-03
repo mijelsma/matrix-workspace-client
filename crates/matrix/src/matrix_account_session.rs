@@ -1954,7 +1954,16 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_rechecks_a_backup_created_after_the_first_attempt() {
-        use matrix_sdk::ruma::room_id;
+        restore_from_backup_fixture(false).await;
+    }
+
+    #[tokio::test]
+    async fn recovery_uses_the_secret_storage_key_that_wraps_the_backup() {
+        restore_from_backup_fixture(true).await;
+    }
+
+    async fn restore_from_backup_fixture(use_non_default_key: bool) {
+        use matrix_sdk::ruma::{events::secret::request::SecretName, room_id};
         use matrix_sdk_crypto::{
             olm::{InboundGroupSession, SenderData},
             secret_storage::SecretStorageKey,
@@ -2033,6 +2042,16 @@ mod tests {
                 .mount(&server)
                 .await;
         }
+        let backup_secret_path =
+            "/_matrix/client/v3/user/@alice:example.org/account_data/m.megolm_backup.v1";
+        let missing_backup_secret = Mock::given(method("GET"))
+            .and(path(backup_secret_path))
+            .respond_with(ResponseTemplate::new(404).set_body_raw(
+                r#"{"errcode":"M_NOT_FOUND","error":"Synthetic missing account data"}"#,
+                "application/json",
+            ))
+            .mount_as_scoped(&server)
+            .await;
         assert_eq!(
             session
                 .recover_room_history(
@@ -2043,6 +2062,7 @@ mod tests {
                 .await,
             Err(HistoryRecoveryError::KeyMismatch),
         );
+        drop(missing_backup_secret);
         let room_id = room_id!("!room:example.org");
         let sender = Account::new();
         let sender_key = sender.curve25519_key();
@@ -2092,7 +2112,30 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let raw = Zeroizing::new(backup_key.to_base58());
+        let raw = if use_non_default_key {
+            let alternate = SecretStorageKey::new();
+            let backup_secret = Zeroizing::new(backup_key.to_base64());
+            let encrypted =
+                alternate.encrypt(backup_secret.as_bytes().to_vec(), &SecretName::RecoveryKey);
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/_matrix/client/v3/user/@alice:example.org/account_data/{}",
+                    alternate.event_type()
+                )))
+                .respond_with(ResponseTemplate::new(200).set_body_json(alternate.event_content()))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(backup_secret_path))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "encrypted": {(alternate.key_id()): encrypted}
+                })))
+                .mount(&server)
+                .await;
+            Zeroizing::new(alternate.to_base58())
+        } else {
+            Zeroizing::new(backup_key.to_base58())
+        };
         session
             .recover_room_history(
                 account.clone(),
