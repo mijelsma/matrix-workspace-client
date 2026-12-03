@@ -23,20 +23,23 @@ impl ConversationDrafts {
     }
 
     pub fn remember(&mut self, room_id: String, draft: ConversationDraft) {
-        if draft.text.is_empty() && draft.reply_to.is_none() {
+        if draft.is_empty() {
             self.inactive.remove(&room_id);
         } else {
             self.inactive.insert(room_id, draft);
         }
     }
 
-    pub fn clear_sent(&mut self, room_id: &str, sent: &ConversationDraft) {
+    pub fn clear_sent(&mut self, room_id: &str, sent: &ConversationDraft) -> bool {
         if self
             .inactive
             .get(room_id)
             .is_some_and(|draft| draft == sent)
         {
             self.inactive.remove(room_id);
+            true
+        } else {
+            false
         }
     }
 }

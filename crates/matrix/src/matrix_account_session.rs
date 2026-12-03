@@ -1,5 +1,6 @@
 #[cfg(target_family = "wasm")]
 mod browser_sso;
+mod drafts;
 #[cfg(not(target_family = "wasm"))]
 mod native_sso;
 mod sso_callback;
@@ -817,6 +818,7 @@ fn map_local_data_error(error: SessionPersistenceError) -> LocalMatrixDataError 
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
+    use matrix_workspace_core::{ConversationDraft, ConversationDraftStore, DraftStorageError};
     use std::sync::Arc;
 
     #[cfg(target_os = "macos")]
@@ -906,6 +908,31 @@ mod tests {
         assert_eq!(first.user_id(), second.user_id());
         assert_ne!(first.homeserver(), second.homeserver());
         assert_eq!(session.saved_accounts().await.unwrap(), accounts);
+        let room = "!same:example.org";
+        let first_draft = ConversationDraft::new(
+            "Synthetic first account draft".into(),
+            Some("$parent".into()),
+        );
+        let second_draft = ConversationDraft::new("Synthetic second account draft".into(), None);
+        session
+            .save_draft(first.clone(), room.into(), first_draft.clone())
+            .await
+            .unwrap();
+        session
+            .save_draft(second.clone(), room.into(), second_draft.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            session.load_draft(first.clone(), room.into()).await,
+            Err(DraftStorageError::Unavailable)
+        );
+        assert_eq!(
+            session
+                .load_draft(second.clone(), room.into())
+                .await
+                .unwrap(),
+            Some(second_draft.clone())
+        );
         assert_eq!(
             session.load_room_directory(first.clone()).await,
             Err(RoomDirectoryError::SessionChanged)
@@ -925,8 +952,33 @@ mod tests {
         assert_eq!(reopened.restore().await.unwrap().as_ref(), Some(first));
         assert_eq!(reopened.saved_accounts().await.unwrap(), accounts);
         assert_eq!(
+            reopened
+                .load_draft(first.clone(), room.into())
+                .await
+                .unwrap(),
+            Some(first_draft)
+        );
+        reopened
+            .save_draft(first.clone(), room.into(), ConversationDraft::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened
+                .load_draft(first.clone(), room.into())
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
             reopened.activate_account(second.clone()).await.unwrap(),
             *second
+        );
+        assert_eq!(
+            reopened
+                .load_draft(second.clone(), room.into())
+                .await
+                .unwrap(),
+            Some(second_draft)
         );
     }
 
@@ -2203,10 +2255,28 @@ mod tests {
             PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
                 .expect("test request should be complete");
 
-        MatrixAccountSession::with_native_persistence(persistence)
+        let session = MatrixAccountSession::with_native_persistence(persistence.clone());
+        let active = session
             .authenticate(request)
             .await
             .expect("mock login should persist before restart");
+        let draft = process_restart_draft();
+        session
+            .save_draft(active, "!room:example.org".into(), draft.clone())
+            .await
+            .unwrap();
+        let record = persistence.load().await.unwrap().unwrap();
+        let sealed = persistence
+            .read_draft_bytes(record.store_id(), "!room:example.org")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !sealed
+                .windows(draft.text.len())
+                .any(|part| part == draft.text.as_bytes())
+        );
+        drop(session);
         drop(server);
 
         let status = Command::new(env::current_exe().expect("locate Matrix test executable"))
@@ -2239,11 +2309,26 @@ mod tests {
             NativeSessionPersistence::with_keyring(data_root.into(), service, account);
         let runtime = tokio::runtime::Runtime::new().expect("start restore runtime");
 
+        let session = MatrixAccountSession::with_native_persistence(persistence);
         let restored = runtime
-            .block_on(MatrixAccountSession::with_native_persistence(persistence).restore())
+            .block_on(session.restore())
             .expect("saved session should restore in a fresh process")
             .expect("saved session should exist in a fresh process");
         assert_eq!(restored.user_id(), "@alice:example.org");
+        assert_eq!(
+            runtime
+                .block_on(session.load_draft(restored, "!room:example.org".into()))
+                .unwrap(),
+            Some(process_restart_draft())
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn process_restart_draft() -> ConversationDraft {
+        ConversationDraft::new(
+            "Synthetic Keychain restart draft".into(),
+            Some("$parent".into()),
+        )
     }
 
     #[tokio::test]
@@ -2327,14 +2412,29 @@ mod tests {
         let directory = TempDir::new().expect("create isolated app data");
         let secrets = Arc::new(MemorySecretStore::default());
         let persistence = NativeSessionPersistence::new(directory.path().into(), secrets.clone());
-        let account_session = MatrixAccountSession::with_native_persistence(persistence);
+        let account_session = MatrixAccountSession::with_native_persistence(persistence.clone());
         let request =
             PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
                 .expect("test request should be complete");
-        account_session
+        let account = account_session
             .authenticate(request)
             .await
             .expect("mock login should persist");
+        let record = persistence.load().await.unwrap().unwrap();
+        let room = "!room:example.org";
+        account_session
+            .save_draft(
+                account,
+                room.into(),
+                ConversationDraft::new("Synthetic retained draft".into(), None),
+            )
+            .await
+            .unwrap();
+        let sealed = persistence
+            .read_draft_bytes(record.store_id(), room)
+            .await
+            .unwrap()
+            .unwrap();
 
         let outcome = account_session
             .sign_out()
@@ -2359,6 +2459,19 @@ mod tests {
             .remove()
             .await
             .expect("confirmed local removal should succeed");
+        assert!(
+            persistence
+                .read_draft_bytes(record.store_id(), room)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            persistence
+                .write_draft_bytes(&record, room, Some(sealed))
+                .await,
+            Err(DraftStorageError::Unavailable)
+        );
         assert_eq!(
             std::fs::read_dir(directory.path().join("matrix-sdk"))
                 .expect("SDK store root should remain")

@@ -27,6 +27,7 @@ pub(crate) struct ComposerSubmission {
     pub(crate) can_send: bool,
     pub(crate) file_button: Option<&'static str>,
     pub(crate) file_error: Option<&'static str>,
+    pub(crate) draft_error: Option<&'static str>,
     pub(crate) attach: AnyElement,
     pub(crate) attachment: Option<AnyElement>,
     pub(crate) reply: Option<AnyElement>,
@@ -48,6 +49,9 @@ pub(crate) fn composer(
     let file_error = submission
         .as_ref()
         .and_then(|submission| submission.file_error);
+    let draft_error = submission
+        .as_ref()
+        .and_then(|submission| submission.draft_error);
     let file_button = submission
         .as_ref()
         .and_then(|submission| submission.file_button);
@@ -103,17 +107,27 @@ pub(crate) fn composer(
         .pt(px(space::SM))
         .pb(px(if narrow { space::MD } else { space::XL }))
         .bg(rgb(palette.surface))
-        .children(file_error.or(failure).map(|text| {
-            div()
-                .id("composer-send-failed")
-                .test_support()
-                .role(Role::Status)
-                .aria_label(text)
-                .pb(px(space::XS))
-                .text_size(px(typography::SECTION))
-                .text_color(rgb(palette.danger))
-                .child(text)
-        }))
+        .children(
+            [
+                ("composer-send-failed", file_error.or(failure)),
+                ("composer-draft-storage-error", draft_error),
+            ]
+            .into_iter()
+            .filter_map(|(id, notice)| {
+                let text = notice?;
+                Some(
+                    div()
+                        .id(id)
+                        .test_support()
+                        .role(Role::Status)
+                        .aria_label(text)
+                        .pb(px(space::XS))
+                        .text_size(px(typography::SECTION))
+                        .text_color(rgb(palette.danger))
+                        .child(text),
+                )
+            }),
+        )
         .child(
             div()
                 .id("message-composer")

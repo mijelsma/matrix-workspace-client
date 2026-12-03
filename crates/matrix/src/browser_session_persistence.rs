@@ -1,10 +1,11 @@
 use std::{future::Future, pin::Pin, rc::Rc};
 
-use matrix_workspace_core::AuthenticatedAccount;
+use matrix_workspace_core::{AuthenticatedAccount, DraftStorageError};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
+    draft_cipher::{SEALED_DRAFT_LIMIT, draft_room_key},
     session_catalog::SessionCatalog,
     session_credential_storage::SessionCredentialStorage,
     session_persistence_error::SessionPersistenceError,
@@ -19,6 +20,7 @@ trait BrowserSessionStorage {
     fn load(&self, key: &str) -> Result<Option<String>, SessionPersistenceError>;
     fn save(&self, key: &str, value: &str) -> Result<(), SessionPersistenceError>;
     fn remove(&self, key: &str) -> Result<(), SessionPersistenceError>;
+    fn remove_prefix(&self, prefix: &str) -> Result<(), SessionPersistenceError>;
 }
 
 type BrowserDatabaseDeletionFuture =
@@ -136,7 +138,54 @@ impl BrowserSessionPersistence {
         for database_name in locator.database_names()? {
             self.database_deleter.delete(database_name).await?;
         }
+        self.storage
+            .remove_prefix(&draft_prefix(&locator.store_id))?;
         self.storage.remove(STORE_LOCATOR_STORAGE_KEY)
+    }
+
+    pub(crate) async fn read_draft_bytes(
+        &self,
+        store_id: &str,
+        room_id: &str,
+    ) -> Result<Option<Vec<u8>>, DraftStorageError> {
+        let key = format!("{}{}", draft_prefix(store_id), draft_room_key(room_id));
+        let Some(value) = self
+            .storage
+            .load(&key)
+            .map_err(|_| DraftStorageError::Unavailable)?
+        else {
+            return Ok(None);
+        };
+        if value.len() > SEALED_DRAFT_LIMIT * 2 {
+            return Err(DraftStorageError::Corrupt);
+        }
+        hex::decode(value)
+            .map(Some)
+            .map_err(|_| DraftStorageError::Corrupt)
+    }
+
+    pub(crate) async fn write_draft_bytes(
+        &self,
+        record: &SessionRecord,
+        room_id: &str,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<(), DraftStorageError> {
+        let current = self
+            .load_credentials(record.account_id())
+            .map_err(|_| DraftStorageError::Unavailable)?;
+        if current.is_none_or(|current| current.store_id() != record.store_id()) {
+            return Err(DraftStorageError::Unavailable);
+        }
+        let key = format!(
+            "{}{}",
+            draft_prefix(record.store_id()),
+            draft_room_key(room_id)
+        );
+        match bytes {
+            Some(bytes) => self.storage.save(&key, &hex::encode(bytes)),
+            None => self.storage.remove(&key),
+        }
+        .map_err(|_| DraftStorageError::Unavailable)
     }
 
     fn load_store_locator(&self) -> Result<Option<BrowserStoreLocator>, SessionPersistenceError> {
@@ -169,6 +218,10 @@ impl SessionCredentialStorage for BrowserSessionPersistence {
 
 fn browser_key(key: &str) -> String {
     format!("matrix-workspace-client.{key}")
+}
+
+fn draft_prefix(store_id: &str) -> String {
+    browser_key(&format!("draft.v1.{store_id}."))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -308,6 +361,28 @@ impl BrowserSessionStorage for OriginSessionStorage {
         self.0
             .remove_item(key)
             .map_err(|_| SessionPersistenceError::Unavailable)
+    }
+
+    fn remove_prefix(&self, prefix: &str) -> Result<(), SessionPersistenceError> {
+        let length = self
+            .0
+            .length()
+            .map_err(|_| SessionPersistenceError::Unavailable)?;
+        let mut keys = Vec::new();
+        for index in 0..length {
+            if let Some(key) = self
+                .0
+                .key(index)
+                .map_err(|_| SessionPersistenceError::Unavailable)?
+                && key.starts_with(prefix)
+            {
+                keys.push(key);
+            }
+        }
+        for key in keys {
+            self.remove(&key)?;
+        }
+        Ok(())
     }
 }
 
@@ -587,8 +662,54 @@ mod tests {
         persistence
             .retain_store(&record)
             .expect("retain browser store locator");
+        let draft_room = "!studio:example.org";
+        let draft = matrix_workspace_core::ConversationDraft::new(
+            "Synthetic browser draft".into(),
+            Some("$parent".into()),
+        );
+        let sealed = crate::draft_cipher::seal_draft(
+            record.store_passphrase(),
+            record.store_id(),
+            draft_room,
+            &draft,
+        )
+        .unwrap();
+        let other = SessionRecord::for_account(
+            "https://different.example.org".into(),
+            session("@alice:example.org", "OTHERDEVICE"),
+            None,
+        )
+        .unwrap();
+        let record = persistence.save(record).await.unwrap();
+        let other = persistence.save(other).await.unwrap();
+        for owner in [&record, &other] {
+            persistence
+                .write_draft_bytes(owner, draft_room, Some(sealed.clone()))
+                .await
+                .unwrap();
+        }
+        let stored = persistence
+            .read_draft_bytes(record.store_id(), draft_room)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored, sealed);
+        assert_eq!(
+            crate::draft_cipher::open_draft(
+                record.store_passphrase(),
+                record.store_id(),
+                draft_room,
+                &stored
+            )
+            .unwrap(),
+            draft
+        );
 
         assert!(persistence.local_store_status().expect("read locator"));
+        persistence
+            .remove_credentials(record.account_id().into())
+            .await
+            .unwrap();
         persistence
             .remove_local_store()
             .await
@@ -596,6 +717,37 @@ mod tests {
 
         assert_eq!(&*database_deleter.deleted.borrow(), &expected_names);
         assert!(!persistence.local_store_status().expect("locator removed"));
+        assert!(
+            persistence
+                .read_draft_bytes(record.store_id(), draft_room)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            persistence
+                .read_draft_bytes(other.store_id(), draft_room)
+                .await
+                .unwrap(),
+            Some(sealed.clone())
+        );
+        assert_eq!(
+            persistence
+                .write_draft_bytes(&record, draft_room, Some(sealed))
+                .await,
+            Err(DraftStorageError::Unavailable)
+        );
+        persistence
+            .write_draft_bytes(&other, draft_room, None)
+            .await
+            .unwrap();
+        assert!(
+            persistence
+                .read_draft_bytes(other.store_id(), draft_room)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -705,6 +857,13 @@ mod tests {
             self.values.borrow_mut().remove(key);
             Ok(())
         }
+
+        fn remove_prefix(&self, prefix: &str) -> Result<(), SessionPersistenceError> {
+            self.values
+                .borrow_mut()
+                .retain(|key, _| !key.starts_with(prefix));
+            Ok(())
+        }
     }
 
     #[derive(Default)]
@@ -742,6 +901,10 @@ mod tests {
         }
 
         fn remove(&self, _: &str) -> Result<(), SessionPersistenceError> {
+            Err(SessionPersistenceError::Unavailable)
+        }
+
+        fn remove_prefix(&self, _: &str) -> Result<(), SessionPersistenceError> {
             Err(SessionPersistenceError::Unavailable)
         }
     }

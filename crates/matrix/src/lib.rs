@@ -9,6 +9,7 @@ mod create_group;
 mod device_verification;
 mod direct_chat;
 mod download_attachment;
+mod draft_cipher;
 mod edit_message;
 mod homeserver_input;
 mod homeserver_probe;

@@ -5,16 +5,17 @@ use gpui_kit::{
     component::button::Button,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, ConversationDraft, ConversationDrafts, EncryptionRecovery,
-    MatrixDataSource, RoomAccess, RoomDirectoryError, RoomSyncBatch, RoomSyncError,
+    AuthenticatedAccount, ConversationDraft, ConversationDraftStore, ConversationDrafts,
+    EncryptionRecovery, MatrixDataSource, RoomAccess, RoomDirectoryError, RoomSyncBatch,
+    RoomSyncError,
 };
 
 use super::{
     WorkspaceScreen, attachment_delivery::AttachmentDelivery,
-    attachment_download::AttachmentDownload, message_delivery::MessageDelivery,
-    message_reactions::MessageReactions, read_progress::ReadProgress, room_history::RoomHistory,
-    room_invitations::RoomInvitations, space_navigation::SpaceNavigation,
-    typing_presence::TypingPresence,
+    attachment_download::AttachmentDownload, draft_persistence::PersistentDrafts,
+    message_delivery::MessageDelivery, message_reactions::MessageReactions,
+    read_progress::ReadProgress, room_history::RoomHistory, room_invitations::RoomInvitations,
+    space_navigation::SpaceNavigation, typing_presence::TypingPresence,
 };
 use crate::{
     WorkspaceStatus, design::components::WorkspaceEmptyState, presentation::message_prompt,
@@ -24,6 +25,7 @@ use crate::{
 pub(super) struct LiveRooms {
     pub(super) source: Rc<dyn RoomAccess>,
     pub(super) recovery: Option<Rc<dyn EncryptionRecovery>>,
+    pub(super) persistent_drafts: Option<PersistentDrafts>,
     pub(super) history: RoomHistory,
     pub(super) delivery: MessageDelivery,
     pub(super) attachments: AttachmentDelivery,
@@ -70,6 +72,7 @@ impl LiveRooms {
     pub(super) fn observe(
         source: Rc<dyn RoomAccess>,
         recovery: Option<Rc<dyn EncryptionRecovery>>,
+        draft_store: Option<Rc<dyn ConversationDraftStore>>,
         connection: &Entity<WorkspaceConnection>,
         window: &mut Window,
         cx: &mut Context<WorkspaceScreen>,
@@ -82,6 +85,7 @@ impl LiveRooms {
         Self {
             source,
             recovery,
+            persistent_drafts: draft_store.map(PersistentDrafts::new),
             history: RoomHistory::default(),
             delivery: MessageDelivery::default(),
             attachments: AttachmentDelivery::Idle,
@@ -131,6 +135,9 @@ impl WorkspaceScreen {
         };
         if live.account == account {
             return;
+        }
+        if let Some(drafts) = &mut live.persistent_drafts {
+            drafts.clear_reader();
         }
         if let Some(previous) = live.account.take() {
             if account.is_some() {

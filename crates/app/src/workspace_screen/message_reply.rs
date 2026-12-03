@@ -33,6 +33,7 @@ impl WorkspaceScreen {
         }
         self.retain_timeline_bottom(cx);
         self.composer_reply_to = Some(target);
+        self.persist_composer_draft(cx);
         self.focus_composer(window, cx);
     }
 
@@ -67,6 +68,7 @@ impl WorkspaceScreen {
                         .on_click(cx.listener(|screen, _, window, cx| {
                             screen.retain_timeline_bottom(cx);
                             screen.composer_reply_to = None;
+                            screen.persist_composer_draft(cx);
                             screen.focus_composer(window, cx);
                         })),
                 )

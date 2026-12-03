@@ -1,17 +1,18 @@
 use std::{
     fs,
-    io::{ErrorKind, Write as _},
+    io::{ErrorKind, Read as _, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use directories::ProjectDirs;
 use futures_channel::oneshot;
-use matrix_workspace_core::AuthenticatedAccount;
+use matrix_workspace_core::{AuthenticatedAccount, DraftStorageError};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
+    draft_cipher::{SEALED_DRAFT_LIMIT, draft_room_key},
     session_catalog::SessionCatalog,
     session_credential_storage::{LEGACY_SESSION_KEY, SESSION_INDEX_KEY, SessionCredentialStorage},
     session_persistence_error::SessionPersistenceError,
@@ -172,6 +173,66 @@ impl NativeSessionPersistence {
         }
         Ok(self.data_root.join("matrix-sdk").join(record.store_id()))
     }
+
+    pub(crate) async fn read_draft_bytes(
+        &self,
+        store_id: &str,
+        room_id: &str,
+    ) -> Result<Option<Vec<u8>>, DraftStorageError> {
+        let path = draft_directory(&self.data_root, store_id).join(draft_room_key(room_id));
+        let bytes = run_blocking(move || {
+            let file = match fs::File::open(path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(SessionPersistenceError::Unavailable),
+            };
+            let mut bytes = Vec::new();
+            file.take(SEALED_DRAFT_LIMIT as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| SessionPersistenceError::Unavailable)?;
+            Ok(Some(bytes))
+        })
+        .await
+        .map_err(|_| DraftStorageError::Unavailable)?;
+        Ok(bytes)
+    }
+
+    pub(crate) async fn write_draft_bytes(
+        &self,
+        record: &SessionRecord,
+        room_id: &str,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<(), DraftStorageError> {
+        let persistence = self.clone();
+        let account_id = record.account_id().to_owned();
+        let store_id = record.store_id().to_owned();
+        let directory = draft_directory(&self.data_root, &store_id);
+        let name = draft_room_key(room_id);
+        run_blocking(move || {
+            persistence.with_catalog(|catalog| {
+                // Serialize with sign-out so an old checkpoint cannot recreate
+                // files after the user removes that account's retained local data.
+                if catalog
+                    .find(&account_id)?
+                    .is_none_or(|current| current.store_id() != store_id)
+                {
+                    return Err(SessionPersistenceError::Unavailable);
+                }
+                if let Some(bytes) = bytes {
+                    fs::create_dir_all(&directory)
+                        .map_err(|_| SessionPersistenceError::Unavailable)?;
+                    return write_private_file(&directory, &name, &bytes);
+                }
+                match fs::remove_file(directory.join(name)) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                    Err(_) => Err(SessionPersistenceError::Unavailable),
+                }
+            })
+        })
+        .await
+        .map_err(|_| DraftStorageError::Unavailable)
+    }
 }
 
 impl SessionCredentialStorage for NativeSessionPersistence {
@@ -190,7 +251,7 @@ impl SessionCredentialStorage for NativeSessionPersistence {
 
     fn write(&self, key: &str, bytes: &[u8]) -> Result<(), SessionPersistenceError> {
         if key == SESSION_INDEX_KEY {
-            write_session_metadata(&self.data_root, SESSION_INDEX_KEY, bytes)
+            write_private_file(&self.data_root, SESSION_INDEX_KEY, bytes)
         } else {
             self.secret_store.save(key, bytes)
         }
@@ -256,10 +317,10 @@ fn save_store_locator(
     locator.validate()?;
     fs::create_dir_all(data_root).map_err(|_| SessionPersistenceError::Unavailable)?;
     let bytes = serde_json::to_vec(locator).map_err(|_| SessionPersistenceError::Corrupt)?;
-    write_session_metadata(data_root, STORE_LOCATOR_FILE, &bytes)
+    write_private_file(data_root, STORE_LOCATOR_FILE, &bytes)
 }
 
-fn write_session_metadata(
+fn write_private_file(
     data_root: &Path,
     name: &str,
     bytes: &[u8],
@@ -283,19 +344,25 @@ fn remove_retained_store(data_root: &Path) -> Result<(), SessionPersistenceError
     let Some(locator) = load_store_locator(data_root)? else {
         return Ok(());
     };
-    let store_path = data_root.join("matrix-sdk").join(&locator.store_id);
-    match fs::symlink_metadata(&store_path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return Err(SessionPersistenceError::Corrupt);
-        }
-        Ok(_) => {
-            fs::remove_dir_all(&store_path).map_err(|_| SessionPersistenceError::Unavailable)?
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(_) => return Err(SessionPersistenceError::Unavailable),
-    }
+    remove_owned_directory(&data_root.join("matrix-sdk").join(&locator.store_id))?;
+    remove_owned_directory(&draft_directory(data_root, &locator.store_id))?;
     match fs::remove_file(store_locator_path(data_root)) {
         Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(SessionPersistenceError::Unavailable),
+    }
+}
+
+fn draft_directory(data_root: &Path, store_id: &str) -> PathBuf {
+    data_root.join("drafts").join(store_id)
+}
+
+fn remove_owned_directory(path: &Path) -> Result<(), SessionPersistenceError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            Err(SessionPersistenceError::Corrupt)
+        }
+        Ok(_) => fs::remove_dir_all(path).map_err(|_| SessionPersistenceError::Unavailable),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(_) => Err(SessionPersistenceError::Unavailable),
     }

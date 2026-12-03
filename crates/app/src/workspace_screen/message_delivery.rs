@@ -76,6 +76,7 @@ impl WorkspaceScreen {
             can_send,
             file_button,
             file_error: live.attachments.error(),
+            draft_error: self.draft_storage_error(cx),
             attach,
             attachment,
             reply: self.composer_reply_reference(palette, cx),
@@ -169,12 +170,18 @@ impl WorkspaceScreen {
                 {
                     self.scroll_to_message(last);
                 }
-                if !selected {
-                    self.drafts.clear_sent(request.room_id(), request.draft());
+                let cleared = if !selected {
+                    self.drafts.clear_sent(request.room_id(), request.draft())
                 } else if &self.composer_draft(cx) == request.draft() {
                     self.composer_reply_to = None;
                     self.composer
                         .update(cx, |state, cx| state.set_value("", window, cx));
+                    true
+                } else {
+                    false
+                };
+                if cleared {
+                    self.persist_sent_draft(account, request.room_id().to_owned(), cx);
                 }
             }
             Err(error) => {

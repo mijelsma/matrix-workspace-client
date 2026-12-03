@@ -1,10 +1,10 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
-    future::{Future, pending},
+    collections::{HashMap, VecDeque},
+    future::{Future, pending, poll_fn},
     pin::Pin,
     rc::Rc,
-    task::Poll,
+    task::{Poll, Waker},
     time::Duration,
 };
 
@@ -26,15 +26,16 @@ use matrix_workspace_core::{
     AppearancePreference, AppearancePreferenceStore, AppearanceStorageFuture,
     AppearanceStorageUnavailable, AttachmentInfo, AttachmentKind, AuthenticatedAccount,
     ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
-    DeviceListError, DeviceListFuture, DeviceVerification, DeviceVerificationAttempt,
-    DeviceVerificationDecision, DeviceVerificationDecisionFuture, DeviceVerificationNotice,
-    DeviceVerificationNoticeFuture, DeviceVerificationProgress, DeviceVerificationProgressFuture,
-    DeviceVerifier, DirectChatError, DirectChatFuture, DisplayNameEdit, DownloadAttachmentError,
-    DownloadAttachmentFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
-    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
-    HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
-    HomeserverDiscoveryFuture, HomeserverDiscoveryResult, IncomingDeviceVerification,
-    InvitationError, InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LocalMatrixData,
+    ConversationDraft, ConversationDraftStore, DeviceListError, DeviceListFuture,
+    DeviceVerification, DeviceVerificationAttempt, DeviceVerificationDecision,
+    DeviceVerificationDecisionFuture, DeviceVerificationNotice, DeviceVerificationNoticeFuture,
+    DeviceVerificationProgress, DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError,
+    DirectChatFuture, DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture,
+    DraftStorageError, EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
+    GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
+    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
+    HomeserverDiscoveryResult, IncomingDeviceVerification, InvitationError, InvitationFuture,
+    InvitationResponse, LoadDisplayNameFuture, LoadDraftFuture, LocalMatrixData,
     LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError,
     MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit, MessageReaction,
     OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
@@ -43,10 +44,10 @@ use matrix_workspace_core::{
     RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
     RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
     RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline,
-    RoomTimelineUpdate, RoomTypingUpdate, SaveDisplayNameFuture, SavedAccountsFuture,
-    SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
-    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
-    SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
+    RoomTimelineUpdate, RoomTypingUpdate, SaveDisplayNameFuture, SaveDraftFuture,
+    SavedAccountsFuture, SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities,
+    SignInProvider, SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
     SsoSignInOutcome, StartDeviceVerificationFuture, TypingNoticeFuture, VerificationEmoji,
     WorkspaceSnapshot,
 };
@@ -2050,6 +2051,168 @@ fn joined_channel() -> Room {
     )
 }
 
+type SavedDrafts = Rc<RefCell<HashMap<(AuthenticatedAccount, String), ConversationDraft>>>;
+
+#[derive(Default)]
+struct FixtureDraftStore {
+    drafts: SavedDrafts,
+    next_read: RefCell<Option<LoadDraftFuture>>,
+    write_error: Cell<Option<DraftStorageError>>,
+}
+
+impl ConversationDraftStore for FixtureDraftStore {
+    fn load_draft(&self, account: AuthenticatedAccount, room_id: String) -> LoadDraftFuture {
+        if let Some(read) = self.next_read.borrow_mut().take() {
+            return read;
+        }
+        let draft = self.drafts.borrow().get(&(account, room_id)).cloned();
+        Box::pin(async move { Ok(draft) })
+    }
+
+    fn save_draft(
+        &self,
+        account: AuthenticatedAccount,
+        room_id: String,
+        draft: ConversationDraft,
+    ) -> SaveDraftFuture {
+        if let Some(error) = self.write_error.get() {
+            return Box::pin(async move { Err(error) });
+        }
+        let drafts = self.drafts.clone();
+        Box::pin(async move {
+            let key = (account, room_id);
+            if draft.is_empty() {
+                drafts.borrow_mut().remove(&key);
+            } else {
+                drafts.borrow_mut().insert(key, draft);
+            }
+            Ok(())
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn restores_the_saved_reply_and_keeps_new_text_when_a_read_arrives_late(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!other:example.org", "other", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    let store = Rc::new(FixtureDraftStore::default());
+    let stored = ConversationDraft::new("Synthetic saved draft".into(), Some("$parent".into()));
+    let account = authenticated_account();
+    store.drafts.borrow_mut().insert(
+        (account.clone(), "!studio:example.org".into()),
+        stored.clone(),
+    );
+    let different_account =
+        AuthenticatedAccount::new(account.user_id().into(), "https://different.test".into());
+    store.drafts.borrow_mut().insert(
+        (different_account.clone(), "!other:example.org".into()),
+        stored.clone(),
+    );
+    let window = open_restored_workspace_with_services(cx, adapter, |services| {
+        services.with_draft_store(store.clone())
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let late = Rc::new(RefCell::new(None::<Waker>));
+    let ready = Rc::new(Cell::new(false));
+    *store.next_read.borrow_mut() = Some(Box::pin(poll_fn({
+        let late = late.clone();
+        let ready = ready.clone();
+        let stored = stored.clone();
+        move |cx| {
+            if ready.get() {
+                Poll::Ready(Ok(Some(stored.clone())))
+            } else {
+                *late.borrow_mut() = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    })));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some(stored.text.as_str())
+        );
+        assert_eq!(window.find_all_by_label("Remove reply reference").len(), 1);
+        window.click(("room", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Message #other").value(), Some(""));
+        let input = window
+            .find_by_label("Message #other")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(input, cx);
+        window.input("A newer edit", cx);
+    })
+    .unwrap();
+    ready.set(true);
+    late.borrow_mut()
+        .take()
+        .expect("delayed read was polled")
+        .wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #other").value(),
+            Some("A newer edit")
+        );
+        assert!(
+            window
+                .find_all_by_label("Remove reply reference")
+                .is_empty()
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        store
+            .drafts
+            .borrow()
+            .get(&(account, "!other:example.org".into()))
+            .unwrap()
+            .text,
+        "A newer edit"
+    );
+    assert_eq!(
+        store
+            .drafts
+            .borrow()
+            .get(&(different_account, "!other:example.org".into())),
+        Some(&stored)
+    );
+    store.write_error.set(Some(DraftStorageError::Unavailable));
+    cx.update_window(window, |_, window, cx| {
+        window.input(" kept in memory", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #other").value(),
+            Some("A newer edit kept in memory")
+        );
+        assert_eq!(window.find_all("composer-draft-storage-error").len(), 1);
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
     cx: &mut TestAppContext,
@@ -2083,7 +2246,11 @@ fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
         }),
     ];
     adapter.sends.borrow_mut().extend(results);
-    let window = open_restored_workspace(cx, adapter.clone());
+    let store = Rc::new(FixtureDraftStore::default());
+    let key = (authenticated_account(), "!studio:example.org".into());
+    let window = open_restored_workspace_with_services(cx, adapter.clone(), |services| {
+        services.with_draft_store(store.clone())
+    });
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -2115,6 +2282,7 @@ fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
         assert_eq!(adapter.sent.borrow().len(), 1);
         assert_eq!(window.find_all("composer-send-failed").len(), 1);
         assert_eq!(window.find_by_label("Message #studio").value(), Some(body));
+        assert_eq!(store.drafts.borrow().get(&key).unwrap().text, body);
         window.click("composer-send", cx);
     })
     .expect("keep the draft and retry");
@@ -2126,6 +2294,7 @@ fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
         assert_eq!(window.find_all(("message-content", 0usize)).len(), 1);
     })
     .expect("show the Matrix acknowledgement");
+    assert!(!store.drafts.borrow().contains_key(&key));
     let sent = adapter.sent.borrow();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].transaction_id(), sent[1].transaction_id());

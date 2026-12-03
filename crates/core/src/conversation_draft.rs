@@ -8,4 +8,8 @@ impl ConversationDraft {
     pub fn new(text: String, reply_to: Option<String>) -> Self {
         Self { text, reply_to }
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.reply_to.is_none()
+    }
 }
