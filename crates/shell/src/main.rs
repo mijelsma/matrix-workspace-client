@@ -99,6 +99,7 @@ fn run(launch: LaunchOptions) {
                                 .with_encryption_recovery(account_session.clone())
                                 .with_profile(account_session.clone())
                                 .with_devices(account_session.clone())
+                                .with_device_verifier(account_session.clone())
                                 .with_account_directory(account_session),
                                 appearance_store,
                                 window,

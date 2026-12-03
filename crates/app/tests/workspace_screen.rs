@@ -26,7 +26,9 @@ use matrix_workspace_core::{
     AppearancePreference, AppearancePreferenceStore, AppearanceStorageFuture,
     AppearanceStorageUnavailable, AttachmentInfo, AttachmentKind, AuthenticatedAccount,
     ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
-    DeviceListError, DeviceListFuture, DeviceVerification, DirectChatError, DirectChatFuture,
+    DeviceListError, DeviceListFuture, DeviceVerification, DeviceVerificationAttempt,
+    DeviceVerificationDecision, DeviceVerificationDecisionFuture, DeviceVerificationProgress,
+    DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError, DirectChatFuture,
     DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture, EditMessageError,
     EditMessageFuture, EncryptionRecovery, GroupCreationError, GroupCreationFuture,
     HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest, HomeserverDiscovery,
@@ -44,7 +46,8 @@ use matrix_workspace_core::{
     SendAttachmentError, SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError,
     SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
     SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
-    SsoSignInOutcome, TypingNoticeFuture, WorkspaceSnapshot,
+    SsoSignInOutcome, StartDeviceVerificationFuture, TypingNoticeFuture, VerificationEmoji,
+    WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -4228,6 +4231,273 @@ impl AccountDevices for FixtureDevices {
         let (expected, result) = self.0.borrow_mut().pop_front().unwrap();
         assert_eq!(account, expected);
         result
+    }
+}
+
+#[gpui_kit::test]
+fn device_verification_requires_a_match_and_waits_for_the_peer(cx: &mut TestAppContext) {
+    use DeviceVerificationDecision as Decision;
+
+    let account = authenticated_account();
+    let directory = Rc::new(FixtureAccountDirectory {
+        accounts: vec![account.clone()],
+        fail_next: Cell::new(false),
+    });
+    let rows = vec![
+        AccountDevice::new(
+            "HERE",
+            Some("Current session"),
+            true,
+            DeviceVerification::Unverified,
+            None,
+        ),
+        AccountDevice::new(
+            "PEER",
+            Some("Other session"),
+            false,
+            DeviceVerification::Unverified,
+            None,
+        ),
+    ];
+    let verified = vec![AccountDevice::new(
+        "PEER",
+        Some("Other session"),
+        false,
+        DeviceVerification::Verified,
+        None,
+    )];
+    let retry_rows = rows.clone();
+    let rows_after_cancel = rows.clone();
+    let fixture = Rc::new(FixtureDevices(RefCell::new(VecDeque::from([
+        (
+            account.clone(),
+            Box::pin(async { Ok(rows) }) as DeviceListFuture,
+        ),
+        (account.clone(), Box::pin(async { Ok(retry_rows) })),
+        (account.clone(), Box::pin(async { Ok(rows_after_cancel) })),
+        (account, Box::pin(async { Ok(verified) })),
+    ]))));
+    let verifier = Rc::new(FixtureVerifier::default());
+    let rooms = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
+    let window = open_restored_workspace_with_services(cx, rooms, |services| {
+        services
+            .with_account_directory(directory)
+            .with_devices(fixture.clone())
+            .with_device_verifier(verifier.clone())
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        open_account_dialog("Devices", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_all_by_label("Verify device HERE").is_empty());
+        window.click(("verify-device", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Emoji 1: Dog").len(), 1);
+        assert_eq!(window.find_all_by_label("Emoji 7: Cat").len(), 1);
+        window.click("matrix-device-emoji-mismatch", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        verifier.decisions.borrow().as_slice(),
+        &[Decision::Mismatch]
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find_all_by_label("Verification was cancelled.")
+                .len(),
+            1
+        );
+        window.click("back-from-device-verification", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("verify-device", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("matrix-devices-dialog").is_none());
+        open_account_dialog("Devices", window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("verify-device", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("matrix-device-emoji-match", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find_all_by_label("Waiting for confirmation on the other device…")
+                .len(),
+            1
+        );
+        assert!(
+            window
+                .find_all_by_label("Device verification completed.")
+                .is_empty()
+        );
+    })
+    .unwrap();
+    verifier.peer_confirmed.set(true);
+    verifier.wake_progress();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find_all_by_label("Device verification completed.")
+                .len(),
+            1
+        );
+        window.click("back-from-device-verification", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_all_by_label("Verify device PEER").is_empty());
+        assert_eq!(
+            window
+                .find_all_by_label("Other session, PEER, Verified")
+                .len(),
+            1
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        verifier.decisions.borrow().as_slice(),
+        &[Decision::Mismatch, Decision::Cancel, Decision::Match]
+    );
+    assert!(fixture.0.borrow().is_empty());
+}
+
+#[derive(Default)]
+struct FixtureVerifier {
+    decisions: RefCell<Vec<DeviceVerificationDecision>>,
+    latest: Rc<Cell<Option<DeviceVerificationDecision>>>,
+    peer_confirmed: Rc<Cell<bool>>,
+    waiting: Rc<Cell<Option<std::task::Waker>>>,
+}
+
+impl FixtureVerifier {
+    fn wake_progress(&self) {
+        if let Some(waiter) = self.waiting.take() {
+            waiter.wake();
+        }
+    }
+}
+
+impl DeviceVerifier for FixtureVerifier {
+    fn start_verification(
+        &self,
+        account: AuthenticatedAccount,
+        device_id: String,
+    ) -> StartDeviceVerificationFuture {
+        assert_eq!(device_id, "PEER");
+        self.latest.set(None);
+        Box::pin(async move {
+            Ok(DeviceVerificationAttempt {
+                account,
+                local_device: "HERE".into(),
+                peer_device: device_id,
+                flow_id: "synthetic-flow".into(),
+            })
+        })
+    }
+
+    fn verification_progress(
+        &self,
+        attempt: DeviceVerificationAttempt,
+        previous: Option<DeviceVerificationProgress>,
+    ) -> DeviceVerificationProgressFuture {
+        assert_eq!(attempt.flow_id, "synthetic-flow");
+        let latest = self.latest.clone();
+        let peer_confirmed = self.peer_confirmed.clone();
+        let waiting = self.waiting.clone();
+        Box::pin(async move {
+            let progress = match previous {
+                None => DeviceVerificationProgress::WaitingForDevice,
+                Some(DeviceVerificationProgress::WaitingForDevice) => {
+                    let mut emojis = [VerificationEmoji {
+                        symbol: "🐶",
+                        description: "Dog",
+                    }; 7];
+                    emojis[6] = VerificationEmoji {
+                        symbol: "🐱",
+                        description: "Cat",
+                    };
+                    DeviceVerificationProgress::CompareEmoji(Box::new(emojis))
+                }
+                Some(DeviceVerificationProgress::CompareEmoji(_)) => {
+                    std::future::poll_fn(|cx| match latest.get() {
+                        Some(
+                            DeviceVerificationDecision::Mismatch
+                            | DeviceVerificationDecision::Cancel,
+                        ) => Poll::Ready(DeviceVerificationProgress::Cancelled),
+                        Some(DeviceVerificationDecision::Match) => {
+                            Poll::Ready(DeviceVerificationProgress::WaitingForConfirmation)
+                        }
+                        None => {
+                            waiting.set(Some(cx.waker().clone()));
+                            Poll::Pending
+                        }
+                    })
+                    .await
+                }
+                Some(DeviceVerificationProgress::WaitingForConfirmation) => {
+                    std::future::poll_fn(|cx| {
+                        if peer_confirmed.get() {
+                            Poll::Ready(DeviceVerificationProgress::Completed)
+                        } else {
+                            waiting.set(Some(cx.waker().clone()));
+                            Poll::Pending
+                        }
+                    })
+                    .await
+                }
+                _ => panic!("unexpected verification stage"),
+            };
+            Ok(progress)
+        })
+    }
+
+    fn decide_verification(
+        &self,
+        attempt: DeviceVerificationAttempt,
+        decision: DeviceVerificationDecision,
+    ) -> DeviceVerificationDecisionFuture {
+        assert_eq!(attempt.peer_device, "PEER");
+        self.decisions.borrow_mut().push(decision);
+        self.latest.set(Some(decision));
+        self.wake_progress();
+        Box::pin(async { Ok(()) })
     }
 }
 

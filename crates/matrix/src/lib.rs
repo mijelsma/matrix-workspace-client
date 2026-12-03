@@ -5,6 +5,7 @@ mod attachment_metadata;
 mod browser_session_persistence;
 mod create_channel;
 mod create_group;
+mod device_verification;
 mod direct_chat;
 mod download_attachment;
 mod edit_message;

@@ -14,6 +14,11 @@ mod conversation_drafts;
 mod conversation_timeline;
 mod device_list_error;
 mod device_verification;
+mod device_verification_attempt;
+mod device_verification_decision;
+mod device_verification_error;
+mod device_verification_progress;
+mod device_verifier;
 mod direct_chat_error;
 mod display_label;
 mod display_name_edit;
@@ -76,6 +81,7 @@ mod sso_authenticator;
 mod sso_sign_in_error;
 mod sso_sign_in_outcome;
 mod typing_notice_error;
+mod verification_emoji;
 mod workspace;
 
 pub use account_device::AccountDevice;
@@ -96,6 +102,14 @@ pub use conversation_drafts::ConversationDrafts;
 pub use conversation_timeline::ConversationTimeline;
 pub use device_list_error::DeviceListError;
 pub use device_verification::DeviceVerification;
+pub use device_verification_attempt::DeviceVerificationAttempt;
+pub use device_verification_decision::DeviceVerificationDecision;
+pub use device_verification_error::DeviceVerificationError;
+pub use device_verification_progress::DeviceVerificationProgress;
+pub use device_verifier::{
+    DeviceVerificationDecisionFuture, DeviceVerificationProgressFuture, DeviceVerifier,
+    StartDeviceVerificationFuture,
+};
 pub use direct_chat_error::DirectChatError;
 pub use display_label::member_label;
 pub use display_name_edit::DisplayNameEdit;
@@ -167,4 +181,5 @@ pub use sso_authenticator::{SsoAuthenticator, SsoSignInFuture};
 pub use sso_sign_in_error::SsoSignInError;
 pub use sso_sign_in_outcome::SsoSignInOutcome;
 pub use typing_notice_error::TypingNoticeError;
+pub use verification_emoji::VerificationEmoji;
 pub use workspace::{SelectRoomError, WorkspaceSnapshot};

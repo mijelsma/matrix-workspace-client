@@ -12,9 +12,10 @@ use gpui_kit::{
     px, rgb,
 };
 use matrix_workspace_core::{
-    AccountDevices, AccountProfile, AuthenticatedAccount, HomeserverDiscovery, LocalMatrixData,
-    LocalMatrixDataError, LocalMatrixDataStatus, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInRequest, SessionSignOut, SignInProvider, SsoAuthenticator, SsoSignInOutcome,
+    AccountDevices, AccountProfile, AuthenticatedAccount, DeviceVerifier, HomeserverDiscovery,
+    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, PasswordAuthenticator,
+    PasswordSignInError, PasswordSignInRequest, SessionSignOut, SignInProvider, SsoAuthenticator,
+    SsoSignInOutcome,
 };
 
 use crate::{
@@ -55,6 +56,7 @@ pub(crate) struct WorkspaceConnection {
     account_switcher: Option<AccountSwitcher>,
     profile: Option<Rc<dyn AccountProfile>>,
     devices: Option<Rc<dyn AccountDevices>>,
+    device_verifier: Option<Rc<dyn DeviceVerifier>>,
     suspended_account: Option<AuthenticatedAccount>,
 }
 
@@ -74,6 +76,7 @@ impl WorkspaceConnection {
             account_directory,
             profile,
             devices,
+            device_verifier,
             ..
         } = account_session_services;
         let homeserver_input = cx.new(|cx| {
@@ -129,6 +132,7 @@ impl WorkspaceConnection {
                 .map(|directory| AccountSwitcher::new(directory, cx)),
             profile,
             devices,
+            device_verifier,
             suspended_account: None,
         }
     }

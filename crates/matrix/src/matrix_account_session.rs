@@ -14,11 +14,13 @@ use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDevices, AccountDirectory, AccountProfile,
     AuthenticatedAccount, ChannelCreationError, ChannelCreationFuture, ChannelJoinError,
-    ChannelJoinFuture, DeviceListError, DeviceListFuture, DirectChatError, DirectChatFuture,
-    DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture, EditMessageError,
-    EditMessageFuture, EncryptionRecovery, GroupCreationError, GroupCreationFuture,
-    HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest, InvitationError,
-    InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LocalMatrixData,
+    ChannelJoinFuture, DeviceListError, DeviceListFuture, DeviceVerificationAttempt,
+    DeviceVerificationDecision, DeviceVerificationDecisionFuture, DeviceVerificationError,
+    DeviceVerificationProgress, DeviceVerificationProgressFuture, DeviceVerifier, DirectChatError,
+    DirectChatFuture, DisplayNameEdit, DownloadAttachmentError, DownloadAttachmentFuture,
+    EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
+    GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
+    InvitationError, InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LocalMatrixData,
     LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError,
     MarkRoomReadFuture, OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction,
     OutgoingReaction, OutgoingText, PasswordAuthenticator, PasswordSignInError,
@@ -28,7 +30,7 @@ use matrix_workspace_core::{
     RoomSyncError, RoomSyncFuture, SaveDisplayNameFuture, SavedAccountsFuture, SendAttachmentError,
     SendAttachmentFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
     SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
-    TypingNoticeError, TypingNoticeFuture,
+    StartDeviceVerificationFuture, TypingNoticeError, TypingNoticeFuture,
 };
 
 #[cfg(target_family = "wasm")]
@@ -41,6 +43,9 @@ use crate::{
     account_profile::{load_display_name, save_display_name},
     create_channel::create_channel,
     create_group::create_group,
+    device_verification::{
+        decide_device_verification, device_verification_progress, start_device_verification,
+    },
     direct_chat::open_direct_chat,
     download_attachment::download_attachment,
     edit_message::edit_message,
@@ -277,6 +282,50 @@ impl AccountDevices for MatrixAccountSession {
             list_devices(client).await
         };
         run_sdk_operation(operation, DeviceListError::RequestFailed)
+    }
+}
+
+impl DeviceVerifier for MatrixAccountSession {
+    fn start_verification(
+        &self,
+        account: AuthenticatedAccount,
+        device_id: String,
+    ) -> StartDeviceVerificationFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(DeviceVerificationError::AccountUnavailable)?;
+            start_device_verification(client, account, device_id).await
+        };
+        run_sdk_operation(operation, DeviceVerificationError::RequestFailed)
+    }
+
+    fn verification_progress(
+        &self,
+        attempt: DeviceVerificationAttempt,
+        previous: Option<DeviceVerificationProgress>,
+    ) -> DeviceVerificationProgressFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &attempt.account)
+                .ok_or(DeviceVerificationError::AccountUnavailable)?;
+            device_verification_progress(client, attempt, previous).await
+        };
+        run_sdk_operation(operation, DeviceVerificationError::RequestFailed)
+    }
+
+    fn decide_verification(
+        &self,
+        attempt: DeviceVerificationAttempt,
+        decision: DeviceVerificationDecision,
+    ) -> DeviceVerificationDecisionFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &attempt.account)
+                .ok_or(DeviceVerificationError::AccountUnavailable)?;
+            decide_device_verification(client, attempt, decision).await
+        };
+        run_sdk_operation(operation, DeviceVerificationError::RequestFailed)
     }
 }
 
@@ -1168,8 +1217,18 @@ mod tests {
             "https://different.example.org".into(),
         );
         assert_eq!(
-            session.list_devices(inactive).await,
+            session.list_devices(inactive.clone()).await,
             Err(DeviceListError::AccountUnavailable)
+        );
+        assert_eq!(
+            session.start_verification(inactive, "OTHER".into()).await,
+            Err(DeviceVerificationError::AccountUnavailable)
+        );
+        assert_eq!(
+            session
+                .start_verification(account.clone(), "TESTDEVICE".into())
+                .await,
+            Err(DeviceVerificationError::DeviceUnavailable)
         );
         let devices = session.list_devices(account).await.unwrap();
         assert_eq!(

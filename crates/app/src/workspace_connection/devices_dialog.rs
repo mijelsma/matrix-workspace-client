@@ -1,3 +1,5 @@
+mod verification_pane;
+
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -14,10 +16,12 @@ use gpui_kit::{
 };
 use matrix_workspace_core::{
     AccountDevice, AccountDevices, AuthenticatedAccount, DeviceListError, DeviceVerification,
+    DeviceVerifier,
 };
 
 use super::WorkspaceConnection;
 use crate::design::tokens::{color, space, typography};
+use verification_pane::VerificationPane;
 
 enum DeviceList {
     Loading,
@@ -28,6 +32,8 @@ enum DeviceList {
 struct DevicesDialog {
     account: AuthenticatedAccount,
     service: Rc<dyn AccountDevices>,
+    verifier: Option<Rc<dyn DeviceVerifier>>,
+    verification: Option<Entity<VerificationPane>>,
     state: DeviceList,
     request: Option<Task<()>>,
     account_updates: Option<Subscription>,
@@ -44,15 +50,29 @@ impl WorkspaceConnection {
             return;
         };
         let connection = cx.entity();
-        let form = cx.new(|cx| DevicesDialog::new(account, service, &connection, window, cx));
+        let verifier = self.device_verifier.clone();
+        let form =
+            cx.new(|cx| DevicesDialog::new(account, service, verifier, &connection, window, cx));
         form.update(cx, |form, cx| form.load(window, cx));
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let closing = form.clone();
+            let cancelling = form.clone();
             dialog
-                .title("Devices")
+                .title(if form.read(cx).verification.is_some() {
+                    "Verify device"
+                } else {
+                    "Devices"
+                })
                 .max_w(window.viewport_size().width - px(space::XL))
                 .on_ok(|_, _, _| false)
-                .on_close(move |_, _, cx| closing.update(cx, |form, _| form.clear()))
+                .on_cancel(move |_, _, cx| {
+                    cancelling
+                        .read(cx)
+                        .verification
+                        .as_ref()
+                        .is_none_or(|pane| !pane.read(cx).starting())
+                })
+                .on_close(move |_, _, cx| closing.update(cx, |form, cx| form.clear(cx)))
                 .child(form.clone())
         });
     }
@@ -62,6 +82,7 @@ impl DevicesDialog {
     fn new(
         account: AuthenticatedAccount,
         service: Rc<dyn AccountDevices>,
+        verifier: Option<Rc<dyn DeviceVerifier>>,
         connection: &Entity<WorkspaceConnection>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -70,13 +91,15 @@ impl DevicesDialog {
             if form.account_updates.is_some()
                 && connection.read(cx).managed_account() != Some(&form.account)
             {
-                form.clear();
+                form.clear(cx);
                 window.close_dialog(cx);
             }
         });
         Self {
             account,
             service,
+            verifier,
+            verification: None,
             state: DeviceList::Loading,
             request: None,
             account_updates: Some(account_updates),
@@ -86,10 +109,36 @@ impl DevicesDialog {
         }
     }
 
-    fn clear(&mut self) {
+    fn clear(&mut self, cx: &mut Context<Self>) {
         self.request = None;
         // Detach before closing because the dialog can notify the connection.
         self.account_updates = None;
+        self.cancel_verification(cx);
+    }
+
+    fn cancel_verification(&mut self, cx: &mut Context<Self>) {
+        if let Some(pane) = self.verification.take() {
+            pane.update(cx, |pane, cx| pane.cancel(cx));
+        }
+    }
+
+    fn finish_verification(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_verification(cx);
+        self.load(window, cx);
+        self.done_focus.focus(window, cx);
+    }
+
+    fn verify(&mut self, device: AccountDevice, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(verifier) = self.verifier.clone() else {
+            return;
+        };
+        let workspace = cx.weak_entity();
+        let pane = cx
+            .new(|cx| VerificationPane::new(workspace, verifier, self.account.clone(), device, cx));
+        let back_focus = pane.read(cx).back_focus();
+        window.defer(cx, move |window, cx| back_focus.focus(window, cx));
+        self.verification = Some(pane);
+        cx.notify();
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -154,12 +203,25 @@ impl DevicesDialog {
                         cx.stop_propagation();
                         cx.notify();
                     }))
-                    .children(
-                        devices
-                            .iter()
-                            .enumerate()
-                            .map(|(index, device)| device_row(index, device, palette)),
-                    )
+                    .children(devices.iter().enumerate().map(|(index, device)| {
+                        let verify = (!device.is_current()
+                            && device.verification() == DeviceVerification::Unverified
+                            && self.verifier.is_some())
+                        .then(|| {
+                            let target = device.clone();
+                            Button::new(("verify-device", index))
+                                .compact()
+                                .label("Verify")
+                                .accessibility_label(format!(
+                                    "Verify device {}",
+                                    device.display_identifier()
+                                ))
+                                .on_click(cx.listener(move |form, _, window, cx| {
+                                    form.verify(target.clone(), window, cx)
+                                }))
+                        });
+                        device_row(index, device, palette, verify)
+                    }))
                     .vertical_scrollbar(&self.scroll)
                     .into_any_element();
             }
@@ -205,40 +267,49 @@ impl Render for DevicesDialog {
                     .text_color(rgb(palette.text_muted))
                     .child(self.account.user_id().to_owned()),
             )
-            .child(self.render_list(window.viewport_size().height * 0.55, palette, cx))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(space::SM))
+            .children(self.verification.clone())
+            .when(self.verification.is_none(), |dialog| {
+                dialog
+                    .child(self.render_list(window.viewport_size().height * 0.55, palette, cx))
                     .child(
-                        Button::new("refresh-matrix-devices")
-                            .label(if matches!(self.state, DeviceList::Failed(_)) {
-                                "Retry"
-                            } else {
-                                "Refresh"
-                            })
-                            .disabled(matches!(self.state, DeviceList::Loading))
-                            .on_click(cx.listener(|form, _, window, cx| {
-                                form.load(window, cx);
-                                form.done_focus.focus(window, cx);
-                            })),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(space::SM))
+                            .child(
+                                Button::new("refresh-matrix-devices")
+                                    .label(if matches!(self.state, DeviceList::Failed(_)) {
+                                        "Retry"
+                                    } else {
+                                        "Refresh"
+                                    })
+                                    .disabled(matches!(self.state, DeviceList::Loading))
+                                    .on_click(cx.listener(|form, _, window, cx| {
+                                        form.load(window, cx);
+                                        form.done_focus.focus(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("close-matrix-devices")
+                                    .primary()
+                                    .label("Done")
+                                    .track_focus(&self.done_focus)
+                                    .on_click(cx.listener(|form, _, window, cx| {
+                                        form.clear(cx);
+                                        window.close_dialog(cx);
+                                    })),
+                            ),
                     )
-                    .child(
-                        Button::new("close-matrix-devices")
-                            .primary()
-                            .label("Done")
-                            .track_focus(&self.done_focus)
-                            .on_click(cx.listener(|form, _, window, cx| {
-                                form.clear();
-                                window.close_dialog(cx);
-                            })),
-                    ),
-            )
+            })
     }
 }
 
-fn device_row(index: usize, device: &AccountDevice, palette: color::Palette) -> impl IntoElement {
+fn device_row(
+    index: usize,
+    device: &AccountDevice,
+    palette: color::Palette,
+    verify: Option<Button>,
+) -> impl IntoElement {
     let verification = match device.verification() {
         DeviceVerification::Verified => "Verified",
         DeviceVerification::Unverified => "Unverified",
@@ -295,7 +366,8 @@ fn device_row(index: usize, device: &AccountDevice, palette: color::Palette) -> 
                         .text_size(px(typography::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("This device")
-                })),
+                }))
+                .children(verify.map(|button| button.flex_shrink_0())),
         )
         .child(
             div()
