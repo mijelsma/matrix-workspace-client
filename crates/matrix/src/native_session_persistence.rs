@@ -38,6 +38,8 @@ pub(crate) struct NativeSessionPersistence {
 
 impl NativeSessionPersistence {
     pub(crate) fn system() -> Option<Self> {
+        // This predates the Summit name and is part of the persisted
+        // identity. Renaming it would hide saved sessions and drafts.
         let project_dirs =
             ProjectDirs::from("com", "Jelsma Development", "Matrix Workspace Client")?;
         Some(Self::new(

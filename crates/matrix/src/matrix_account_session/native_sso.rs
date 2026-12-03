@@ -17,8 +17,8 @@ use super::{
 
 const CALLBACK_PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8"><meta name="referrer" content="no-referrer">
-<title>Matrix Workspace Client</title>
-<p>Return to Matrix Workspace Client to finish signing in.</p>
+<title>Summit</title>
+<p>Return to Summit to finish signing in.</p>
 <script>history.replaceState(null,"","/");</script>"#;
 
 impl SsoAuthenticator for MatrixAccountSession {

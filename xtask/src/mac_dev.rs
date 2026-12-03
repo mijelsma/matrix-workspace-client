@@ -10,11 +10,12 @@ use serde_json::Value;
 
 use crate::{
     CheckError, cargo,
-    package::{EXECUTABLE, MacBundleSigning, PACKAGE, assemble_mac_bundle, package_version},
+    package::{
+        DISPLAY_NAME, EXECUTABLE, MacBundleSigning, PACKAGE, assemble_mac_bundle, package_version,
+    },
     repository_root,
 };
 
-const BUNDLE: &str = "Summit.app";
 const USAGE: &str = "usage: cargo xtask mac-dev --sign <Apple signing identity>";
 
 pub(super) fn run(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
@@ -35,17 +36,19 @@ pub(super) fn run(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Erro
 
     let executable = build_executable(&repository)?;
     let stage = tempfile::tempdir_in(&destination)?;
-    let bundle = stage.path().join(BUNDLE);
+    let bundle_name = format!("{DISPLAY_NAME}.app");
+    let bundle = stage.path().join(&bundle_name);
     let executable_directory = bundle.join("Contents/MacOS");
     fs::create_dir_all(&executable_directory)?;
     fs::copy(executable, executable_directory.join(EXECUTABLE))?;
     assemble_mac_bundle(
+        &repository,
         &bundle,
         &package_version(&repository)?,
         MacBundleSigning::Development(&identity),
     )?;
 
-    let installed = destination.join(BUNDLE);
+    let installed = destination.join(bundle_name);
     replace_bundle(&bundle, &installed, stage)?;
     println!("{}", installed.display());
     Ok(())
@@ -159,11 +162,12 @@ mod tests {
     #[test]
     fn restores_previous_bundle_when_installation_fails() {
         let destination = tempfile::tempdir().unwrap();
-        let installed = destination.path().join(BUNDLE);
+        let bundle_name = format!("{DISPLAY_NAME}.app");
+        let installed = destination.path().join(&bundle_name);
         fs::create_dir(&installed).unwrap();
         fs::write(installed.join("previous-build"), []).unwrap();
         let stage = tempfile::tempdir_in(destination.path()).unwrap();
-        let missing = stage.path().join(BUNDLE);
+        let missing = stage.path().join(bundle_name);
         assert!(replace_bundle(&missing, &installed, stage).is_err());
         assert!(installed.join("previous-build").is_file());
     }

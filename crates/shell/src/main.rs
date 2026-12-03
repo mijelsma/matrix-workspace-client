@@ -258,17 +258,16 @@ impl LaunchOptions {
         };
 
         #[cfg(target_os = "macos")]
-        let options = if self.mode != RunMode::Gallery {
-            let mut options = gpui_kit::component::TitleBar::window_options();
-            if let Some(titlebar) = &mut options.titlebar {
-                titlebar.title = Some("Summit".into());
-            }
-            options
+        let mut options = if self.mode != RunMode::Gallery {
+            gpui_kit::component::TitleBar::window_options()
         } else {
             WindowOptions::default()
         };
         #[cfg(not(target_os = "macos"))]
-        let options = WindowOptions::default();
+        let mut options = WindowOptions::default();
+        if let Some(titlebar) = &mut options.titlebar {
+            titlebar.title = Some("Summit".into());
+        }
 
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {

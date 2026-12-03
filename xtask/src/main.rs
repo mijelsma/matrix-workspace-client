@@ -1,4 +1,5 @@
 mod mac_dev;
+mod mac_icon;
 mod mac_release_configuration;
 mod package;
 

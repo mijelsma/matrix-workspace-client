@@ -92,6 +92,8 @@ pub struct MatrixAccountSession {
     persistence: Option<PlatformSessionPersistence>,
 }
 
+const DEVICE_DISPLAY_NAME: &str = "Summit";
+
 impl Default for MatrixAccountSession {
     fn default() -> Self {
         Self {
@@ -113,7 +115,7 @@ impl PasswordAuthenticator for MatrixAccountSession {
             transient_client
                 .matrix_auth()
                 .login_username(username, &password)
-                .initial_device_display_name("Matrix Workspace Client")
+                .initial_device_display_name(DEVICE_DISPLAY_NAME)
                 .request_refresh_token()
                 .send()
                 .await
@@ -1302,6 +1304,7 @@ mod tests {
             .and(wiremock::matchers::body_partial_json(serde_json::json!({
                 "type": "m.login.token",
                 "token": "synthetic-once",
+                "initial_device_display_name": "Summit",
             })))
             .respond_with(
                 ResponseTemplate::new(200).set_body_raw(successful_login(), "application/json"),
@@ -1353,10 +1356,7 @@ mod tests {
                     .read_to_end(&mut response)
                     .await
                     .expect("read callback page");
-                assert!(
-                    String::from_utf8_lossy(&response)
-                        .contains("Return to Matrix Workspace Client")
-                );
+                assert!(String::from_utf8_lossy(&response).contains("Return to Summit"));
             }));
             Ok(())
         });

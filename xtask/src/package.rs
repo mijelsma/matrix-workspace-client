@@ -10,12 +10,15 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    CheckError, cargo, mac_release_configuration::MacReleaseConfiguration, repository_root,
+    CheckError, cargo,
+    mac_icon::{MAC_ICON_NAME, write_mac_icon},
+    mac_release_configuration::MacReleaseConfiguration,
+    repository_root,
 };
 
 pub(super) const PACKAGE: &str = "matrix-workspace-shell";
 pub(super) const EXECUTABLE: &str = "matrix-workspace-client";
-const DISPLAY_NAME: &str = "Matrix Workspace Client";
+pub(super) const DISPLAY_NAME: &str = "Summit";
 const BUNDLE_ID: &str = "com.jelsmadevelopment.matrix-workspace-client";
 const SPARKLE_SHA256: &str = "c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c";
 const PACKAGE_USAGE: &str = "usage: cargo xtask package [--release-config <file>]";
@@ -63,7 +66,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let signing = release
         .as_ref()
         .map_or(MacBundleSigning::AdHoc, MacBundleSigning::Release);
-    assemble_mac_bundle(&bundle, &version, signing)?;
+    assemble_mac_bundle(source.path(), &bundle, &version, signing)?;
     fs::copy(source.path().join("LICENSE"), payload.join("LICENSE"))?;
     fs::copy(
         source
@@ -207,21 +210,19 @@ pub(super) fn package_version(source: &Path) -> Result<String, Box<dyn Error>> {
 }
 
 pub(super) fn assemble_mac_bundle(
+    source: &Path,
     bundle: &Path,
     version: &str,
     signing: MacBundleSigning<'_>,
 ) -> Result<(), Box<dyn Error>> {
     let contents = bundle.join("Contents");
-    let display_name = if matches!(signing, MacBundleSigning::Development(_)) {
-        "Summit"
-    } else {
-        DISPLAY_NAME
-    };
+    write_mac_icon(&source.join("web/summit.svg"), &contents)?;
     let mut info = json!({
         "CFBundleExecutable": EXECUTABLE,
         "CFBundleIdentifier": BUNDLE_ID,
-        "CFBundleName": display_name,
-        "CFBundleDisplayName": display_name,
+        "CFBundleName": DISPLAY_NAME,
+        "CFBundleDisplayName": DISPLAY_NAME,
+        "CFBundleIconFile": MAC_ICON_NAME,
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version.split(['-', '+']).next().unwrap_or(version),
         "CFBundleVersion": version,
@@ -342,7 +343,7 @@ fn checksum(archive: &Path) -> Result<String, Box<dyn Error>> {
     }
 }
 
-fn run_command(label: &str, command: &mut Command) -> Result<(), Box<dyn Error>> {
+pub(super) fn run_command(label: &str, command: &mut Command) -> Result<(), Box<dyn Error>> {
     println!("running {label}");
     let status = command.status()?;
     if !status.success() {

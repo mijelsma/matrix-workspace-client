@@ -5,7 +5,7 @@ use matrix_workspace_core::{AuthenticatedAccount, SsoSignInError};
 use url::form_urlencoded;
 use zeroize::Zeroizing;
 
-use super::MatrixAccountSession;
+use super::{DEVICE_DISPLAY_NAME, MatrixAccountSession};
 
 pub(super) const CALLBACK_LIFETIME: Duration = Duration::from_secs(300);
 
@@ -46,7 +46,7 @@ pub(super) async fn exchange_callback(
     client
         .matrix_auth()
         .login_token(&token)
-        .initial_device_display_name("Matrix Workspace Client")
+        .initial_device_display_name(DEVICE_DISPLAY_NAME)
         .request_refresh_token()
         .send()
         .await
