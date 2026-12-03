@@ -1,3 +1,4 @@
+mod account_directory;
 mod appearance_preference;
 mod appearance_preference_store;
 mod authenticated_account;
@@ -31,6 +32,7 @@ mod sso_sign_in_error;
 mod sso_sign_in_outcome;
 mod workspace;
 
+pub use account_directory::{AccountActivationFuture, AccountDirectory, SavedAccountsFuture};
 pub use appearance_preference::AppearancePreference;
 pub use appearance_preference_store::{
     AppearancePreferenceStore, AppearanceStorageFuture, AppearanceStorageUnavailable,

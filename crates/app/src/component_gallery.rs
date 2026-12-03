@@ -154,6 +154,7 @@ impl Render for ComponentGallery {
                         AccountSessionPanelConfig {
                             state: AccountSessionState::Authenticated(AuthenticatedAccount::new(
                                 "@alex:example.org".into(),
+                                "https://matrix.example.org/".into(),
                             )),
                             local_data_state: LocalMatrixDataState::Absent,
                             password_sign_in_available: true,

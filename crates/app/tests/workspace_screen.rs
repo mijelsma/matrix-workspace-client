@@ -2629,7 +2629,10 @@ fn recording_authenticator(
 }
 
 fn authenticated_account() -> AuthenticatedAccount {
-    AuthenticatedAccount::new("@alice:example.org".into())
+    AuthenticatedAccount::new(
+        "@alice:example.org".into(),
+        "https://matrix.example.org/".into(),
+    )
 }
 
 fn discovery_result() -> HomeserverDiscoveryResult {

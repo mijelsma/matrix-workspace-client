@@ -1,4 +1,5 @@
 use matrix_sdk::authentication::{SessionTokens, matrix::MatrixSession};
+use matrix_workspace_core::AuthenticatedAccount;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize as _;
 
@@ -59,6 +60,13 @@ impl SessionRecord {
 
     pub(crate) fn session(&self) -> &MatrixSession {
         &self.session
+    }
+
+    pub(crate) fn account(&self) -> AuthenticatedAccount {
+        AuthenticatedAccount::new(
+            self.session.meta.user_id.to_string(),
+            self.homeserver.clone(),
+        )
     }
 
     pub(crate) fn is_valid(&self) -> bool {

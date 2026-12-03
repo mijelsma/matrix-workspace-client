@@ -1,32 +1,28 @@
 use std::{future::Future, pin::Pin, rc::Rc};
 
-use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_workspace_core::AuthenticatedAccount;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
+    session_catalog::SessionCatalog,
+    session_credential_storage::SessionCredentialStorage,
+    session_persistence_error::SessionPersistenceError,
     session_record::SessionRecord,
     session_store_identity::{is_sha256_id, is_store_id},
 };
 
 const STORE_LOCATOR_VERSION: u8 = 1;
-const SESSION_STORAGE_KEY: &str = "matrix-workspace-client.session.v1";
 const STORE_LOCATOR_STORAGE_KEY: &str = "matrix-workspace-client.retained-store.v1";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum BrowserSessionPersistenceError {
-    Unavailable,
-    Corrupt,
-}
-
 trait BrowserSessionStorage {
-    fn load(&self, key: &str) -> Result<Option<String>, BrowserSessionPersistenceError>;
-    fn save(&self, key: &str, value: &str) -> Result<(), BrowserSessionPersistenceError>;
-    fn remove(&self, key: &str) -> Result<(), BrowserSessionPersistenceError>;
+    fn load(&self, key: &str) -> Result<Option<String>, SessionPersistenceError>;
+    fn save(&self, key: &str, value: &str) -> Result<(), SessionPersistenceError>;
+    fn remove(&self, key: &str) -> Result<(), SessionPersistenceError>;
 }
 
 type BrowserDatabaseDeletionFuture =
-    Pin<Box<dyn Future<Output = Result<(), BrowserSessionPersistenceError>>>>;
+    Pin<Box<dyn Future<Output = Result<(), SessionPersistenceError>>>>;
 
 trait BrowserDatabaseDeleter {
     fn delete(&self, name: String) -> BrowserDatabaseDeletionFuture;
@@ -40,16 +36,16 @@ pub(crate) struct BrowserSessionPersistence {
 
 impl BrowserSessionPersistence {
     #[cfg(target_family = "wasm")]
-    pub(crate) fn system() -> Result<Self, BrowserSessionPersistenceError> {
-        let window = web_sys::window().ok_or(BrowserSessionPersistenceError::Unavailable)?;
+    pub(crate) fn system() -> Result<Self, SessionPersistenceError> {
+        let window = web_sys::window().ok_or(SessionPersistenceError::Unavailable)?;
         let storage = window
             .local_storage()
-            .map_err(|_| BrowserSessionPersistenceError::Unavailable)?
-            .ok_or(BrowserSessionPersistenceError::Unavailable)?;
+            .map_err(|_| SessionPersistenceError::Unavailable)?
+            .ok_or(SessionPersistenceError::Unavailable)?;
         let database_factory = window
             .indexed_db()
-            .map_err(|_| BrowserSessionPersistenceError::Unavailable)?
-            .ok_or(BrowserSessionPersistenceError::Unavailable)?;
+            .map_err(|_| SessionPersistenceError::Unavailable)?
+            .ok_or(SessionPersistenceError::Unavailable)?;
         Ok(Self::new(
             Rc::new(OriginSessionStorage(storage)),
             Rc::new(OriginDatabaseDeleter(database_factory)),
@@ -66,66 +62,74 @@ impl BrowserSessionPersistence {
         }
     }
 
+    pub(crate) async fn load(&self) -> Result<Option<SessionRecord>, SessionPersistenceError> {
+        SessionCatalog::new(self).active()
+    }
+
+    pub(crate) async fn find(
+        &self,
+        account_id: String,
+    ) -> Result<Option<SessionRecord>, SessionPersistenceError> {
+        SessionCatalog::new(self).find(&account_id)
+    }
+
+    pub(crate) async fn accounts(
+        &self,
+    ) -> Result<Vec<AuthenticatedAccount>, SessionPersistenceError> {
+        SessionCatalog::new(self).accounts()
+    }
+
+    pub(crate) async fn select(&self, account_id: String) -> Result<(), SessionPersistenceError> {
+        SessionCatalog::new(self).select(&account_id)
+    }
+
     pub(crate) fn load_credentials(
         &self,
-    ) -> Result<Option<SessionRecord>, BrowserSessionPersistenceError> {
-        let Some(serialized) = self.storage.load(SESSION_STORAGE_KEY)? else {
-            return Ok(None);
-        };
-        let serialized = Zeroizing::new(serialized);
-        let record: SessionRecord = serde_json::from_str(&serialized)
-            .map_err(|_| BrowserSessionPersistenceError::Corrupt)?;
-        if !record.is_valid() {
-            return Err(BrowserSessionPersistenceError::Corrupt);
-        }
-        Ok(Some(record))
+        account_id: &str,
+    ) -> Result<Option<SessionRecord>, SessionPersistenceError> {
+        SessionCatalog::new(self).load_credentials(account_id)
     }
 
-    pub(crate) fn save(
+    pub(crate) async fn save(
         &self,
-        record: &SessionRecord,
-    ) -> Result<(), BrowserSessionPersistenceError> {
-        let serialized = Zeroizing::new(
-            serde_json::to_string(record).map_err(|_| BrowserSessionPersistenceError::Corrupt)?,
-        );
-        self.storage.save(SESSION_STORAGE_KEY, &serialized)
+        record: SessionRecord,
+    ) -> Result<SessionRecord, SessionPersistenceError> {
+        SessionCatalog::new(self).save_and_select(&record)?;
+        Ok(record)
     }
 
-    pub(crate) fn remove_credentials(&self) -> Result<(), BrowserSessionPersistenceError> {
-        self.storage.remove(SESSION_STORAGE_KEY)
+    pub(crate) async fn remove_credentials(
+        &self,
+        account_id: String,
+    ) -> Result<(), SessionPersistenceError> {
+        SessionCatalog::new(self).remove(&account_id)
     }
 
     pub(crate) fn update_credentials(
         &self,
+        account_id: &str,
         update: impl FnOnce(&mut SessionRecord) -> bool,
-    ) -> Result<bool, BrowserSessionPersistenceError> {
-        let Some(mut record) = self.load_credentials()? else {
-            return Ok(false);
-        };
-        if !update(&mut record) {
-            return Ok(false);
-        }
-        self.save(&record)?;
-        Ok(true)
+    ) -> Result<bool, SessionPersistenceError> {
+        SessionCatalog::new(self).update_credentials(account_id, update)
     }
 
     pub(crate) fn retain_store(
         &self,
         record: &SessionRecord,
-    ) -> Result<(), BrowserSessionPersistenceError> {
+    ) -> Result<(), SessionPersistenceError> {
         if !record.is_valid() {
-            return Err(BrowserSessionPersistenceError::Corrupt);
+            return Err(SessionPersistenceError::Corrupt);
         }
         let serialized = serde_json::to_string(&BrowserStoreLocator::from(record))
-            .map_err(|_| BrowserSessionPersistenceError::Corrupt)?;
+            .map_err(|_| SessionPersistenceError::Corrupt)?;
         self.storage.save(STORE_LOCATOR_STORAGE_KEY, &serialized)
     }
 
-    pub(crate) fn local_store_status(&self) -> Result<bool, BrowserSessionPersistenceError> {
+    pub(crate) fn local_store_status(&self) -> Result<bool, SessionPersistenceError> {
         self.load_store_locator().map(|locator| locator.is_some())
     }
 
-    pub(crate) async fn remove_local_store(&self) -> Result<(), BrowserSessionPersistenceError> {
+    pub(crate) async fn remove_local_store(&self) -> Result<(), SessionPersistenceError> {
         let Some(locator) = self.load_store_locator()? else {
             return Ok(());
         };
@@ -135,27 +139,36 @@ impl BrowserSessionPersistence {
         self.storage.remove(STORE_LOCATOR_STORAGE_KEY)
     }
 
-    fn load_store_locator(
-        &self,
-    ) -> Result<Option<BrowserStoreLocator>, BrowserSessionPersistenceError> {
+    fn load_store_locator(&self) -> Result<Option<BrowserStoreLocator>, SessionPersistenceError> {
         let Some(serialized) = self.storage.load(STORE_LOCATOR_STORAGE_KEY)? else {
             return Ok(None);
         };
-        let locator: BrowserStoreLocator = serde_json::from_str(&serialized)
-            .map_err(|_| BrowserSessionPersistenceError::Corrupt)?;
+        let locator: BrowserStoreLocator =
+            serde_json::from_str(&serialized).map_err(|_| SessionPersistenceError::Corrupt)?;
         locator.validate()?;
         Ok(Some(locator))
     }
+}
 
-    pub(crate) fn record_for(
-        &self,
-        homeserver: String,
-        session: MatrixSession,
-        existing: Option<SessionRecord>,
-    ) -> Result<SessionRecord, BrowserSessionPersistenceError> {
-        SessionRecord::for_account(homeserver, session, existing)
-            .map_err(|_| BrowserSessionPersistenceError::Unavailable)
+impl SessionCredentialStorage for BrowserSessionPersistence {
+    fn read(&self, key: &str) -> Result<Option<Zeroizing<Vec<u8>>>, SessionPersistenceError> {
+        self.storage
+            .load(&browser_key(key))
+            .map(|item| item.map(|value| Zeroizing::new(value.into_bytes())))
     }
+
+    fn write(&self, key: &str, bytes: &[u8]) -> Result<(), SessionPersistenceError> {
+        let value = std::str::from_utf8(bytes).map_err(|_| SessionPersistenceError::Corrupt)?;
+        self.storage.save(&browser_key(key), value)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SessionPersistenceError> {
+        self.storage.remove(&browser_key(key))
+    }
+}
+
+fn browser_key(key: &str) -> String {
+    format!("matrix-workspace-client.{key}")
 }
 
 #[derive(Deserialize, Serialize)]
@@ -166,18 +179,18 @@ struct BrowserStoreLocator {
 }
 
 impl BrowserStoreLocator {
-    fn validate(&self) -> Result<(), BrowserSessionPersistenceError> {
+    fn validate(&self) -> Result<(), SessionPersistenceError> {
         if self.version == STORE_LOCATOR_VERSION
             && is_sha256_id(&self.account_id)
             && is_store_id(&self.store_id, &self.account_id)
         {
             Ok(())
         } else {
-            Err(BrowserSessionPersistenceError::Corrupt)
+            Err(SessionPersistenceError::Corrupt)
         }
     }
 
-    fn database_names(&self) -> Result<[String; 6], BrowserSessionPersistenceError> {
+    fn database_names(&self) -> Result<[String; 6], SessionPersistenceError> {
         self.validate()?;
         // Matrix SDK 0.20 has no public production deletion API. Keep its exact
         // IndexedDB naming scheme centralized here and reverify it on SDK updates.
@@ -237,7 +250,7 @@ impl BrowserDatabaseDeleter for OriginDatabaseDeleter {
         Box::pin(async move {
             let request = factory
                 .delete_database(&name)
-                .map_err(|_| BrowserSessionPersistenceError::Unavailable)?;
+                .map_err(|_| SessionPersistenceError::Unavailable)?;
             let (sender, receiver) = oneshot::channel();
             let sender = Rc::new(RefCell::new(Some(sender)));
 
@@ -250,7 +263,7 @@ impl BrowserDatabaseDeleter for OriginDatabaseDeleter {
             let error_sender = sender;
             let on_error = Closure::<dyn FnMut()>::new(move || {
                 if let Some(sender) = error_sender.borrow_mut().take() {
-                    let _ = sender.send(Err(BrowserSessionPersistenceError::Unavailable));
+                    let _ = sender.send(Err(SessionPersistenceError::Unavailable));
                 }
             });
             // A blocked request is still live and cannot be cancelled. Waiting
@@ -269,7 +282,7 @@ impl BrowserDatabaseDeleter for OriginDatabaseDeleter {
             };
             receiver
                 .await
-                .map_err(|_| BrowserSessionPersistenceError::Unavailable)?
+                .map_err(|_| SessionPersistenceError::Unavailable)?
         })
     }
 }
@@ -279,22 +292,22 @@ struct OriginSessionStorage(web_sys::Storage);
 
 #[cfg(target_family = "wasm")]
 impl BrowserSessionStorage for OriginSessionStorage {
-    fn load(&self, key: &str) -> Result<Option<String>, BrowserSessionPersistenceError> {
+    fn load(&self, key: &str) -> Result<Option<String>, SessionPersistenceError> {
         self.0
             .get_item(key)
-            .map_err(|_| BrowserSessionPersistenceError::Unavailable)
+            .map_err(|_| SessionPersistenceError::Unavailable)
     }
 
-    fn save(&self, key: &str, value: &str) -> Result<(), BrowserSessionPersistenceError> {
+    fn save(&self, key: &str, value: &str) -> Result<(), SessionPersistenceError> {
         self.0
             .set_item(key, value)
-            .map_err(|_| BrowserSessionPersistenceError::Unavailable)
+            .map_err(|_| SessionPersistenceError::Unavailable)
     }
 
-    fn remove(&self, key: &str) -> Result<(), BrowserSessionPersistenceError> {
+    fn remove(&self, key: &str) -> Result<(), SessionPersistenceError> {
         self.0
             .remove_item(key)
-            .map_err(|_| BrowserSessionPersistenceError::Unavailable)
+            .map_err(|_| SessionPersistenceError::Unavailable)
     }
 }
 
@@ -302,35 +315,36 @@ impl BrowserSessionStorage for OriginSessionStorage {
 mod tests {
     use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-    use matrix_sdk::{SessionMeta, SessionTokens};
+    use matrix_sdk::{SessionMeta, SessionTokens, authentication::matrix::MatrixSession};
 
     use super::*;
+    use crate::session_credential_storage::{LEGACY_SESSION_KEY, SESSION_INDEX_KEY};
 
-    #[test]
-    fn persists_and_reuses_one_accounts_store() {
+    #[tokio::test]
+    async fn persists_and_reuses_one_accounts_store() {
         let storage = Rc::new(MemoryStorage::default());
         let persistence =
             BrowserSessionPersistence::new(storage, Rc::new(MemoryDatabaseDeleter::default()));
-        let first = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                None,
-            )
-            .expect("create browser record");
+        let first = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            None,
+        )
+        .expect("create browser record");
         let first_store = first.store_id().to_owned();
-        persistence.save(&first).expect("save browser record");
+        let first_id = first.account_id().to_owned();
+        persistence.save(first).await.expect("save browser record");
         let loaded = persistence
-            .load_credentials()
+            .find(first_id.clone())
+            .await
             .expect("load browser record")
             .expect("saved browser record should exist");
-        let updated = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                Some(loaded),
-            )
-            .expect("update browser record");
+        let updated = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            Some(loaded),
+        )
+        .expect("update browser record");
 
         assert_eq!(updated.store_id(), first_store);
         assert_eq!(updated.homeserver(), "https://matrix.example.org");
@@ -345,7 +359,7 @@ mod tests {
         };
         assert!(
             persistence
-                .update_credentials(|current| {
+                .update_credentials(&first_id, |current| {
                     if current.store_id() != first_store {
                         return false;
                     }
@@ -354,52 +368,150 @@ mod tests {
                 })
                 .unwrap()
         );
-        let record = persistence.load_credentials().unwrap().unwrap();
+        let record = persistence.load_credentials(&first_id).unwrap().unwrap();
         assert_eq!(record.store_id(), first_store);
         assert!(record.session().tokens == rolled);
         persistence
-            .remove_credentials()
+            .remove_credentials(first_id.clone())
+            .await
             .expect("remove browser credentials");
         assert!(
             !persistence
-                .update_credentials(|_| panic!("missing credentials cannot be updated"))
+                .update_credentials(&first_id, |_| panic!(
+                    "missing credentials cannot be updated"
+                ))
                 .unwrap()
         );
         assert!(
             persistence
-                .load_credentials()
+                .load()
+                .await
                 .expect("storage remains available")
                 .is_none()
         );
     }
 
-    #[test]
-    fn separates_a_replacement_account_store() {
+    #[tokio::test]
+    async fn accounts_stay_isolated_even_with_the_same_matrix_id() {
         let persistence = BrowserSessionPersistence::new(
             Rc::new(MemoryStorage::default()),
             Rc::new(MemoryDatabaseDeleter::default()),
         );
+        let user = "@alice:example.org";
         let first = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                None,
+            .save(
+                SessionRecord::for_account(
+                    "https://matrix.example.org/".into(),
+                    session(user, "ALICEDEVICE"),
+                    None,
+                )
+                .unwrap(),
             )
-            .expect("create first browser record");
-        let first_store = first.store_id().to_owned();
-        let replacement = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@bob:example.org", "BOBDEVICE"),
-                Some(first),
+            .await
+            .unwrap();
+        let other = persistence
+            .save(
+                SessionRecord::for_account(
+                    "https://matrix.other.org/".into(),
+                    session(user, "OTHERDEVICE"),
+                    None,
+                )
+                .unwrap(),
             )
-            .expect("create replacement browser record");
+            .await
+            .unwrap();
 
-        assert_ne!(replacement.store_id(), first_store);
+        assert_ne!(other.store_id(), first.store_id());
+        assert_eq!(
+            persistence.load().await.unwrap().unwrap().account(),
+            other.account()
+        );
+        assert_eq!(
+            persistence.accounts().await.unwrap(),
+            vec![first.account(), other.account()]
+        );
+        persistence.select(first.account_id().into()).await.unwrap();
+        persistence
+            .remove_credentials(other.account_id().into())
+            .await
+            .unwrap();
+        assert_eq!(
+            persistence.load().await.unwrap().unwrap().account(),
+            first.account()
+        );
     }
 
-    #[test]
-    fn reports_missing_corrupt_and_unavailable_storage_safely() {
+    #[tokio::test]
+    async fn a_failed_index_write_keeps_the_existing_account_selected() {
+        let storage = Rc::new(MemoryStorage::default());
+        let persistence = BrowserSessionPersistence::new(
+            storage.clone(),
+            Rc::new(MemoryDatabaseDeleter::default()),
+        );
+        let first = persistence
+            .save(
+                SessionRecord::for_account(
+                    "https://matrix.example.org/".into(),
+                    session("@alice:example.org", "ALICEDEVICE"),
+                    None,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let second = SessionRecord::for_account(
+            "https://matrix.other.org/".into(),
+            session("@bob:example.org", "BOBDEVICE"),
+            None,
+        )
+        .unwrap();
+        let second_id = second.account_id().to_owned();
+
+        *storage.fail_write_at.borrow_mut() = Some(browser_key(SESSION_INDEX_KEY));
+        assert!(matches!(
+            persistence.save(second).await,
+            Err(SessionPersistenceError::Unavailable)
+        ));
+        assert!(persistence.load_credentials(&second_id).unwrap().is_none());
+        assert_eq!(
+            persistence.load().await.unwrap().unwrap().account(),
+            first.account()
+        );
+        assert_eq!(persistence.accounts().await.unwrap(), vec![first.account()]);
+    }
+
+    #[tokio::test]
+    async fn resumes_an_interrupted_legacy_migration() {
+        let storage = Rc::new(MemoryStorage::default());
+        let persistence = BrowserSessionPersistence::new(
+            storage.clone(),
+            Rc::new(MemoryDatabaseDeleter::default()),
+        );
+        let legacy = SessionRecord::for_account(
+            "https://matrix.example.org/".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            None,
+        )
+        .unwrap();
+        let legacy_key = browser_key(LEGACY_SESSION_KEY);
+        let serialized = Zeroizing::new(serde_json::to_string(&legacy).unwrap());
+        storage.save(&legacy_key, &serialized).unwrap();
+        *storage.fail_remove_at.borrow_mut() = Some(legacy_key.clone());
+
+        assert!(matches!(
+            persistence.load().await,
+            Err(SessionPersistenceError::Unavailable)
+        ));
+        let migrated = persistence.load().await.unwrap().unwrap();
+        assert_eq!(migrated.account(), legacy.account());
+        assert_eq!(migrated.store_id(), legacy.store_id());
+        assert_eq!(migrated.session().meta, legacy.session().meta);
+        assert!(migrated.store_passphrase() == legacy.store_passphrase());
+        assert!(storage.load(&legacy_key).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn reports_missing_corrupt_and_unavailable_storage_safely() {
         let storage = Rc::new(MemoryStorage::default());
         let persistence = BrowserSessionPersistence::new(
             storage.clone(),
@@ -407,17 +519,18 @@ mod tests {
         );
         assert!(
             persistence
-                .load_credentials()
+                .load()
+                .await
                 .expect("empty storage is available")
                 .is_none()
         );
 
         storage
-            .save(SESSION_STORAGE_KEY, "not a session record")
+            .save(&browser_key(LEGACY_SESSION_KEY), "not a session record")
             .expect("write corrupt session record");
         assert!(matches!(
-            persistence.load_credentials(),
-            Err(BrowserSessionPersistenceError::Corrupt)
+            persistence.load().await,
+            Err(SessionPersistenceError::Corrupt)
         ));
 
         let unavailable = BrowserSessionPersistence::new(
@@ -425,29 +538,35 @@ mod tests {
             Rc::new(MemoryDatabaseDeleter::default()),
         );
         assert!(matches!(
-            unavailable.load_credentials(),
-            Err(BrowserSessionPersistenceError::Unavailable)
+            unavailable.load().await,
+            Err(SessionPersistenceError::Unavailable)
         ));
     }
 
-    #[test]
-    fn rejects_a_store_identity_for_another_session() {
+    #[tokio::test]
+    async fn rejects_a_store_identity_for_another_session() {
         let storage = Rc::new(MemoryStorage::default());
-        let persistence =
-            BrowserSessionPersistence::new(storage, Rc::new(MemoryDatabaseDeleter::default()));
-        let mut record = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                None,
-            )
-            .expect("create browser record");
+        let persistence = BrowserSessionPersistence::new(
+            storage.clone(),
+            Rc::new(MemoryDatabaseDeleter::default()),
+        );
+        let mut record = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            None,
+        )
+        .expect("create browser record");
         record.replace_session(session("@bob:example.org", "BOBDEVICE"));
-        persistence.save(&record).expect("serialize corrupt record");
+        storage
+            .save(
+                &browser_key(LEGACY_SESSION_KEY),
+                &serde_json::to_string(&record).unwrap(),
+            )
+            .unwrap();
 
         assert!(matches!(
-            persistence.load_credentials(),
-            Err(BrowserSessionPersistenceError::Corrupt)
+            persistence.load().await,
+            Err(SessionPersistenceError::Corrupt)
         ));
     }
 
@@ -456,13 +575,12 @@ mod tests {
         let storage = Rc::new(MemoryStorage::default());
         let database_deleter = Rc::new(MemoryDatabaseDeleter::default());
         let persistence = BrowserSessionPersistence::new(storage, database_deleter.clone());
-        let record = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                None,
-            )
-            .expect("create browser record");
+        let record = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            None,
+        )
+        .expect("create browser record");
         let expected_names = BrowserStoreLocator::from(&record)
             .database_names()
             .expect("valid SDK database names");
@@ -510,7 +628,7 @@ mod tests {
 
         assert_eq!(
             persistence.remove_local_store().await,
-            Err(BrowserSessionPersistenceError::Corrupt),
+            Err(SessionPersistenceError::Corrupt),
         );
         assert!(database_deleter.deleted.borrow().is_empty());
     }
@@ -520,13 +638,12 @@ mod tests {
         let storage = Rc::new(MemoryStorage::default());
         let database_deleter = Rc::new(MemoryDatabaseDeleter::default());
         let persistence = BrowserSessionPersistence::new(storage, database_deleter.clone());
-        let record = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                None,
-            )
-            .expect("create browser record");
+        let record = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            None,
+        )
+        .expect("create browser record");
         let database_names = BrowserStoreLocator::from(&record)
             .database_names()
             .expect("valid SDK database names");
@@ -539,7 +656,7 @@ mod tests {
 
         assert_eq!(
             persistence.remove_local_store().await,
-            Err(BrowserSessionPersistenceError::Unavailable),
+            Err(SessionPersistenceError::Unavailable),
         );
         assert!(persistence.local_store_status().expect("locator retained"));
         persistence
@@ -562,19 +679,29 @@ mod tests {
     #[derive(Default)]
     struct MemoryStorage {
         values: RefCell<HashMap<String, String>>,
+        fail_write_at: RefCell<Option<String>>,
+        fail_remove_at: RefCell<Option<String>>,
     }
 
     impl BrowserSessionStorage for MemoryStorage {
-        fn load(&self, key: &str) -> Result<Option<String>, BrowserSessionPersistenceError> {
+        fn load(&self, key: &str) -> Result<Option<String>, SessionPersistenceError> {
             Ok(self.values.borrow().get(key).cloned())
         }
 
-        fn save(&self, key: &str, value: &str) -> Result<(), BrowserSessionPersistenceError> {
+        fn save(&self, key: &str, value: &str) -> Result<(), SessionPersistenceError> {
+            if self.fail_write_at.borrow().as_deref() == Some(key) {
+                self.fail_write_at.take();
+                return Err(SessionPersistenceError::Unavailable);
+            }
             self.values.borrow_mut().insert(key.into(), value.into());
             Ok(())
         }
 
-        fn remove(&self, key: &str) -> Result<(), BrowserSessionPersistenceError> {
+        fn remove(&self, key: &str) -> Result<(), SessionPersistenceError> {
+            if self.fail_remove_at.borrow().as_deref() == Some(key) {
+                self.fail_remove_at.take();
+                return Err(SessionPersistenceError::Unavailable);
+            }
             self.values.borrow_mut().remove(key);
             Ok(())
         }
@@ -595,7 +722,7 @@ mod tests {
             }
             Box::pin(async move {
                 if should_fail {
-                    Err(BrowserSessionPersistenceError::Unavailable)
+                    Err(SessionPersistenceError::Unavailable)
                 } else {
                     Ok(())
                 }
@@ -606,16 +733,16 @@ mod tests {
     struct UnavailableStorage;
 
     impl BrowserSessionStorage for UnavailableStorage {
-        fn load(&self, _: &str) -> Result<Option<String>, BrowserSessionPersistenceError> {
-            Err(BrowserSessionPersistenceError::Unavailable)
+        fn load(&self, _: &str) -> Result<Option<String>, SessionPersistenceError> {
+            Err(SessionPersistenceError::Unavailable)
         }
 
-        fn save(&self, _: &str, _: &str) -> Result<(), BrowserSessionPersistenceError> {
-            Err(BrowserSessionPersistenceError::Unavailable)
+        fn save(&self, _: &str, _: &str) -> Result<(), SessionPersistenceError> {
+            Err(SessionPersistenceError::Unavailable)
         }
 
-        fn remove(&self, _: &str) -> Result<(), BrowserSessionPersistenceError> {
-            Err(BrowserSessionPersistenceError::Unavailable)
+        fn remove(&self, _: &str) -> Result<(), SessionPersistenceError> {
+            Err(SessionPersistenceError::Unavailable)
         }
     }
 

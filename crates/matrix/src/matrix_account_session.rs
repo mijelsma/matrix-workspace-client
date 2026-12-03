@@ -12,21 +12,21 @@ use std::sync::Mutex;
 
 use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
-    AuthenticatedAccount, JoinedRoomsError, JoinedRoomsFuture, LocalMatrixData,
-    LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
-    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomHistoryError,
-    RoomHistoryFuture, RoomSyncError, RoomSyncFuture, SendTextError, SendTextFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError,
-    SignOutFuture, SignOutOutcome,
+    AccountActivationFuture, AccountDirectory, AuthenticatedAccount, JoinedRoomsError,
+    JoinedRoomsFuture, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    LocalMatrixDataStatusFuture, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, PasswordSignInRequest, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
+    RoomAccess, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
+    SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
-use crate::{BrowserSessionPersistence, BrowserSessionPersistenceError};
+use crate::BrowserSessionPersistence as PlatformSessionPersistence;
 #[cfg(not(target_family = "wasm"))]
-use crate::{NativeSessionPersistence, NativeSessionPersistenceError};
+use crate::NativeSessionPersistence as PlatformSessionPersistence;
 use crate::{
-    PersistentClientError,
+    PersistentClientError, PersistentMatrixClient,
     homeserver_input::validate_homeserver_input,
     joined_rooms::load_joined_rooms,
     open_persistent_client,
@@ -34,7 +34,10 @@ use crate::{
     room_sync::sync_room_updates,
     sdk_operation::run_sdk_operation,
     send_text::send_text,
+    session_persistence_error::SessionPersistenceError,
+    session_record::SessionRecord,
     session_refresh::{SessionRefresh, session_was_rejected},
+    session_store_identity::account_id,
 };
 
 /// Owns the active Matrix SDK client across authentication and restoration.
@@ -44,10 +47,7 @@ use crate::{
 #[derive(Clone)]
 pub struct MatrixAccountSession {
     authenticated_client: Shared<Mutex<Option<Client>>>,
-    #[cfg(target_family = "wasm")]
-    browser_persistence: Option<BrowserSessionPersistence>,
-    #[cfg(not(target_family = "wasm"))]
-    native_persistence: Option<NativeSessionPersistence>,
+    persistence: Option<PlatformSessionPersistence>,
 }
 
 impl Default for MatrixAccountSession {
@@ -55,9 +55,9 @@ impl Default for MatrixAccountSession {
         Self {
             authenticated_client: Shared::default(),
             #[cfg(target_family = "wasm")]
-            browser_persistence: BrowserSessionPersistence::system().ok(),
+            persistence: PlatformSessionPersistence::system().ok(),
             #[cfg(not(target_family = "wasm"))]
-            native_persistence: NativeSessionPersistence::system(),
+            persistence: PlatformSessionPersistence::system(),
         }
     }
 }
@@ -104,56 +104,19 @@ impl MatrixAccountSession {
             .ok_or(PasswordSignInError::Unexpected)?;
         let homeserver = transient_client.homeserver().to_string();
 
-        #[cfg(target_family = "wasm")]
-        let (persistence, mut record, persistent_client) = {
-            let persistence = self
-                .browser_persistence
-                .as_ref()
-                .ok_or(PasswordSignInError::Unexpected)?;
-            let existing = persistence
-                .load_credentials()
-                .map_err(map_browser_persistence_sign_in_error)?;
-            let record = persistence
-                .record_for(homeserver, session, existing)
-                .map_err(map_browser_persistence_sign_in_error)?;
-            let client = open_persistent_client(
-                record.homeserver(),
-                record.store_id(),
-                Some(record.store_passphrase()),
-            )
+        let persistence = self
+            .persistence
+            .as_ref()
+            .ok_or(PasswordSignInError::Unexpected)?;
+        let existing = persistence
+            .find(account_id(&homeserver, session.meta.user_id.as_str()))
             .await
-            .map_err(map_persistent_sign_in_error)?;
-            (persistence, record, client)
-        };
-
-        #[cfg(not(target_family = "wasm"))]
-        let (persistence, mut record, persistent_client) = {
-            let persistence = self
-                .native_persistence
-                .as_ref()
-                .ok_or(PasswordSignInError::Unexpected)?;
-            let existing = persistence
-                .load()
-                .await
-                .map_err(map_persistence_sign_in_error)?;
-            let record = persistence
-                .record_for(homeserver, session, existing)
-                .await
-                .map_err(map_persistence_sign_in_error)?;
-            let store_path = persistence
-                .store_path(&record)
-                .map_err(map_persistence_sign_in_error)?;
-            let client = open_persistent_client(
-                record.homeserver(),
-                store_path,
-                Some(record.store_passphrase()),
-            )
+            .map_err(map_persistence_sign_in_error)?;
+        let mut record = SessionRecord::for_account(homeserver, session, existing)
+            .map_err(|_| PasswordSignInError::Unexpected)?;
+        let client = open_record(persistence, &record)
             .await
-            .map_err(map_persistent_sign_in_error)?;
-            (persistence, record, client)
-        };
-
-        let client = persistent_client
+            .map_err(map_persistent_sign_in_error)?
             .restore_session(record.session().clone())
             .await
             .map_err(map_login_error)?;
@@ -164,13 +127,8 @@ impl MatrixAccountSession {
                 .session()
                 .ok_or(PasswordSignInError::Unexpected)?,
         );
-        #[cfg(target_family = "wasm")]
-        persistence
-            .save(&record)
-            .map_err(map_browser_persistence_sign_in_error)?;
-        #[cfg(not(target_family = "wasm"))]
-        persistence
-            .save(&record)
+        let record = persistence
+            .save(record)
             .await
             .map_err(map_persistence_sign_in_error)?;
         SessionRefresh::install(&client, persistence, &record)
@@ -181,76 +139,105 @@ impl MatrixAccountSession {
     }
 }
 
+async fn open_record(
+    _persistence: &PlatformSessionPersistence,
+    record: &SessionRecord,
+) -> Result<PersistentMatrixClient, PersistentClientError> {
+    #[cfg(target_family = "wasm")]
+    let store = record.store_id();
+
+    #[cfg(not(target_family = "wasm"))]
+    let store = _persistence
+        .store_path(record)
+        .map_err(|_| PersistentClientError::StoreUnavailable)?;
+
+    open_persistent_client(record.homeserver(), store, Some(record.store_passphrase())).await
+}
+
+async fn restore_record(
+    persistence: &PlatformSessionPersistence,
+    record: &SessionRecord,
+) -> Result<Client, SessionRestoreError> {
+    let persistent_client = open_record(persistence, record)
+        .await
+        .map_err(|_| SessionRestoreError::MatrixStoreUnavailable)?;
+    let refresh = SessionRefresh::install(persistent_client.client(), persistence, record)
+        .map_err(|_| SessionRestoreError::RestoreFailed)?;
+    let client = persistent_client
+        .restore_session(record.session().clone())
+        .await
+        .map_err(|_| SessionRestoreError::RestoreFailed)?;
+    validate_restored_account(&client, record.session().meta.user_id.as_str()).await?;
+    if !refresh.is_persisted(&client) {
+        return Err(SessionRestoreError::CredentialStoreUnavailable);
+    }
+    Ok(client)
+}
+
 impl SessionRestorer for MatrixAccountSession {
     fn restore(&self) -> SessionRestoreFuture {
-        let authenticated_client = self.authenticated_client.clone();
-        #[cfg(target_family = "wasm")]
-        let account_session = self.clone();
-        #[cfg(target_family = "wasm")]
-        let browser_persistence = self.browser_persistence.clone();
-        #[cfg(not(target_family = "wasm"))]
-        let native_persistence = self.native_persistence.clone();
+        let session = self.clone();
         let operation = async move {
             #[cfg(target_family = "wasm")]
-            let (persistence, record, persistent_client) = {
-                if let Some(account) = account_session
-                    .resume_browser_sso()
-                    .await
-                    .map_err(SessionRestoreError::BrowserSignInFailed)?
-                {
-                    return Ok(Some(account));
-                }
-                let persistence =
-                    browser_persistence.ok_or(SessionRestoreError::CredentialStoreUnavailable)?;
-                let Some(record) = persistence
-                    .load_credentials()
-                    .map_err(map_browser_restore_error)?
-                else {
-                    return Ok(None);
-                };
-                let persistent_client = open_persistent_client(
-                    record.homeserver(),
-                    record.store_id(),
-                    Some(record.store_passphrase()),
-                )
+            if let Some(account) = session
+                .resume_browser_sso()
                 .await
-                .map_err(|_| SessionRestoreError::MatrixStoreUnavailable)?;
-                (persistence, record, persistent_client)
-            };
-
-            #[cfg(not(target_family = "wasm"))]
-            let (persistence, record, persistent_client) = {
-                let persistence =
-                    native_persistence.ok_or(SessionRestoreError::CredentialStoreUnavailable)?;
-                let Some(record) = persistence.load().await.map_err(map_restore_error)? else {
-                    return Ok(None);
-                };
-                let store_path = persistence.store_path(&record).map_err(map_restore_error)?;
-                let persistent_client = open_persistent_client(
-                    record.homeserver(),
-                    store_path,
-                    Some(record.store_passphrase()),
-                )
-                .await
-                .map_err(|_| SessionRestoreError::MatrixStoreUnavailable)?;
-                (persistence, record, persistent_client)
-            };
-
-            let refresh =
-                SessionRefresh::install(persistent_client.client(), &persistence, &record)
-                    .map_err(|_| SessionRestoreError::RestoreFailed)?;
-            let client = persistent_client
-                .restore_session(record.session().clone())
-                .await
-                .map_err(|_| SessionRestoreError::RestoreFailed)?;
-            validate_restored_account(&client, record.session().meta.user_id.as_str()).await?;
-            if !refresh.is_persisted(&client) {
-                return Err(SessionRestoreError::CredentialStoreUnavailable);
+                .map_err(SessionRestoreError::BrowserSignInFailed)?
+            {
+                return Ok(Some(account));
             }
+            let persistence = session
+                .persistence
+                .as_ref()
+                .ok_or(SessionRestoreError::CredentialStoreUnavailable)?;
+            let Some(record) = persistence.load().await.map_err(map_restore_error)? else {
+                return Ok(None);
+            };
+            let client = restore_record(persistence, &record).await?;
             let account =
                 authenticated_account(&client).ok_or(SessionRestoreError::RestoreFailed)?;
-            *authenticated_client.lock().expect("active client") = Some(client);
+            *session.authenticated_client.lock().expect("active client") = Some(client);
             Ok(Some(account))
+        };
+        run_sdk_operation(operation, SessionRestoreError::RestoreFailed)
+    }
+}
+
+impl AccountDirectory for MatrixAccountSession {
+    fn saved_accounts(&self) -> SavedAccountsFuture {
+        let persistence = self.persistence.clone();
+        let operation = async move {
+            persistence
+                .ok_or(SessionRestoreError::CredentialStoreUnavailable)?
+                .accounts()
+                .await
+                .map_err(map_restore_error)
+        };
+        run_sdk_operation(operation, SessionRestoreError::CredentialStoreUnavailable)
+    }
+
+    fn activate_account(&self, account: AuthenticatedAccount) -> AccountActivationFuture {
+        let session = self.clone();
+        let operation = async move {
+            let persistence = session
+                .persistence
+                .as_ref()
+                .ok_or(SessionRestoreError::CredentialStoreUnavailable)?;
+            if active_client(&session.authenticated_client, &account).is_some() {
+                return Ok(account);
+            }
+            let key = account_id(account.homeserver(), account.user_id());
+            let record = persistence
+                .find(key.clone())
+                .await
+                .map_err(map_restore_error)?
+                .ok_or(SessionRestoreError::RestoreFailed)?;
+            let client = restore_record(persistence, &record).await?;
+            let account =
+                authenticated_account(&client).ok_or(SessionRestoreError::RestoreFailed)?;
+            persistence.select(key).await.map_err(map_restore_error)?;
+            *session.authenticated_client.lock().expect("active client") = Some(client);
+            Ok(account)
         };
         run_sdk_operation(operation, SessionRestoreError::RestoreFailed)
     }
@@ -310,72 +297,39 @@ impl SessionSignOut for MatrixAccountSession {
             .lock()
             .expect("active client")
             .clone();
-        #[cfg(target_family = "wasm")]
-        let browser_persistence = self.browser_persistence.clone();
-        #[cfg(not(target_family = "wasm"))]
-        let native_persistence = self.native_persistence.clone();
+        let persistence = self.persistence.clone();
         let operation = async move {
             let client = client.ok_or(SignOutError::NoActiveSession)?;
-
+            let account = authenticated_account(&client).ok_or(SignOutError::NoActiveSession)?;
+            let key = account_id(account.homeserver(), account.user_id());
+            let persistence = persistence.ok_or(SignOutError::LocalDataRetentionFailed)?;
+            let record = persistence
+                .find(key.clone())
+                .await
+                .map_err(|_| SignOutError::LocalDataRetentionFailed)?
+                .ok_or(SignOutError::LocalDataRetentionFailed)?;
+            if client.device_id() != Some(record.session().meta.device_id.as_ref()) {
+                return Err(SignOutError::LocalDataRetentionFailed);
+            }
+            let retained = persistence.retain_store(&record);
             #[cfg(not(target_family = "wasm"))]
-            {
-                let persistence = native_persistence
-                    .as_ref()
-                    .ok_or(SignOutError::LocalDataRetentionFailed)?;
-                let record = persistence
-                    .load()
-                    .await
-                    .map_err(|_| SignOutError::LocalDataRetentionFailed)?
-                    .ok_or(SignOutError::LocalDataRetentionFailed)?;
-                if client.user_id() != Some(&record.session().meta.user_id)
-                    || client.homeserver().as_str() != record.homeserver()
-                {
-                    return Err(SignOutError::LocalDataRetentionFailed);
-                }
-                persistence
-                    .retain_store(&record)
-                    .await
-                    .map_err(|_| SignOutError::LocalDataRetentionFailed)?;
-            }
-
-            #[cfg(target_family = "wasm")]
-            {
-                let persistence = browser_persistence
-                    .as_ref()
-                    .ok_or(SignOutError::LocalDataRetentionFailed)?;
-                let record = persistence
-                    .load_credentials()
-                    .map_err(|_| SignOutError::LocalDataRetentionFailed)?
-                    .ok_or(SignOutError::LocalDataRetentionFailed)?;
-                if client.user_id() != Some(record.session().meta.user_id.as_ref())
-                    || client.homeserver().as_str() != record.homeserver()
-                {
-                    return Err(SignOutError::LocalDataRetentionFailed);
-                }
-                persistence
-                    .retain_store(&record)
-                    .map_err(|_| SignOutError::LocalDataRetentionFailed)?;
-            }
+            let retained = retained.await;
+            retained.map_err(|_| SignOutError::LocalDataRetentionFailed)?;
 
             let remote_status = if client.logout().await.is_ok() {
                 RemoteSignOutStatus::Confirmed
             } else {
                 RemoteSignOutStatus::NotConfirmed
             };
-
-            #[cfg(target_family = "wasm")]
-            browser_persistence
-                .ok_or(SignOutError::LocalCredentialRemovalFailed)?
-                .remove_credentials()
-                .map_err(|_| SignOutError::LocalCredentialRemovalFailed)?;
-            #[cfg(not(target_family = "wasm"))]
-            native_persistence
-                .ok_or(SignOutError::LocalCredentialRemovalFailed)?
-                .remove_credentials()
+            persistence
+                .remove_credentials(key)
                 .await
                 .map_err(|_| SignOutError::LocalCredentialRemovalFailed)?;
 
-            *authenticated_client.lock().expect("active client") = None;
+            let mut active = authenticated_client.lock().expect("active client");
+            if active.as_ref().and_then(authenticated_account).as_ref() == Some(&account) {
+                *active = None;
+            }
             Ok(SignOutOutcome::new(remote_status))
         };
         run_sdk_operation(operation, SignOutError::LocalCredentialRemovalFailed)
@@ -384,42 +338,21 @@ impl SessionSignOut for MatrixAccountSession {
 
 impl LocalMatrixData for MatrixAccountSession {
     fn status(&self) -> LocalMatrixDataStatusFuture {
-        #[cfg(target_family = "wasm")]
-        let browser_persistence = self.browser_persistence.clone();
-        #[cfg(not(target_family = "wasm"))]
-        let native_persistence = self.native_persistence.clone();
+        let persistence = self.persistence.clone();
         Box::pin(async move {
-            #[cfg(target_family = "wasm")]
-            {
-                browser_persistence
-                    .ok_or(LocalMatrixDataError::StorageUnavailable)?
-                    .local_store_status()
-                    .map(|available| {
-                        if available {
-                            LocalMatrixDataStatus::Available
-                        } else {
-                            LocalMatrixDataStatus::Absent
-                        }
-                    })
-                    .map_err(map_browser_local_data_error)
-            }
-
+            let persistence = persistence.ok_or(LocalMatrixDataError::StorageUnavailable)?;
+            let status = persistence.local_store_status();
             #[cfg(not(target_family = "wasm"))]
-            {
-                let persistence =
-                    native_persistence.ok_or(LocalMatrixDataError::StorageUnavailable)?;
-                persistence
-                    .local_store_status()
-                    .await
-                    .map(|available| {
-                        if available {
-                            LocalMatrixDataStatus::Available
-                        } else {
-                            LocalMatrixDataStatus::Absent
-                        }
-                    })
-                    .map_err(map_local_data_error)
-            }
+            let status = status.await;
+            status
+                .map(|available| {
+                    if available {
+                        LocalMatrixDataStatus::Available
+                    } else {
+                        LocalMatrixDataStatus::Absent
+                    }
+                })
+                .map_err(map_local_data_error)
         })
     }
 
@@ -429,49 +362,35 @@ impl LocalMatrixData for MatrixAccountSession {
             .lock()
             .expect("active client")
             .is_some();
-        #[cfg(target_family = "wasm")]
-        let browser_persistence = self.browser_persistence.clone();
-        #[cfg(not(target_family = "wasm"))]
-        let native_persistence = self.native_persistence.clone();
+        let persistence = self.persistence.clone();
         Box::pin(async move {
             if has_active_client {
                 return Err(LocalMatrixDataError::ActiveSession);
             }
-
-            #[cfg(target_family = "wasm")]
-            {
-                browser_persistence
-                    .ok_or(LocalMatrixDataError::StorageUnavailable)?
-                    .remove_local_store()
-                    .await
-                    .map_err(map_browser_local_data_error)
-            }
-
-            #[cfg(not(target_family = "wasm"))]
-            {
-                native_persistence
-                    .ok_or(LocalMatrixDataError::StorageUnavailable)?
-                    .remove_local_store()
-                    .await
-                    .map_err(map_local_data_error)
-            }
+            persistence
+                .ok_or(LocalMatrixDataError::StorageUnavailable)?
+                .remove_local_store()
+                .await
+                .map_err(map_local_data_error)
         })
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(test, not(target_family = "wasm")))]
 impl MatrixAccountSession {
-    #[cfg(test)]
-    pub(crate) fn with_native_persistence(native_persistence: NativeSessionPersistence) -> Self {
+    pub(crate) fn with_native_persistence(persistence: PlatformSessionPersistence) -> Self {
         Self {
             authenticated_client: Shared::default(),
-            native_persistence: Some(native_persistence),
+            persistence: Some(persistence),
         }
     }
 }
 
 fn authenticated_account(client: &Client) -> Option<AuthenticatedAccount> {
-    Some(AuthenticatedAccount::new(client.user_id()?.to_string()))
+    Some(AuthenticatedAccount::new(
+        client.user_id()?.to_string(),
+        client.homeserver().to_string(),
+    ))
 }
 
 fn active_client(client: &Mutex<Option<Client>>, account: &AuthenticatedAccount) -> Option<Client> {
@@ -483,6 +402,7 @@ fn active_client(client: &Mutex<Option<Client>>, account: &AuthenticatedAccount)
             client
                 .user_id()
                 .is_some_and(|id| id.as_str() == account.user_id())
+                && client.homeserver().as_str() == account.homeserver()
         })
         .cloned()
 }
@@ -535,55 +455,27 @@ fn map_persistent_sign_in_error(error: PersistentClientError) -> PasswordSignInE
     }
 }
 
-#[cfg(target_family = "wasm")]
-fn map_browser_persistence_sign_in_error(_: BrowserSessionPersistenceError) -> PasswordSignInError {
+fn map_persistence_sign_in_error(_: SessionPersistenceError) -> PasswordSignInError {
     PasswordSignInError::Unexpected
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn map_persistence_sign_in_error(_: NativeSessionPersistenceError) -> PasswordSignInError {
-    PasswordSignInError::Unexpected
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn map_restore_error(error: NativeSessionPersistenceError) -> SessionRestoreError {
+fn map_restore_error(error: SessionPersistenceError) -> SessionRestoreError {
     match error {
-        NativeSessionPersistenceError::Unavailable => {
-            SessionRestoreError::CredentialStoreUnavailable
-        }
-        NativeSessionPersistenceError::Corrupt => SessionRestoreError::CorruptSession,
+        SessionPersistenceError::Unavailable => SessionRestoreError::CredentialStoreUnavailable,
+        SessionPersistenceError::Corrupt => SessionRestoreError::CorruptSession,
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn map_local_data_error(error: NativeSessionPersistenceError) -> LocalMatrixDataError {
+fn map_local_data_error(error: SessionPersistenceError) -> LocalMatrixDataError {
     match error {
-        NativeSessionPersistenceError::Unavailable => LocalMatrixDataError::StorageUnavailable,
-        NativeSessionPersistenceError::Corrupt => LocalMatrixDataError::CorruptRecord,
-    }
-}
-
-#[cfg(target_family = "wasm")]
-fn map_browser_restore_error(error: BrowserSessionPersistenceError) -> SessionRestoreError {
-    match error {
-        BrowserSessionPersistenceError::Unavailable => {
-            SessionRestoreError::CredentialStoreUnavailable
-        }
-        BrowserSessionPersistenceError::Corrupt => SessionRestoreError::CorruptSession,
-    }
-}
-
-#[cfg(target_family = "wasm")]
-fn map_browser_local_data_error(error: BrowserSessionPersistenceError) -> LocalMatrixDataError {
-    match error {
-        BrowserSessionPersistenceError::Unavailable => LocalMatrixDataError::StorageUnavailable,
-        BrowserSessionPersistenceError::Corrupt => LocalMatrixDataError::CorruptRecord,
+        SessionPersistenceError::Unavailable => LocalMatrixDataError::StorageUnavailable,
+        SessionPersistenceError::Corrupt => LocalMatrixDataError::CorruptRecord,
     }
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     #[cfg(target_os = "macos")]
     use std::{env, process::Command};
@@ -595,7 +487,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::native_session_persistence::NativeSessionSecretStore;
+    use crate::{
+        NativeSessionPersistence, native_session_persistence::NativeSessionSecretStore,
+        session_credential_storage::LEGACY_SESSION_KEY, test_secret_store::MemorySecretStore,
+    };
 
     #[tokio::test]
     async fn authenticates_persists_and_restores_the_same_sdk_store() {
@@ -630,8 +525,89 @@ mod tests {
             .expect("saved session should restore")
             .expect("saved session should exist");
         assert_eq!(restored.user_id(), "@alice:example.org");
-        assert!(secrets.saved.lock().expect("lock test store").is_some());
+        assert!(!secrets.is_empty());
         assert!(directory.path().join("matrix-sdk").is_dir());
+    }
+
+    #[tokio::test]
+    async fn switches_and_restores_the_selected_account_across_homeservers() {
+        let alpha = matrix_homeserver().await;
+        let beta = matrix_homeserver().await;
+        for server in [&alpha, &beta] {
+            mock_login(server, 200, successful_login()).await;
+            mock_whoami(server, 200, successful_whoami()).await;
+        }
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence.clone());
+        let mut accounts = Vec::new();
+        for server in [&alpha, &beta] {
+            let request = PasswordSignInRequest::new(
+                server.uri(),
+                "alice".into(),
+                "synthetic-password".into(),
+            )
+            .expect("test request should be complete");
+            accounts.push(
+                session
+                    .authenticate(request)
+                    .await
+                    .expect("sign in to each server"),
+            );
+        }
+        let [first, second] = accounts.as_slice() else {
+            panic!("two isolated accounts were signed in");
+        };
+        assert_eq!(first.user_id(), second.user_id());
+        assert_ne!(first.homeserver(), second.homeserver());
+        assert_eq!(session.saved_accounts().await.unwrap(), accounts);
+        assert_eq!(
+            session.load_joined_rooms(first.clone()).await,
+            Err(JoinedRoomsError::SessionChanged)
+        );
+
+        assert_eq!(
+            session.activate_account(first.clone()).await.unwrap(),
+            *first
+        );
+        assert_eq!(
+            session.load_joined_rooms(second.clone()).await,
+            Err(JoinedRoomsError::SessionChanged)
+        );
+        drop(session);
+
+        let reopened = MatrixAccountSession::with_native_persistence(persistence);
+        assert_eq!(reopened.restore().await.unwrap().as_ref(), Some(first));
+        assert_eq!(reopened.saved_accounts().await.unwrap(), accounts);
+        assert_eq!(
+            reopened.activate_account(second.clone()).await.unwrap(),
+            *second
+        );
+    }
+
+    #[tokio::test]
+    async fn migrates_the_old_secure_entry_without_replacing_device_or_store() {
+        let server = matrix_homeserver().await;
+        mock_whoami(&server, 200, successful_whoami()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let persistence = NativeSessionPersistence::new(directory.path().into(), secrets.clone());
+        let login = serde_json::from_str(successful_login()).unwrap();
+        let legacy = SessionRecord::for_account(format!("{}/", server.uri()), login, None).unwrap();
+        let serialized = zeroize::Zeroizing::new(serde_json::to_vec(&legacy).unwrap());
+        secrets.save(LEGACY_SESSION_KEY, &serialized).unwrap();
+        let session = MatrixAccountSession::with_native_persistence(persistence.clone());
+
+        assert_eq!(session.restore().await.unwrap(), Some(legacy.account()));
+        assert!(secrets.load(LEGACY_SESSION_KEY).unwrap().is_none());
+        let current = persistence.load().await.unwrap().unwrap();
+        assert_eq!(current.store_id(), legacy.store_id());
+        assert!(current.store_passphrase() == legacy.store_passphrase());
+        assert_eq!(current.session().meta, legacy.session().meta);
+        assert!(persistence.store_path(&legacy).unwrap().is_dir());
     }
 
     #[tokio::test]
@@ -924,7 +900,7 @@ mod tests {
             PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
                 .expect("test request should be complete");
         let account = session.authenticate(request).await.expect("mock login");
-        let wrong_account = AuthenticatedAccount::new("@bob:example.org".into());
+        let wrong_account = AuthenticatedAccount::new("@bob:example.org".into(), server.uri());
         assert_eq!(
             session.load_joined_rooms(wrong_account).await,
             Err(JoinedRoomsError::SessionChanged),
@@ -1073,7 +1049,10 @@ mod tests {
         mock_login(&server, 200, successful_login()).await;
         let directory = TempDir::new().expect("create isolated app data");
         let (service, account) = isolated_keyring_identity();
-        let entry = keyring::Entry::new(&service, &account)
+        let homeserver = format!("{}/", server.uri());
+        let key = account_id(&homeserver, "@alice:example.org");
+        let secure_entry = format!("{account}.account.{key}");
+        let entry = keyring::Entry::new(&service, &secure_entry)
             .expect("open isolated Keychain verification entry");
         let _cleanup = KeyringCleanup(entry);
         let persistence = NativeSessionPersistence::with_keyring(
@@ -1151,7 +1130,7 @@ mod tests {
             session.authenticate(request).await,
             Err(PasswordSignInError::InvalidCredentials),
         );
-        assert!(secrets.saved.lock().expect("lock test store").is_none());
+        assert!(secrets.is_empty());
     }
 
     #[tokio::test]
@@ -1166,7 +1145,7 @@ mod tests {
             Ok(None),
         );
 
-        *secrets.saved.lock().expect("lock test store") = Some(vec![1, 2, 3]);
+        secrets.save(LEGACY_SESSION_KEY, &[1, 2, 3]).unwrap();
         assert_eq!(
             MatrixAccountSession::with_native_persistence(persistence)
                 .restore()
@@ -1182,7 +1161,7 @@ mod tests {
         let directory = TempDir::new().expect("create isolated app data");
         let secrets = Arc::new(MemorySecretStore::default());
         let corrupt_record = vec![1, 2, 3];
-        *secrets.saved.lock().expect("lock test store") = Some(corrupt_record.clone());
+        secrets.save(LEGACY_SESSION_KEY, &corrupt_record).unwrap();
         let persistence = NativeSessionPersistence::new(directory.path().into(), secrets.clone());
         let request =
             PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
@@ -1195,7 +1174,7 @@ mod tests {
             Err(PasswordSignInError::Unexpected),
         );
         assert_eq!(
-            secrets.saved.lock().expect("lock test store").as_ref(),
+            secrets.load(LEGACY_SESSION_KEY).unwrap().as_ref(),
             Some(&corrupt_record),
         );
         assert!(!directory.path().join("matrix-sdk").exists());
@@ -1224,7 +1203,7 @@ mod tests {
             .expect("local sign-out should succeed");
 
         assert_eq!(outcome.remote_status(), RemoteSignOutStatus::Confirmed);
-        assert!(secrets.saved.lock().expect("lock test store").is_none());
+        assert!(secrets.is_empty());
         assert!(directory.path().join("matrix-sdk").is_dir());
         assert!(
             account_session
@@ -1283,9 +1262,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_to_retain_another_accounts_store_during_sign_out() {
+    async fn sign_out_keeps_the_other_saved_account() {
         let server = matrix_homeserver().await;
         mock_login(&server, 200, successful_login()).await;
+        mock_logout(&server, 200).await;
         let directory = TempDir::new().expect("create isolated app data");
         let secrets = Arc::new(MemorySecretStore::default());
         let persistence = NativeSessionPersistence::new(directory.path().into(), secrets);
@@ -1297,42 +1277,51 @@ mod tests {
             .authenticate(request)
             .await
             .expect("mock login should persist");
-        let other_account = persistence
-            .record_for(
-                server.uri(),
-                matrix_sdk::authentication::matrix::MatrixSession {
-                    meta: matrix_sdk::SessionMeta {
-                        user_id: "@bob:example.org".try_into().expect("valid synthetic user"),
-                        device_id: "BOBDEVICE".into(),
-                    },
-                    tokens: matrix_sdk::SessionTokens {
-                        access_token: "synthetic-bob-access-token".into(),
-                        refresh_token: None,
-                    },
+        let other_account = SessionRecord::for_account(
+            server.uri(),
+            matrix_sdk::authentication::matrix::MatrixSession {
+                meta: matrix_sdk::SessionMeta {
+                    user_id: "@bob:example.org".try_into().expect("valid synthetic user"),
+                    device_id: "BOBDEVICE".into(),
                 },
-                None,
-            )
-            .await
-            .expect("create another account record");
+                tokens: matrix_sdk::SessionTokens {
+                    access_token: "synthetic-bob-access-token".into(),
+                    refresh_token: None,
+                },
+            },
+            None,
+        )
+        .expect("create another account record");
         persistence
-            .save(&other_account)
+            .save(other_account)
             .await
-            .expect("replace credentials with another valid account record");
+            .expect("save another valid account record");
 
         assert_eq!(
-            account_session.sign_out().await,
-            Err(SignOutError::LocalDataRetentionFailed),
+            account_session.sign_out().await.unwrap().remote_status(),
+            RemoteSignOutStatus::Confirmed,
         );
         assert!(
             account_session
                 .authenticated_client
                 .lock()
                 .expect("active client")
-                .is_some()
+                .is_none()
         );
         assert_eq!(
+            persistence
+                .load()
+                .await
+                .unwrap()
+                .unwrap()
+                .account()
+                .user_id(),
+            "@bob:example.org"
+        );
+        assert_eq!(persistence.accounts().await.unwrap().len(), 1);
+        assert_eq!(
             account_session.status().await,
-            Ok(LocalMatrixDataStatus::Absent),
+            Ok(LocalMatrixDataStatus::Available),
         );
     }
 
@@ -1359,7 +1348,7 @@ mod tests {
             .expect("local sign-out should succeed");
 
         assert_eq!(outcome.remote_status(), RemoteSignOutStatus::NotConfirmed);
-        assert!(secrets.saved.lock().expect("lock test store").is_none());
+        assert!(secrets.is_empty());
         assert!(directory.path().join("matrix-sdk").is_dir());
     }
 
@@ -1371,7 +1360,7 @@ mod tests {
         let directory = TempDir::new().expect("create isolated app data");
         let persistence = NativeSessionPersistence::new(
             directory.path().into(),
-            Arc::new(RemovalFailingSecretStore::default()),
+            Arc::new(MemorySecretStore::with_removal_failure()),
         );
         let account_session = MatrixAccountSession::with_native_persistence(persistence);
         let request =
@@ -1423,49 +1412,8 @@ mod tests {
                 .await,
             Err(SessionRestoreError::RestoreFailed),
         );
-        assert!(secrets.saved.lock().expect("lock test store").is_some());
+        assert!(!secrets.is_empty());
         assert!(directory.path().join("matrix-sdk").is_dir());
-    }
-
-    #[derive(Default)]
-    struct MemorySecretStore {
-        saved: Mutex<Option<Vec<u8>>>,
-    }
-
-    #[derive(Default)]
-    struct RemovalFailingSecretStore {
-        saved: Mutex<Option<Vec<u8>>>,
-    }
-
-    impl NativeSessionSecretStore for RemovalFailingSecretStore {
-        fn load(&self) -> Result<Option<Vec<u8>>, NativeSessionPersistenceError> {
-            Ok(self.saved.lock().expect("lock test store").clone())
-        }
-
-        fn save(&self, secret: &[u8]) -> Result<(), NativeSessionPersistenceError> {
-            *self.saved.lock().expect("lock test store") = Some(secret.to_vec());
-            Ok(())
-        }
-
-        fn remove(&self) -> Result<(), NativeSessionPersistenceError> {
-            Err(NativeSessionPersistenceError::Unavailable)
-        }
-    }
-
-    impl NativeSessionSecretStore for MemorySecretStore {
-        fn load(&self) -> Result<Option<Vec<u8>>, NativeSessionPersistenceError> {
-            Ok(self.saved.lock().expect("lock test store").clone())
-        }
-
-        fn save(&self, secret: &[u8]) -> Result<(), NativeSessionPersistenceError> {
-            *self.saved.lock().expect("lock test store") = Some(secret.to_vec());
-            Ok(())
-        }
-
-        fn remove(&self) -> Result<(), NativeSessionPersistenceError> {
-            self.saved.lock().expect("lock test store").take();
-            Ok(())
-        }
     }
 
     async fn matrix_homeserver() -> MockServer {

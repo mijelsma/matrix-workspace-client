@@ -35,7 +35,7 @@ impl SessionRefresh {
         client.set_session_callbacks(
             Box::new(move |_| {
                 let record = reload_persistence
-                    .load_credentials()
+                    .load_credentials(&reload_identity.account_id)
                     .map_err(|_| credential_error())?
                     .filter(|record| reload_identity.matches(record))
                     .ok_or_else(credential_error)?;
@@ -54,7 +54,7 @@ impl SessionRefresh {
                 let refreshed = TokenFingerprint::from(&session.tokens);
                 let mut saved = saved_on_refresh.lock().map_err(|_| credential_error())?;
                 let updated = save_persistence
-                    .update_credentials(|current| {
+                    .update_credentials(&identity.account_id, |current| {
                         // A request from a superseded client must never replace
                         // newer credentials or recreate a signed-out record.
                         if !identity.matches(current)
@@ -87,6 +87,7 @@ impl SessionRefresh {
 
 #[derive(Clone)]
 struct SessionIdentity {
+    account_id: String,
     homeserver: String,
     store_id: String,
     meta: SessionMeta,
@@ -103,6 +104,7 @@ impl SessionIdentity {
 impl From<&SessionRecord> for SessionIdentity {
     fn from(record: &SessionRecord) -> Self {
         Self {
+            account_id: record.account_id().into(),
             homeserver: record.homeserver().into(),
             store_id: record.store_id().into(),
             meta: record.session().meta.clone(),

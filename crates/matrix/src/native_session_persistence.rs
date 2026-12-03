@@ -1,44 +1,40 @@
 use std::{
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use directories::ProjectDirs;
 use futures_channel::oneshot;
-use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_workspace_core::AuthenticatedAccount;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
+    session_catalog::SessionCatalog,
+    session_credential_storage::{LEGACY_SESSION_KEY, SESSION_INDEX_KEY, SessionCredentialStorage},
+    session_persistence_error::SessionPersistenceError,
     session_record::SessionRecord,
     session_store_identity::{is_sha256_id, is_store_id},
 };
 
 const STORE_LOCATOR_VERSION: u8 = 1;
 const STORE_LOCATOR_FILE: &str = "retained-matrix-store.json";
-const STORE_LOCATOR_TEMP_FILE: &str = ".retained-matrix-store.tmp";
+const SESSION_LOCK_FILE: &str = ".matrix-sessions.lock";
 const KEYRING_SERVICE: &str = "com.jelsmadevelopment.matrix-workspace-client";
 const KEYRING_ACCOUNT: &str = "active-matrix-session";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum NativeSessionPersistenceError {
-    Unavailable,
-    Corrupt,
-}
-
 pub(crate) trait NativeSessionSecretStore: Send + Sync {
-    fn load(&self) -> Result<Option<Vec<u8>>, NativeSessionPersistenceError>;
-    fn save(&self, secret: &[u8]) -> Result<(), NativeSessionPersistenceError>;
-    fn remove(&self) -> Result<(), NativeSessionPersistenceError>;
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, SessionPersistenceError>;
+    fn save(&self, key: &str, secret: &[u8]) -> Result<(), SessionPersistenceError>;
+    fn remove(&self, key: &str) -> Result<(), SessionPersistenceError>;
 }
 
 #[derive(Clone)]
 pub(crate) struct NativeSessionPersistence {
     data_root: PathBuf,
     secret_store: Arc<dyn NativeSessionSecretStore>,
-    credential_access: Arc<Mutex<()>>,
 }
 
 impl NativeSessionPersistence {
@@ -55,7 +51,6 @@ impl NativeSessionPersistence {
         Self {
             data_root,
             secret_store,
-            credential_access: Arc::default(),
         }
     }
 
@@ -67,125 +62,143 @@ impl NativeSessionPersistence {
         )
     }
 
-    pub(crate) async fn load(
-        &self,
-    ) -> Result<Option<SessionRecord>, NativeSessionPersistenceError> {
+    pub(crate) async fn load(&self) -> Result<Option<SessionRecord>, SessionPersistenceError> {
         let persistence = self.clone();
-        run_blocking(move || persistence.load_credentials()).await
+        run_blocking(move || persistence.with_catalog(|catalog| catalog.active())).await
+    }
+
+    pub(crate) async fn find(
+        &self,
+        account_id: String,
+    ) -> Result<Option<SessionRecord>, SessionPersistenceError> {
+        let persistence = self.clone();
+        run_blocking(move || persistence.with_catalog(|catalog| catalog.find(&account_id))).await
+    }
+
+    pub(crate) async fn accounts(
+        &self,
+    ) -> Result<Vec<AuthenticatedAccount>, SessionPersistenceError> {
+        let persistence = self.clone();
+        run_blocking(move || persistence.with_catalog(|catalog| catalog.accounts())).await
+    }
+
+    pub(crate) async fn select(&self, account_id: String) -> Result<(), SessionPersistenceError> {
+        let persistence = self.clone();
+        run_blocking(move || persistence.with_catalog(|catalog| catalog.select(&account_id))).await
     }
 
     pub(crate) fn load_credentials(
         &self,
-    ) -> Result<Option<SessionRecord>, NativeSessionPersistenceError> {
-        let bytes = self.secret_store.load()?;
-        let Some(bytes) = bytes else {
-            return Ok(None);
-        };
-        let bytes = Zeroizing::new(bytes);
-        let record: SessionRecord =
-            serde_json::from_slice(&bytes).map_err(|_| NativeSessionPersistenceError::Corrupt)?;
-        if !record.is_valid() {
-            return Err(NativeSessionPersistenceError::Corrupt);
-        }
-        Ok(Some(record))
+        account_id: &str,
+    ) -> Result<Option<SessionRecord>, SessionPersistenceError> {
+        self.with_catalog(|catalog| catalog.load_credentials(account_id))
     }
 
     pub(crate) async fn save(
         &self,
-        record: &SessionRecord,
-    ) -> Result<(), NativeSessionPersistenceError> {
+        record: SessionRecord,
+    ) -> Result<SessionRecord, SessionPersistenceError> {
         let persistence = self.clone();
-        let bytes = serialize(record)?;
         run_blocking(move || {
-            let _guard = persistence
-                .credential_access
-                .lock()
-                .map_err(|_| NativeSessionPersistenceError::Unavailable)?;
-            persistence.secret_store.save(&bytes)
+            persistence.with_catalog(|catalog| catalog.save_and_select(&record))?;
+            Ok(record)
         })
         .await
     }
 
     pub(crate) fn update_credentials(
         &self,
+        account_id: &str,
         update: impl FnOnce(&mut SessionRecord) -> bool,
-    ) -> Result<bool, NativeSessionPersistenceError> {
-        let _guard = self
-            .credential_access
-            .lock()
-            .map_err(|_| NativeSessionPersistenceError::Unavailable)?;
-        let Some(mut record) = self.load_credentials()? else {
-            return Ok(false);
-        };
-        if !update(&mut record) {
-            return Ok(false);
-        }
-        self.secret_store.save(&serialize(&record)?)?;
-        Ok(true)
+    ) -> Result<bool, SessionPersistenceError> {
+        self.with_catalog(|catalog| catalog.update_credentials(account_id, update))
     }
 
-    pub(crate) async fn remove_credentials(&self) -> Result<(), NativeSessionPersistenceError> {
+    pub(crate) async fn remove_credentials(
+        &self,
+        account_id: String,
+    ) -> Result<(), SessionPersistenceError> {
         let persistence = self.clone();
-        run_blocking(move || {
-            let _guard = persistence
-                .credential_access
-                .lock()
-                .map_err(|_| NativeSessionPersistenceError::Unavailable)?;
-            persistence.secret_store.remove()
-        })
-        .await
+        run_blocking(move || persistence.with_catalog(|catalog| catalog.remove(&account_id))).await
+    }
+
+    fn with_catalog<T>(
+        &self,
+        operation: impl FnOnce(&SessionCatalog<'_>) -> Result<T, SessionPersistenceError>,
+    ) -> Result<T, SessionPersistenceError> {
+        fs::create_dir_all(&self.data_root).map_err(|_| SessionPersistenceError::Unavailable)?;
+        // Serialize catalog and token writes across app instances. Callers
+        // access the keyring from workers, including the SDK refresh callback.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.data_root.join(SESSION_LOCK_FILE))
+            .map_err(|_| SessionPersistenceError::Unavailable)?;
+        lock.lock()
+            .map_err(|_| SessionPersistenceError::Unavailable)?;
+        operation(&SessionCatalog::new(self))
     }
 
     pub(crate) async fn retain_store(
         &self,
         record: &SessionRecord,
-    ) -> Result<(), NativeSessionPersistenceError> {
+    ) -> Result<(), SessionPersistenceError> {
         if !record.is_valid() {
-            return Err(NativeSessionPersistenceError::Corrupt);
+            return Err(SessionPersistenceError::Corrupt);
         }
         let locator = NativeStoreLocator::from(record);
         let data_root = self.data_root.clone();
         run_blocking(move || save_store_locator(&data_root, &locator)).await
     }
 
-    pub(crate) async fn local_store_status(&self) -> Result<bool, NativeSessionPersistenceError> {
+    pub(crate) async fn local_store_status(&self) -> Result<bool, SessionPersistenceError> {
         let data_root = self.data_root.clone();
         run_blocking(move || load_store_locator(&data_root).map(|locator| locator.is_some())).await
     }
 
-    pub(crate) async fn remove_local_store(&self) -> Result<(), NativeSessionPersistenceError> {
+    pub(crate) async fn remove_local_store(&self) -> Result<(), SessionPersistenceError> {
         let data_root = self.data_root.clone();
         run_blocking(move || remove_retained_store(&data_root)).await
-    }
-
-    pub(crate) async fn record_for(
-        &self,
-        homeserver: String,
-        session: MatrixSession,
-        existing: Option<SessionRecord>,
-    ) -> Result<SessionRecord, NativeSessionPersistenceError> {
-        run_blocking(move || {
-            SessionRecord::for_account(homeserver, session, existing)
-                .map_err(|_| NativeSessionPersistenceError::Unavailable)
-        })
-        .await
     }
 
     pub(crate) fn store_path(
         &self,
         record: &SessionRecord,
-    ) -> Result<PathBuf, NativeSessionPersistenceError> {
+    ) -> Result<PathBuf, SessionPersistenceError> {
         if !record.is_valid() {
-            return Err(NativeSessionPersistenceError::Corrupt);
+            return Err(SessionPersistenceError::Corrupt);
         }
         Ok(self.data_root.join("matrix-sdk").join(record.store_id()))
     }
 }
 
-fn serialize(record: &SessionRecord) -> Result<Zeroizing<Vec<u8>>, NativeSessionPersistenceError> {
-    serde_json::to_vec(record)
-        .map(Zeroizing::new)
-        .map_err(|_| NativeSessionPersistenceError::Corrupt)
+impl SessionCredentialStorage for NativeSessionPersistence {
+    fn read(&self, key: &str) -> Result<Option<Zeroizing<Vec<u8>>>, SessionPersistenceError> {
+        let bytes = if key == SESSION_INDEX_KEY {
+            match fs::read(self.data_root.join(SESSION_INDEX_KEY)) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(_) => return Err(SessionPersistenceError::Unavailable),
+            }
+        } else {
+            self.secret_store.load(key)?
+        };
+        Ok(bytes.map(Zeroizing::new))
+    }
+
+    fn write(&self, key: &str, bytes: &[u8]) -> Result<(), SessionPersistenceError> {
+        if key == SESSION_INDEX_KEY {
+            write_session_metadata(&self.data_root, SESSION_INDEX_KEY, bytes)
+        } else {
+            self.secret_store.save(key, bytes)
+        }
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SessionPersistenceError> {
+        self.secret_store.remove(key)
+    }
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -196,14 +209,14 @@ struct NativeStoreLocator {
 }
 
 impl NativeStoreLocator {
-    fn validate(&self) -> Result<(), NativeSessionPersistenceError> {
+    fn validate(&self) -> Result<(), SessionPersistenceError> {
         if self.version == STORE_LOCATOR_VERSION
             && is_sha256_id(&self.account_id)
             && is_store_id(&self.store_id, &self.account_id)
         {
             Ok(())
         } else {
-            Err(NativeSessionPersistenceError::Corrupt)
+            Err(SessionPersistenceError::Corrupt)
         }
     }
 }
@@ -224,14 +237,14 @@ fn store_locator_path(data_root: &Path) -> PathBuf {
 
 fn load_store_locator(
     data_root: &Path,
-) -> Result<Option<NativeStoreLocator>, NativeSessionPersistenceError> {
+) -> Result<Option<NativeStoreLocator>, SessionPersistenceError> {
     let bytes = match fs::read(store_locator_path(data_root)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(NativeSessionPersistenceError::Unavailable),
+        Err(_) => return Err(SessionPersistenceError::Unavailable),
     };
     let locator: NativeStoreLocator =
-        serde_json::from_slice(&bytes).map_err(|_| NativeSessionPersistenceError::Corrupt)?;
+        serde_json::from_slice(&bytes).map_err(|_| SessionPersistenceError::Corrupt)?;
     locator.validate()?;
     Ok(Some(locator))
 }
@@ -239,37 +252,52 @@ fn load_store_locator(
 fn save_store_locator(
     data_root: &Path,
     locator: &NativeStoreLocator,
-) -> Result<(), NativeSessionPersistenceError> {
+) -> Result<(), SessionPersistenceError> {
     locator.validate()?;
-    fs::create_dir_all(data_root).map_err(|_| NativeSessionPersistenceError::Unavailable)?;
-    let bytes = serde_json::to_vec(locator).map_err(|_| NativeSessionPersistenceError::Corrupt)?;
-    let temporary_path = data_root.join(STORE_LOCATOR_TEMP_FILE);
-    fs::write(&temporary_path, bytes).map_err(|_| NativeSessionPersistenceError::Unavailable)?;
-    let destination = store_locator_path(data_root);
-    if destination.exists() {
-        fs::remove_file(&destination).map_err(|_| NativeSessionPersistenceError::Unavailable)?;
-    }
-    fs::rename(&temporary_path, destination).map_err(|_| NativeSessionPersistenceError::Unavailable)
+    fs::create_dir_all(data_root).map_err(|_| SessionPersistenceError::Unavailable)?;
+    let bytes = serde_json::to_vec(locator).map_err(|_| SessionPersistenceError::Corrupt)?;
+    write_session_metadata(data_root, STORE_LOCATOR_FILE, &bytes)
 }
 
-fn remove_retained_store(data_root: &Path) -> Result<(), NativeSessionPersistenceError> {
+fn write_session_metadata(
+    data_root: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), SessionPersistenceError> {
+    let mut temporary = tempfile::NamedTempFile::new_in(data_root)
+        .map_err(|_| SessionPersistenceError::Unavailable)?;
+    temporary
+        .write_all(bytes)
+        .map_err(|_| SessionPersistenceError::Unavailable)?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|_| SessionPersistenceError::Unavailable)?;
+    temporary
+        .persist(data_root.join(name))
+        .map_err(|_| SessionPersistenceError::Unavailable)?;
+    Ok(())
+}
+
+fn remove_retained_store(data_root: &Path) -> Result<(), SessionPersistenceError> {
     let Some(locator) = load_store_locator(data_root)? else {
         return Ok(());
     };
     let store_path = data_root.join("matrix-sdk").join(&locator.store_id);
     match fs::symlink_metadata(&store_path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return Err(NativeSessionPersistenceError::Corrupt);
+            return Err(SessionPersistenceError::Corrupt);
         }
-        Ok(_) => fs::remove_dir_all(&store_path)
-            .map_err(|_| NativeSessionPersistenceError::Unavailable)?,
+        Ok(_) => {
+            fs::remove_dir_all(&store_path).map_err(|_| SessionPersistenceError::Unavailable)?
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(_) => return Err(NativeSessionPersistenceError::Unavailable),
+        Err(_) => return Err(SessionPersistenceError::Unavailable),
     }
     match fs::remove_file(store_locator_path(data_root)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(NativeSessionPersistenceError::Unavailable),
+        Err(_) => Err(SessionPersistenceError::Unavailable),
     }
 }
 
@@ -286,61 +314,65 @@ impl KeyringSessionSecretStore {
         }
     }
 
-    fn entry(&self) -> Result<keyring::Entry, NativeSessionPersistenceError> {
-        keyring::Entry::new(&self.service, &self.account)
-            .map_err(|_| NativeSessionPersistenceError::Unavailable)
+    fn entry(&self, key: &str) -> Result<keyring::Entry, SessionPersistenceError> {
+        let account = if key == LEGACY_SESSION_KEY {
+            self.account.clone()
+        } else {
+            format!("{}.{key}", self.account)
+        };
+        keyring::Entry::new(&self.service, &account)
+            .map_err(|_| SessionPersistenceError::Unavailable)
     }
 }
 
 impl NativeSessionSecretStore for KeyringSessionSecretStore {
-    fn load(&self) -> Result<Option<Vec<u8>>, NativeSessionPersistenceError> {
-        let entry = self.entry()?;
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, SessionPersistenceError> {
+        let entry = self.entry(key)?;
         match entry.get_secret() {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => Err(NativeSessionPersistenceError::Unavailable),
+            Err(_) => Err(SessionPersistenceError::Unavailable),
         }
     }
 
-    fn save(&self, secret: &[u8]) -> Result<(), NativeSessionPersistenceError> {
-        let entry = self.entry()?;
+    fn save(&self, key: &str, secret: &[u8]) -> Result<(), SessionPersistenceError> {
+        let entry = self.entry(key)?;
         entry
             .set_secret(secret)
-            .map_err(|_| NativeSessionPersistenceError::Unavailable)
+            .map_err(|_| SessionPersistenceError::Unavailable)
     }
 
-    fn remove(&self) -> Result<(), NativeSessionPersistenceError> {
-        let entry = self.entry()?;
+    fn remove(&self, key: &str) -> Result<(), SessionPersistenceError> {
+        let entry = self.entry(key)?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err(NativeSessionPersistenceError::Unavailable),
+            Err(_) => Err(SessionPersistenceError::Unavailable),
         }
     }
 }
 
 async fn run_blocking<T: Send + 'static>(
-    operation: impl FnOnce() -> Result<T, NativeSessionPersistenceError> + Send + 'static,
-) -> Result<T, NativeSessionPersistenceError> {
+    operation: impl FnOnce() -> Result<T, SessionPersistenceError> + Send + 'static,
+) -> Result<T, SessionPersistenceError> {
     let (sender, receiver) = oneshot::channel();
     std::thread::Builder::new()
         .name("matrix-session-storage".into())
         .spawn(move || {
             let _ = sender.send(operation());
         })
-        .map_err(|_| NativeSessionPersistenceError::Unavailable)?;
+        .map_err(|_| SessionPersistenceError::Unavailable)?;
     receiver
         .await
-        .map_err(|_| NativeSessionPersistenceError::Unavailable)?
+        .map_err(|_| SessionPersistenceError::Unavailable)?
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
-    use matrix_sdk::{SessionMeta, SessionTokens};
+    use matrix_sdk::{SessionMeta, SessionTokens, authentication::matrix::MatrixSession};
     use tempfile::TempDir;
 
     use super::*;
+    use crate::test_secret_store::MemorySecretStore;
 
     #[tokio::test]
     async fn reuses_one_accounts_store_and_separates_a_replacement_account() {
@@ -349,36 +381,30 @@ mod tests {
             directory.path().into(),
             Arc::new(MemorySecretStore::default()),
         );
-        let first = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                None,
-            )
-            .await
-            .expect("create first account record");
+        let first = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            None,
+        )
+        .expect("create first account record");
         let first_path = persistence.store_path(&first).expect("valid first path");
-        let updated = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                Some(first),
-            )
-            .await
-            .expect("reuse first account record");
+        let updated = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            Some(first),
+        )
+        .expect("reuse first account record");
         assert_eq!(
             persistence.store_path(&updated).expect("valid reused path"),
             first_path,
         );
 
-        let replacement = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@bob:example.org", "BOBDEVICE"),
-                Some(updated),
-            )
-            .await
-            .expect("create isolated replacement record");
+        let replacement = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@bob:example.org", "BOBDEVICE"),
+            Some(updated),
+        )
+        .expect("create isolated replacement record");
         assert_ne!(
             persistence
                 .store_path(&replacement)
@@ -397,7 +423,7 @@ mod tests {
 
         assert!(matches!(
             persistence.load().await,
-            Err(NativeSessionPersistenceError::Unavailable)
+            Err(SessionPersistenceError::Unavailable)
         ));
     }
 
@@ -408,19 +434,17 @@ mod tests {
             directory.path().into(),
             Arc::new(MemorySecretStore::default()),
         );
-        let mut record = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                None,
-            )
-            .await
-            .expect("create account record");
+        let mut record = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            None,
+        )
+        .expect("create account record");
         record.replace_session(session("@bob:example.org", "BOBDEVICE"));
 
         assert!(matches!(
             persistence.store_path(&record),
-            Err(NativeSessionPersistenceError::Corrupt)
+            Err(SessionPersistenceError::Corrupt)
         ));
     }
 
@@ -431,14 +455,12 @@ mod tests {
             directory.path().into(),
             Arc::new(MemorySecretStore::default()),
         );
-        let record = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                None,
-            )
-            .await
-            .expect("create account record");
+        let record = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            None,
+        )
+        .expect("create account record");
         let retained_path = persistence
             .store_path(&record)
             .expect("valid retained path");
@@ -478,14 +500,12 @@ mod tests {
             directory.path().into(),
             Arc::new(MemorySecretStore::default()),
         );
-        let record = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                None,
-            )
-            .await
-            .expect("create account record");
+        let record = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            None,
+        )
+        .expect("create account record");
         persistence
             .retain_store(&record)
             .await
@@ -521,7 +541,7 @@ mod tests {
 
         assert_eq!(
             persistence.remove_local_store().await,
-            Err(NativeSessionPersistenceError::Corrupt),
+            Err(SessionPersistenceError::Corrupt),
         );
         assert!(protected_path.exists());
     }
@@ -536,14 +556,12 @@ mod tests {
             directory.path().into(),
             Arc::new(MemorySecretStore::default()),
         );
-        let record = persistence
-            .record_for(
-                "https://matrix.example.org".into(),
-                session("@alice:example.org", "ALICEDEVICE"),
-                None,
-            )
-            .await
-            .expect("create account record");
+        let record = SessionRecord::for_account(
+            "https://matrix.example.org".into(),
+            session("@alice:example.org", "ALICEDEVICE"),
+            None,
+        )
+        .expect("create account record");
         let retained_path = persistence
             .store_path(&record)
             .expect("valid retained path");
@@ -559,7 +577,7 @@ mod tests {
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755))
             .expect("restore locator parent permissions");
 
-        assert_eq!(first, Err(NativeSessionPersistenceError::Unavailable));
+        assert_eq!(first, Err(SessionPersistenceError::Unavailable));
         assert!(!retained_path.exists(), "store deletion completed first");
         assert!(
             persistence
@@ -579,40 +597,19 @@ mod tests {
         );
     }
 
-    #[derive(Default)]
-    struct MemorySecretStore {
-        saved: Mutex<Option<Vec<u8>>>,
-    }
-
-    impl NativeSessionSecretStore for MemorySecretStore {
-        fn load(&self) -> Result<Option<Vec<u8>>, NativeSessionPersistenceError> {
-            Ok(self.saved.lock().expect("lock test store").clone())
-        }
-
-        fn save(&self, secret: &[u8]) -> Result<(), NativeSessionPersistenceError> {
-            *self.saved.lock().expect("lock test store") = Some(secret.to_vec());
-            Ok(())
-        }
-
-        fn remove(&self) -> Result<(), NativeSessionPersistenceError> {
-            self.saved.lock().expect("lock test store").take();
-            Ok(())
-        }
-    }
-
     struct UnavailableSecretStore;
 
     impl NativeSessionSecretStore for UnavailableSecretStore {
-        fn load(&self) -> Result<Option<Vec<u8>>, NativeSessionPersistenceError> {
-            Err(NativeSessionPersistenceError::Unavailable)
+        fn load(&self, _: &str) -> Result<Option<Vec<u8>>, SessionPersistenceError> {
+            Err(SessionPersistenceError::Unavailable)
         }
 
-        fn save(&self, _: &[u8]) -> Result<(), NativeSessionPersistenceError> {
-            Err(NativeSessionPersistenceError::Unavailable)
+        fn save(&self, _: &str, _: &[u8]) -> Result<(), SessionPersistenceError> {
+            Err(SessionPersistenceError::Unavailable)
         }
 
-        fn remove(&self) -> Result<(), NativeSessionPersistenceError> {
-            Err(NativeSessionPersistenceError::Unavailable)
+        fn remove(&self, _: &str) -> Result<(), SessionPersistenceError> {
+            Err(SessionPersistenceError::Unavailable)
         }
     }
 

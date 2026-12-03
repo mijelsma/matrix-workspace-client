@@ -13,20 +13,21 @@ mod room_history;
 mod room_sync;
 mod sdk_operation;
 mod send_text;
+mod session_catalog;
+mod session_credential_storage;
+mod session_persistence_error;
 mod session_record;
 mod session_refresh;
 mod session_store_identity;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod test_secret_store;
 
 #[cfg(target_family = "wasm")]
-pub(crate) use browser_session_persistence::{
-    BrowserSessionPersistence, BrowserSessionPersistenceError,
-};
+pub(crate) use browser_session_persistence::BrowserSessionPersistence;
 pub use homeserver_probe::{HomeserverProbeError, HomeserverProbeResult, probe_homeserver};
 pub use matrix_account_session::MatrixAccountSession;
 pub use matrix_homeserver_discovery::MatrixHomeserverDiscovery;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use native_session_persistence::{
-    NativeSessionPersistence, NativeSessionPersistenceError,
-};
+pub(crate) use native_session_persistence::NativeSessionPersistence;
 pub use persistent_client::{PersistentMatrixClient, open_persistent_client};
 pub use persistent_client_error::PersistentClientError;
