@@ -165,6 +165,12 @@ fn switches_channels_with_tab_enter_and_space(cx: &mut TestAppContext) {
 
         window.press("tab", cx);
         window.render_frame(cx);
+        assert_eq!(window.find("rail-home").focused(), Some(true));
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("rail-dms").focused(), Some(true));
+        window.press("tab", cx);
+        window.render_frame(cx);
         assert_eq!(
             window.find("workspace-conversation-search").focused(),
             Some(true)
@@ -342,6 +348,10 @@ fn narrow_channel_list_returns_focus_and_keeps_each_draft(cx: &mut TestAppContex
         window.input("My general draft", cx);
         window.click("open-channel-navigation", cx);
         window.press("tab", cx);
+        assert_eq!(window.find("sidebar-nav-home").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("sidebar-nav-dms").focused(), Some(true));
+        window.press("tab", cx);
         assert_eq!(
             window.find("workspace-conversation-search").focused(),
             Some(true)
@@ -414,7 +424,7 @@ fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
     .unwrap();
     cx.run_until_parked();
 
-    for _ in 0..6 {
+    for _ in 0..8 {
         cx.update_window(window, |_, window, cx| window.press("tab", cx))
             .unwrap();
         cx.run_until_parked();
@@ -426,7 +436,7 @@ fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
         assert!(
             last.bounds().bottom() <= window.find("conversation-sidebar-list").bounds().bottom()
         );
-        for _ in 0..6 {
+        for _ in 0..8 {
             window.press("shift-tab", cx);
         }
     })
@@ -439,6 +449,10 @@ fn narrow_channel_list_scrolls_below_a_fixed_back_control_and_resets_on_resize(
         assert_eq!(window.find_all("conversation-sidebar").len(), 1);
         assert_eq!(window.find_all("message-composer").len(), 1);
         assert!(window.find_all("back-to-conversation").is_empty());
+        window.press("tab", cx);
+        assert_eq!(window.find("rail-home").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("rail-dms").focused(), Some(true));
         window.press("tab", cx);
         assert_eq!(
             window.find("workspace-conversation-search").focused(),
@@ -6823,6 +6837,106 @@ fn joins_by_alias_from_the_keyboard_and_preserves_input_after_a_refusal(cx: &mut
         adapter.joined_addresses.borrow().as_slice(),
         &["#support:example.org", "#support:example.org"],
     );
+}
+
+#[gpui_kit::test]
+fn opens_direct_and_group_conversations_from_the_dms_view(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!person:example.org", "Synthetic Person", "", 0, Vec::new())
+                .with_kind(matrix_workspace_core::RoomKind::Direct),
+            Room::new("!group:example.org", "Synthetic Group", "", 1, Vec::new())
+                .with_kind(matrix_workspace_core::RoomKind::Group),
+        ])
+    }) as FixtureRoomListFuture]);
+    for id in [
+        "!studio:example.org",
+        "!person:example.org",
+        "!group:example.org",
+        "!studio:example.org",
+    ] {
+        adapter
+            .history
+            .borrow_mut()
+            .push_back((id, Box::pin(async { Ok(RoomHistoryPage::default()) })));
+    }
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(composer, cx);
+        window.input("Channel draft", cx);
+        window.click("rail-dms", cx);
+        window.render_frame(cx);
+        window.find_by_label("DMs, current view");
+        window.find("direct-messages-section");
+        window.find("group-conversations-section");
+        assert!(window.find_all_by_label("Open #studio").is_empty());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Channel draft")
+        );
+        let direct = window
+            .find_by_label("Open Synthetic Person")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(direct, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_window_resize(window, size(px(620.), px(780.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Message Synthetic Person");
+        window.find_by_label("Browse direct messages");
+        window.click("open-channel-navigation", cx);
+        window.render_frame(cx);
+        window.find("sidebar-nav-dms");
+        let group = window
+            .find_by_label("Open Synthetic Group")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(group, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Message Synthetic Group");
+        window.click("open-channel-navigation", cx);
+        window.render_frame(cx);
+        window.click("sidebar-nav-home", cx);
+        window.render_frame(cx);
+        window.find_by_label("Home, current view");
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Channel draft")
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

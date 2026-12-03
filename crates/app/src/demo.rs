@@ -3,7 +3,9 @@
 //! Production composition must provide real application snapshots instead of
 //! treating this module as a fallback when an integration is unavailable.
 
-use matrix_workspace_core::{MatrixSpace, Message, MessageTimestamp, Room, WorkspaceSnapshot};
+use matrix_workspace_core::{
+    MatrixSpace, Message, MessageTimestamp, Room, RoomKind, WorkspaceSnapshot,
+};
 
 use crate::{DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus};
 
@@ -143,6 +145,32 @@ pub fn demo_presentation() -> WorkspacePresentation {
             0,
             Vec::new(),
         ),
+        Room::new(
+            "!jordan:example.org",
+            "Jordan Lee",
+            "",
+            0,
+            vec![Message::new(
+                "$design-note",
+                "Jordan Lee",
+                morning(57),
+                "I’ll send you the notes after the review.",
+            )],
+        )
+        .with_kind(RoomKind::Direct),
+        Room::new(
+            "!review:example.org",
+            "Design review",
+            "",
+            1,
+            vec![Message::new(
+                "$group-review",
+                "Priya Shah",
+                morning(58),
+                "The next review is ready. Put any last-minute notes here.",
+            )],
+        )
+        .with_kind(RoomKind::Group),
     ];
 
     let workspace =
@@ -176,7 +204,7 @@ mod tests {
         let presentation = demo_presentation();
         let workspace = presentation.workspace();
 
-        assert_eq!(workspace.rooms().len(), 5);
+        assert_eq!(workspace.rooms().len(), 7);
         assert!(
             workspace
                 .selected_room()

@@ -210,6 +210,8 @@ impl Render for ComponentGallery {
                             start_direct_message: None,
                             channel_actions: None,
                             spaces: None,
+                            destination: Default::default(),
+                            navigation: None,
                             palette,
                             scroll: self.sidebar_scroll.clone(),
                         },

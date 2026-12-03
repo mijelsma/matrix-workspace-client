@@ -32,11 +32,11 @@ use gpui_kit::component::{
 use gpui_kit::{
     ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render,
     ScrollEvent, ScrollHandle, Subscription, TestSupportExt as _, Window, assets::IconName, div,
-    prelude::*, px, rgb, size,
+    point, prelude::*, px, rgb, size,
 };
 use matrix_workspace_core::{
     AppearancePreferenceStore, ConversationDrafts, HomeserverDiscovery, Message, Room,
-    RoomHistoryRequest, WorkspaceSnapshot,
+    RoomHistoryRequest, RoomKind, WorkspaceSnapshot,
 };
 
 use crate::{
@@ -47,9 +47,10 @@ use crate::{
     design::{
         components::{
             MessageBodyFormat, MessageHeader, MessageRowAccessories, MessageRowStyle, SelectRoom,
-            SidebarLayout, WorkspaceEmptyState, WorkspaceHeading, composer, conversation_sidebar,
-            message_body_width, message_row, status_banner, timeline_date, unread_divider,
-            workspace_empty_state, workspace_header, workspace_rail,
+            SidebarDestination, SidebarLayout, SidebarNavigation, WorkspaceEmptyState,
+            WorkspaceHeading, composer, conversation_sidebar, message_body_width, message_row,
+            status_banner, timeline_date, unread_divider, workspace_empty_state, workspace_header,
+            workspace_rail,
         },
         tokens::{breakpoint, color, dimension, typography},
     },
@@ -74,6 +75,7 @@ pub struct WorkspaceScreen {
     room_member_counts: HashMap<String, u32>,
     status: Option<WorkspaceStatus>,
     sidebar_scroll: ScrollHandle,
+    sidebar_destination: SidebarDestination,
     space_navigation: SpaceNavigation,
     conversation_finder_focus: FocusHandle,
     timeline_scroll: gpui_kit::base::VirtualListScrollHandle,
@@ -205,6 +207,7 @@ impl WorkspaceScreen {
             timeline_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
             timeline_focus: cx.focus_handle().tab_stop(true),
             sidebar_scroll: ScrollHandle::new(),
+            sidebar_destination: SidebarDestination::Home,
             space_navigation: SpaceNavigation::default(),
             conversation_finder_focus: cx.focus_handle(),
             composer,
@@ -225,6 +228,11 @@ impl WorkspaceScreen {
         }
         if let Some(room) = self.workspace.selected_room() {
             self.space_navigation.reveal_room(room);
+            if room.kind == RoomKind::Channel
+                && self.sidebar_destination == SidebarDestination::DirectMessages
+            {
+                self.select_sidebar_destination(SidebarDestination::Home, cx);
+            }
         }
         if previous_room.as_deref() == Some(room_id.as_str()) {
             self.set_narrow_navigation(false, window, cx);
@@ -261,6 +269,18 @@ impl WorkspaceScreen {
 
     fn set_narrow_navigation(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.narrow_navigation.set_open(open, window, cx) {
+            cx.notify();
+        }
+    }
+
+    fn select_sidebar_destination(
+        &mut self,
+        destination: SidebarDestination,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_destination != destination {
+            self.sidebar_destination = destination;
+            self.sidebar_scroll.set_offset(point(px(0.), px(0.)));
             cx.notify();
         }
     }
@@ -532,12 +552,31 @@ impl Render for WorkspaceScreen {
         });
         let has_accounts = account_menu.is_some();
         let invitations = self.invitation_rows(palette, cx);
-        let spaces = self.sidebar_spaces(cx);
+        let destination = self.sidebar_destination;
+        let spaces = (destination == SidebarDestination::Home)
+            .then(|| self.sidebar_spaces(cx))
+            .flatten();
         let (channel_actions, start_direct_message) = self.conversation_actions(nav_button, cx);
         let can_navigate = has_conversations
             || has_accounts
             || channel_actions.is_some()
             || !invitations.is_empty();
+        let navigation = can_navigate.then(|| {
+            let screen = cx.weak_entity();
+            SidebarNavigation {
+                destination,
+                on_select: Rc::new(move |destination, cx| {
+                    let _ = screen.update(cx, |screen, cx| {
+                        screen.select_sidebar_destination(destination, cx);
+                    });
+                }),
+            }
+        });
+        let (rail_navigation, compact_navigation) = if is_wide {
+            (navigation, None)
+        } else {
+            (None, navigation)
+        };
         let navigation_open = is_narrow && can_navigate && self.narrow_navigation.is_open;
         let back = navigation_open.then(|| {
             Button::new("back-to-conversation")
@@ -555,7 +594,11 @@ impl Render for WorkspaceScreen {
             Button::new("open-channel-navigation")
                 .compact()
                 .icon(IconName::Menu)
-                .accessibility_label("Browse channels")
+                .accessibility_label(if destination == SidebarDestination::Home {
+                    "Browse channels"
+                } else {
+                    "Browse direct messages"
+                })
                 .track_focus(&self.narrow_navigation.trigger_focus)
                 .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
                     screen.set_narrow_navigation(true, window, cx);
@@ -632,6 +675,7 @@ impl Render for WorkspaceScreen {
                             .on_click(move |_, window, cx| add_account(window, cx))
                             .into_any_element()
                     }),
+                    rail_navigation,
                 ))
             })
             .when(!is_narrow || navigation_open, |shell| {
@@ -650,6 +694,8 @@ impl Render for WorkspaceScreen {
                         start_direct_message,
                         channel_actions,
                         spaces,
+                        destination,
+                        navigation: compact_navigation,
                         palette,
                         scroll: self.sidebar_scroll.clone(),
                     },

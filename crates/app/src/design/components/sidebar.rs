@@ -7,8 +7,8 @@ use gpui_kit::{
 use matrix_workspace_core::{Room, RoomKind};
 
 use super::{
-    SidebarChannelRow, SidebarSpaces, avatar::sidebar_avatar, sidebar_room_row::SidebarRoomRow,
-    sidebar_space_row::SidebarSpaceRow,
+    SidebarChannelRow, SidebarDestination, SidebarNavigation, SidebarSpaces,
+    avatar::sidebar_avatar, sidebar_room_row::SidebarRoomRow, sidebar_space_row::SidebarSpaceRow,
 };
 use crate::{
     DirectMessageItem,
@@ -25,6 +25,8 @@ pub(crate) struct SidebarLayout {
     pub(crate) start_direct_message: Option<AnyElement>,
     pub(crate) channel_actions: Option<AnyElement>,
     pub(crate) spaces: Option<SidebarSpaces>,
+    pub(crate) destination: SidebarDestination,
+    pub(crate) navigation: Option<SidebarNavigation>,
     pub(crate) palette: Palette,
     pub(crate) scroll: ScrollHandle,
 }
@@ -46,6 +48,8 @@ pub(crate) fn conversation_sidebar(
         start_direct_message,
         channel_actions,
         spaces,
+        destination,
+        navigation,
         palette,
         scroll,
     } = layout;
@@ -55,26 +59,43 @@ pub(crate) fn conversation_sidebar(
     } else {
         dimension::CONVERSATION_ROW
     });
-    let (channels, direct_rooms): (Vec<_>, Vec<_>) = rooms
+    let show_channels = destination == SidebarDestination::Home;
+    let (channels, conversations): (Vec<_>, Vec<_>) = rooms
         .into_iter()
         .partition(|room| room.kind == RoomKind::Channel);
+    let (direct_rooms, groups): (Vec<_>, Vec<_>) = conversations
+        .into_iter()
+        .partition(|room| room.kind == RoomKind::Direct);
     let (channels, on_toggle) = match spaces {
         Some(spaces) => (spaces.rows, Some(spaces.on_toggle)),
-        None => (
+        None if show_channels => (
             channels
                 .into_iter()
                 .map(SidebarChannelRow::ungrouped_channel)
                 .collect(),
             None,
         ),
+        None => (Vec::new(), None),
     };
     let channel_row_count = channels.len();
     let channel_count = channels
         .iter()
         .filter(|row| matches!(row, SidebarChannelRow::Channel { .. }))
         .count();
-    let has_direct_messages =
-        !direct_rooms.is_empty() || !direct_messages.is_empty() || start_direct_message.is_some();
+    let show_direct_section = !show_channels
+        || !direct_rooms.is_empty()
+        || !direct_messages.is_empty()
+        || start_direct_message.is_some();
+    let empty_direct_view = !show_channels
+        && direct_rooms.is_empty()
+        && direct_messages.is_empty()
+        && groups.is_empty();
+    let group_index = channel_count + direct_rooms.len();
+    let group_scroll_index = channel_row_count
+        + usize::from(show_direct_section)
+        + direct_rooms.len()
+        + direct_messages.len()
+        + 1;
     let row = |index, scroll_index, room: Room, depth, focus_scope| SidebarRoomRow {
         index,
         scroll_index,
@@ -131,6 +152,12 @@ pub(crate) fn conversation_sidebar(
                 }))
                 .children(back),
         )
+        .children(navigation.map(|navigation| {
+            div()
+                .mt(px(space::SM))
+                .flex_shrink_0()
+                .child(navigation.render(false, palette))
+        }))
         .children(search.map(|search| {
             div()
                 .mx(px(space::MD))
@@ -161,21 +188,23 @@ pub(crate) fn conversation_sidebar(
                     .children(invitations),
             )
         })
-        .child(
-            div()
-                .px(px(space::LG))
-                .pt(px(space::XL))
-                .pb(px(space::SM))
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_between()
-                .text_size(px(typography::SECTION))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.nav_muted))
-                .child("Channels")
-                .children(channel_actions),
-        )
+        .when(show_channels, |sidebar| {
+            sidebar.child(
+                div()
+                    .px(px(space::LG))
+                    .pt(px(space::XL))
+                    .pb(px(space::SM))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(typography::SECTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(palette.nav_muted))
+                    .child("Channels")
+                    .children(channel_actions),
+            )
+        })
         .child(
             div()
                 .id("conversation-sidebar-list")
@@ -247,23 +276,20 @@ pub(crate) fn conversation_sidebar(
                         })
                         .collect::<Vec<_>>()
                 })
-                .when(has_direct_messages, |sidebar| {
+                .when(show_direct_section, |sidebar| {
                     sidebar
                         .child(
-                            div()
-                                .id("direct-messages-section")
-                                .test_support()
-                                .mt(px(space::XL))
-                                .px(px(space::LG))
-                                .pb(px(space::SM))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(px(typography::SECTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.nav_muted))
-                                .child("Direct messages")
-                                .children(start_direct_message),
+                            conversation_section_heading(
+                                "direct-messages-section",
+                                "Direct messages",
+                                palette,
+                                start_direct_message,
+                            )
+                            .mt(px(if show_channels {
+                                space::XL
+                            } else {
+                                space::MD
+                            })),
                         )
                         .children(direct_rooms.into_iter().enumerate().map(|(index, room)| {
                             // The section heading is also a child of the scroll container.
@@ -280,8 +306,60 @@ pub(crate) fn conversation_sidebar(
                                 .into_iter()
                                 .map(|item| direct_message(item, row_height, palette)),
                         )
+                })
+                .when(!groups.is_empty(), |sidebar| {
+                    sidebar
+                        .child(
+                            conversation_section_heading(
+                                "group-conversations-section",
+                                "Group conversations",
+                                palette,
+                                None,
+                            )
+                            .mt(px(space::MD)),
+                        )
+                        .children(groups.into_iter().enumerate().map(|(index, room)| {
+                            row(
+                                group_index + index,
+                                group_scroll_index + index,
+                                room,
+                                0,
+                                String::new(),
+                            )
+                        }))
+                })
+                .when(empty_direct_view, |sidebar| {
+                    sidebar.child(
+                        div()
+                            .px(px(space::LG))
+                            .text_size(px(typography::META))
+                            .text_color(rgb(palette.nav_muted))
+                            .child("No direct messages or groups yet"),
+                    )
                 }),
         )
+}
+
+fn conversation_section_heading(
+    id: &'static str,
+    label: &'static str,
+    palette: Palette,
+    action: Option<AnyElement>,
+) -> impl IntoElement + Styled {
+    div()
+        .id(id)
+        .test_support()
+        .px(px(space::LG))
+        .pb(px(space::SM))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .text_size(px(typography::SECTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(palette.nav_muted))
+        .child(label)
+        .children(action)
 }
 
 fn direct_message(item: DirectMessageItem, height: Pixels, palette: Palette) -> impl IntoElement {

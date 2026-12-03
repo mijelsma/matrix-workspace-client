@@ -3,13 +3,15 @@ use gpui_kit::{
     rgb,
 };
 
+use super::SidebarNavigation;
 use crate::design::tokens::{color::Palette, dimension, radius, space, typography};
 
-pub fn workspace_rail(
+pub(crate) fn workspace_rail(
     workspace_name: String,
     unread_count: u32,
     palette: Palette,
     add_account: Option<AnyElement>,
+    navigation: Option<SidebarNavigation>,
 ) -> impl IntoElement {
     let workspace_initial = workspace_name.chars().next().unwrap_or('W').to_string();
 
@@ -57,33 +59,15 @@ pub fn workspace_rail(
                     )
                 }),
         )
-        .child(rail_action(
-            "rail-home",
-            IconName::House,
-            "Home",
-            true,
-            palette,
-        ))
-        .child(rail_action(
-            "rail-activity",
-            IconName::CircleDot,
-            "Activity",
-            false,
-            palette,
-        ))
+        .children(navigation.map(|navigation| navigation.render(true, palette)))
+        .child(rail_activity(palette))
         .child(div().flex_1())
         .children(add_account)
 }
 
-fn rail_action(
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    active: bool,
-    palette: Palette,
-) -> impl IntoElement {
+fn rail_activity(palette: Palette) -> impl IntoElement {
     div()
-        .id(id)
+        .id("rail-activity")
         .w(px(52.))
         .py(px(space::XS))
         .flex()
@@ -91,13 +75,7 @@ fn rail_action(
         .items_center()
         .gap(px(2.))
         .rounded(px(radius::SM))
-        .text_color(rgb(if active {
-            palette.nav_text
-        } else {
-            palette.nav_muted
-        }))
-        .when(active, |action| action.bg(rgb(palette.nav_hover)))
-        .hover(|style| style.bg(rgb(palette.nav_hover)))
-        .child(Icon::new(icon).size(px(dimension::RAIL_ICON)))
-        .child(div().text_size(px(9.)).child(label))
+        .text_color(rgb(palette.nav_muted))
+        .child(Icon::new(IconName::CircleDot).size(px(dimension::RAIL_ICON)))
+        .child(div().text_size(px(9.)).child("Activity"))
 }

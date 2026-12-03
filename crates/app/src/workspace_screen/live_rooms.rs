@@ -19,7 +19,9 @@ use super::{
     typing_presence::TypingPresence,
 };
 use crate::{
-    WorkspaceStatus, design::components::WorkspaceEmptyState, presentation::message_prompt,
+    WorkspaceStatus,
+    design::components::{SidebarDestination, WorkspaceEmptyState},
+    presentation::message_prompt,
     workspace_connection::WorkspaceConnection,
 };
 
@@ -199,6 +201,7 @@ impl WorkspaceScreen {
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.sidebar_scroll = ScrollHandle::new();
+        self.sidebar_destination = SidebarDestination::Home;
         self.narrow_navigation.set_open(false, window, cx);
         self.load_live_rooms(window, cx);
         cx.notify();
