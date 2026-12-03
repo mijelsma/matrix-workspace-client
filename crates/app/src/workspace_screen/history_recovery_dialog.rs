@@ -202,7 +202,9 @@ impl Render for HistoryRecoveryDialog {
         let recovering = self.restoring.is_some();
         let error = self.error.map(|error| match error {
             HistoryRecoveryError::MissingKey => "Enter your Matrix recovery key.",
-            HistoryRecoveryError::InvalidKey => "This key could not unlock the backup. Check your Matrix recovery key.",
+            HistoryRecoveryError::MalformedKey => "This recovery key is incomplete or mistyped. Copy it again from the device where you saved it.",
+            HistoryRecoveryError::KeyMismatch => "This recovery key or passphrase does not match the signed-in Matrix account.",
+            HistoryRecoveryError::BackupKeyMismatch => "The current message backup uses a different key from this account’s recovery settings.",
             HistoryRecoveryError::BackupUnavailable => "This account has no usable key backup. Use the device where you can still read these messages.",
             HistoryRecoveryError::SessionChanged => "The active Matrix account changed.",
             HistoryRecoveryError::RoomUnavailable => "This conversation is unavailable in the active account.",
@@ -217,7 +219,10 @@ impl Render for HistoryRecoveryDialog {
                 div()
                     .text_size(px(typography::META))
                     .text_color(rgb(palette.text_muted))
-                    .child("Use this account's existing Matrix recovery key to download the keys for this conversation."),
+                    .child(format!(
+                        "Enter the recovery key saved for {}. Spaces in a recovery key are optional.",
+                        self.account.user_id(),
+                    )),
             )
             .child(
                 Input::new(&self.input)

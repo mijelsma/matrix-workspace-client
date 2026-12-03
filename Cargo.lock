@@ -5627,6 +5627,7 @@ dependencies = [
  "js-sys",
  "keyring",
  "matrix-sdk",
+ "matrix-sdk-crypto",
  "matrix-workspace-core",
  "mime_guess",
  "open",

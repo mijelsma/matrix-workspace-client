@@ -1,7 +1,9 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HistoryRecoveryError {
     MissingKey,
-    InvalidKey,
+    MalformedKey,
+    KeyMismatch,
+    BackupKeyMismatch,
     BackupUnavailable,
     SessionChanged,
     RoomUnavailable,

@@ -6863,7 +6863,7 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
         window.render_frame(cx);
         assert_eq!(
             window.find("history-recovery-error").label(),
-            Some("This key could not unlock the backup. Check your Matrix recovery key."),
+            Some("This recovery key or passphrase does not match the signed-in Matrix account."),
         );
         window.click("matrix-history-recovery-key", cx);
         window.input("synthetic valid key", cx);
@@ -6902,7 +6902,7 @@ impl EncryptionRecovery for FixtureRecovery {
         let result = if key.as_str() == "synthetic valid key" {
             Ok(())
         } else {
-            Err(HistoryRecoveryError::InvalidKey)
+            Err(HistoryRecoveryError::KeyMismatch)
         };
         Box::pin(async move { result })
     }

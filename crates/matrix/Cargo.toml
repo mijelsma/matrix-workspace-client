@@ -13,6 +13,7 @@ hex.workspace = true
 futures-channel.workspace = true
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 hkdf = "=0.13.0"
+matrix-sdk-crypto = { version = "=0.20.0", default-features = false }
 matrix-workspace-core.workspace = true
 mime_guess = "=2.0.5"
 serde.workspace = true

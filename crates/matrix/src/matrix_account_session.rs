@@ -1881,7 +1881,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recovery_reports_a_missing_backup_without_mutating_the_account() {
+    async fn recovery_rechecks_a_backup_created_after_the_first_attempt() {
+        use matrix_sdk::ruma::room_id;
+        use matrix_sdk_crypto::{
+            olm::{InboundGroupSession, SenderData},
+            secret_storage::SecretStorageKey,
+            store::types::BackupDecryptionKey,
+            types::EventEncryptionAlgorithm,
+            vodozemac::{
+                megolm::{GroupSession, SessionConfig},
+                olm::Account,
+            },
+        };
+        use wiremock::matchers::query_param;
+        use zeroize::Zeroizing;
+
         let server = matrix_homeserver().await;
         mock_login(&server, 200, successful_login()).await;
         let directory = TempDir::new().expect("create isolated app data");
@@ -1901,13 +1915,13 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
+        let missing_backup = Mock::given(method("GET"))
             .and(path("/_matrix/client/v3/room_keys/version"))
             .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
                 "errcode": "M_NOT_FOUND",
                 "error": "Synthetic missing backup"
             })))
-            .mount(&server)
+            .mount_as_scoped(&server)
             .await;
         session
             .load_room_directory(account.clone())
@@ -1917,12 +1931,111 @@ mod tests {
         assert_eq!(
             session
                 .recover_room_history(
-                    account,
+                    account.clone(),
                     HistoryRecoveryRequest::new("!room:example.org".into(), "synthetic key".into())
                         .unwrap(),
                 )
                 .await,
             Err(HistoryRecoveryError::BackupUnavailable),
+        );
+        drop(missing_backup);
+        let saved = SecretStorageKey::new();
+        let backup_key = BackupDecryptionKey::new();
+        let backup_public_key = backup_key.megolm_v1_public_key();
+        let other = Zeroizing::new(SecretStorageKey::new().to_base58());
+        for (endpoint, response) in [
+            ("/_matrix/client/v3/room_keys/version".into(), serde_json::json!({
+                "algorithm":"m.megolm_backup.v1.curve25519-aes-sha2",
+                "auth_data":{"public_key":backup_public_key.to_base64(),"signatures":{}},
+                    "count":1, "etag":"fixture", "version":"1"
+            })),
+            ("/_matrix/client/v3/user/@alice:example.org/account_data/m.secret_storage.default_key".into(), serde_json::json!({
+                "key": saved.key_id()
+            })),
+            (format!("/_matrix/client/v3/user/@alice:example.org/account_data/{}", saved.event_type()),
+                serde_json::to_value(saved.event_content()).unwrap()),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(200).set_body_json(response))
+                .mount(&server)
+                .await;
+        }
+        assert_eq!(
+            session
+                .recover_room_history(
+                    account.clone(),
+                    HistoryRecoveryRequest::new("!room:example.org".into(), other.as_str().into())
+                        .unwrap(),
+                )
+                .await,
+            Err(HistoryRecoveryError::KeyMismatch),
+        );
+        let room_id = room_id!("!room:example.org");
+        let sender = Account::new();
+        let sender_key = sender.curve25519_key();
+        let signing_key = sender.ed25519_key();
+        let mut group = GroupSession::new(SessionConfig::version_1());
+        let inbound = InboundGroupSession::new(
+            sender_key,
+            signing_key,
+            room_id,
+            &group.session_key(),
+            SenderData::unknown(),
+            None,
+            EventEncryptionAlgorithm::MegolmV1AesSha2,
+            None,
+            false,
+        )
+        .unwrap();
+        let encrypted_key = backup_public_key.encrypt(inbound).await.unwrap();
+        let session_id = group.session_id();
+        let event = group.encrypt(serde_json::json!({
+            "type":"m.room.message", "room_id":room_id, "content":{"msgtype":"m.text","body":"Recovered synthetic message"}
+        }).to_string());
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/rooms/!room:example.org/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "start":"fixture", "chunk":[{
+                    "event_id":"$recover", "sender":"@alice:example.org", "origin_server_ts":1760000000000u64,
+                    "room_id":room_id, "type":"m.room.encrypted", "content":{
+                        "algorithm":"m.megolm.v1.aes-sha2", "session_id":session_id,
+                        "sender_key":sender_key.to_base64(), "device_id":"FIXTURE", "ciphertext":event.to_base64()
+                    }
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let before = session
+            .load_room_history(account.clone(), room_id.to_string(), None)
+            .await
+            .unwrap();
+        assert!(before.timeline.has_unavailable_encrypted_events);
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/room_keys/keys/!room:example.org"))
+            .and(query_param("version", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "sessions":{session_id:encrypted_key}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let raw = Zeroizing::new(backup_key.to_base58());
+        session
+            .recover_room_history(
+                account.clone(),
+                HistoryRecoveryRequest::new(room_id.to_string(), raw.as_str().into()).unwrap(),
+            )
+            .await
+            .unwrap();
+        let after = session
+            .load_room_history(account, room_id.to_string(), None)
+            .await
+            .unwrap();
+        assert!(!after.timeline.has_unavailable_encrypted_events);
+        assert_eq!(
+            after.timeline.messages[0].body(),
+            "Recovered synthetic message"
         );
         assert!(
             server

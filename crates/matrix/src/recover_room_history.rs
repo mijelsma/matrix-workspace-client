@@ -1,4 +1,5 @@
 use matrix_sdk::{Client, encryption::secret_storage::SecretStorageError};
+use matrix_sdk_crypto::secret_storage::DecodeError;
 use matrix_workspace_core::{HistoryRecoveryError, HistoryRecoveryRequest};
 
 use crate::room_directory::joined_room;
@@ -12,17 +13,36 @@ pub(crate) async fn recover_room_history(
     let encryption = client.encryption();
     let backups = encryption.backups();
     if !backups
-        .exists_on_server()
+        .fetch_exists_on_server()
         .await
         .map_err(|_| HistoryRecoveryError::RequestFailed)?
     {
         return Err(HistoryRecoveryError::BackupUnavailable);
     }
-    let store = encryption
+    let store = match encryption
         .secret_storage()
         .open_secret_store(key.trim())
         .await
-        .map_err(secret_storage_error)?;
+    {
+        Ok(store) => store,
+        Err(error) => {
+            #[cfg(not(target_family = "wasm"))]
+            if matches!(
+                error,
+                SecretStorageError::SecretStorageKey(DecodeError::Mac(_))
+                    | SecretStorageError::MissingKeyInfo { .. }
+            ) && crate::recover_backup_key::recover_backup_key(
+                &client,
+                room.room_id(),
+                key.trim(),
+            )
+            .await?
+            {
+                return Ok(());
+            }
+            return Err(secret_storage_error(error));
+        }
+    };
     drop(key);
     store.import_secrets().await.map_err(secret_storage_error)?;
     if !backups.are_enabled().await {
@@ -45,12 +65,70 @@ pub(crate) async fn recover_room_history(
 
 fn secret_storage_error(error: SecretStorageError) -> HistoryRecoveryError {
     match error {
-        SecretStorageError::SecretStorageKey(_) => HistoryRecoveryError::InvalidKey,
-        SecretStorageError::MissingKeyInfo { .. }
-        | SecretStorageError::InconsistentBackupDecryptionKey
-        | SecretStorageError::MissingOrInvalidBackupDecryptionKey => {
-            HistoryRecoveryError::BackupUnavailable
+        SecretStorageError::SecretStorageKey(DecodeError::Mac(_)) => {
+            HistoryRecoveryError::KeyMismatch
         }
+        SecretStorageError::SecretStorageKey(
+            DecodeError::Base58(_)
+            | DecodeError::KeyLength(..)
+            | DecodeError::Prefix(..)
+            | DecodeError::Parity(..),
+        ) => HistoryRecoveryError::MalformedKey,
+        SecretStorageError::InconsistentBackupDecryptionKey => {
+            HistoryRecoveryError::BackupKeyMismatch
+        }
+        SecretStorageError::MissingKeyInfo { .. }
+        | SecretStorageError::MissingOrInvalidBackupDecryptionKey
+        | SecretStorageError::SecretStorageKey(_)
+        | SecretStorageError::Decryption(_)
+        | SecretStorageError::Json(_) => HistoryRecoveryError::BackupUnavailable,
         _ => HistoryRecoveryError::RequestFailed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk_crypto::secret_storage::SecretStorageKey;
+    use zeroize::Zeroizing;
+
+    use super::*;
+
+    #[test]
+    fn separates_a_damaged_key_from_a_valid_key_for_another_account() {
+        let saved = SecretStorageKey::new();
+        let description = saved.event_content().clone();
+        let other = Zeroizing::new(SecretStorageKey::new().to_base58());
+
+        let malformed = SecretStorageKey::from_account_data("not Base58!", description.clone());
+        assert_eq!(
+            malformed
+                .err()
+                .map(|error| secret_storage_error(error.into())),
+            Some(HistoryRecoveryError::MalformedKey)
+        );
+        let mismatch = SecretStorageKey::from_account_data(&other, description);
+        assert_eq!(
+            mismatch
+                .err()
+                .map(|error| secret_storage_error(error.into())),
+            Some(HistoryRecoveryError::KeyMismatch)
+        );
+        assert_eq!(
+            secret_storage_error(SecretStorageError::InconsistentBackupDecryptionKey),
+            HistoryRecoveryError::BackupKeyMismatch
+        );
+    }
+
+    #[test]
+    fn the_same_recovery_key_matches_grouped_and_compact_inputs() {
+        let saved = SecretStorageKey::new();
+        let grouped = Zeroizing::new(saved.to_base58());
+        let compact: Zeroizing<String> =
+            Zeroizing::new(grouped.chars().filter(|ch| !ch.is_whitespace()).collect());
+        for input in [&grouped, &compact] {
+            assert!(
+                SecretStorageKey::from_account_data(input, saved.event_content().clone()).is_ok()
+            );
+        }
     }
 }
