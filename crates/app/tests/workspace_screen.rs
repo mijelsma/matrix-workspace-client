@@ -4387,8 +4387,9 @@ fn reconnects_with_the_draft_and_cancels_live_sync_on_sign_out(cx: &mut TestAppC
     ));
     let cancelled = Rc::new(Cell::new(false));
     let signal = DropSignal(cancelled.clone());
-    let updates: [RoomSyncFuture; 3] = [
+    let updates: [RoomSyncFuture; 4] = [
         Box::pin(async { Err(RoomSyncError::Unavailable) }),
+        Box::pin(async { Err(RoomSyncError::StorageUnavailable) }),
         Box::pin(async { Ok(RoomSyncBatch::default()) }),
         Box::pin(async move {
             let _signal = signal;
@@ -4398,6 +4399,10 @@ fn reconnects_with_the_draft_and_cancels_live_sync_on_sign_out(cx: &mut TestAppC
     adapter.updates.borrow_mut().extend(updates);
     let window = open_restored_workspace(cx, adapter);
     let offline = ("status-banner", WorkspaceStatus::Offline as usize);
+    let storage_unavailable = (
+        "status-banner",
+        WorkspaceStatus::StorageUnavailable as usize,
+    );
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -4423,6 +4428,19 @@ fn reconnects_with_the_draft_and_cancels_live_sync_on_sign_out(cx: &mut TestAppC
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find(offline).is_none());
+        assert!(window.try_find(storage_unavailable).is_some());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Keep this draft offline")
+        );
+    })
+    .expect("show local storage failure while preserving the conversation");
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(offline).is_none());
+        assert!(window.try_find(storage_unavailable).is_none());
         assert_eq!(
             window.find_by_label("Message #studio").value(),
             Some("Keep this draft offline")

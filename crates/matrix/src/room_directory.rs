@@ -1,5 +1,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
+#[cfg(not(target_family = "wasm"))]
+use futures_util::FutureExt as _;
 use matrix_sdk::{
     Client, Error, RoomDisplayName, RoomMemberships, RoomState,
     config::{RequestConfig, SyncSettings},
@@ -19,7 +21,9 @@ use matrix_workspace_core::{
 };
 
 use crate::{
-    matrix_data_source::{CACHE_FALLBACK_DEADLINE, homeserver_unavailable},
+    matrix_data_source::{
+        CACHE_FALLBACK_DEADLINE, homeserver_unavailable, local_store_unavailable,
+    },
     session_refresh::session_was_rejected,
     space_directory::project_spaces,
 };
@@ -37,22 +41,27 @@ pub(crate) async fn load_room_directory(
     let mut filter = FilterDefinition::default();
     // Keep room state available to the SDK and load message history on demand.
     filter.room.timeline = RoomEventFilter::ignore_all();
-    let result = timeout(
-        client.sync_once(
-            SyncSettings::new()
-                .timeout(Duration::ZERO)
-                .filter(Filter::FilterDefinition(filter)),
-        ),
-        CACHE_FALLBACK_DEADLINE,
-    )
-    .await;
+    let sync = client.sync_once(
+        SyncSettings::new()
+            .timeout(Duration::ZERO)
+            .filter(Filter::FilterDefinition(filter)),
+    );
+    // Keep the SDK and HTTP transport’s nested future types out of the
+    // native adapter task’s Send check.
+    #[cfg(not(target_family = "wasm"))]
+    let sync = sync.boxed();
+    let result = timeout(sync, CACHE_FALLBACK_DEADLINE).await;
     let source = match result {
         Ok(Ok(_)) => MatrixDataSource::Homeserver,
         Ok(Err(Error::Http(error))) if session_was_rejected(&error) => {
             return Err(RoomDirectoryError::SessionExpired);
         }
         Ok(Err(error)) if !homeserver_unavailable(&error) => {
-            return Err(RoomDirectoryError::Unavailable);
+            return Err(if local_store_unavailable(&error) {
+                RoomDirectoryError::StorageUnavailable
+            } else {
+                RoomDirectoryError::Unavailable
+            });
         }
         Ok(Err(_)) | Err(_) => MatrixDataSource::DeviceCache,
     };

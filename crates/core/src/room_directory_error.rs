@@ -2,5 +2,6 @@
 pub enum RoomDirectoryError {
     SessionChanged,
     SessionExpired,
+    StorageUnavailable,
     Unavailable,
 }

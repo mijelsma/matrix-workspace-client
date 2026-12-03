@@ -25,6 +25,12 @@ pub fn status_banner(
             "↻",
             "You're offline · drafts remain available while we reconnect",
         ),
+        WorkspaceStatus::StorageUnavailable => (
+            palette.warning_soft,
+            palette.warning,
+            "↻",
+            "Local Matrix storage is unavailable · retrying sync",
+        ),
         WorkspaceStatus::SessionExpired => (
             palette.danger_soft,
             palette.danger,

@@ -13,6 +13,7 @@ use matrix_workspace_core::{
 };
 
 use crate::{
+    matrix_data_source::local_store_unavailable,
     message_authors::apply_message_authors,
     public_read_receipts::sync_receipts,
     room_directory::{project_directory, visible_memberships},
@@ -31,6 +32,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
         .await
         .map_err(|error| match error {
             Error::Http(error) if session_was_rejected(&error) => RoomSyncError::SessionExpired,
+            error if local_store_unavailable(&error) => RoomSyncError::StorageUnavailable,
             _ => RoomSyncError::Unavailable,
         })?;
     let direct_rooms_changed = update.account_data.iter().any(|event| {

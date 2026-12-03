@@ -2,5 +2,6 @@
 pub enum RoomSyncError {
     SessionChanged,
     SessionExpired,
+    StorageUnavailable,
     Unavailable,
 }

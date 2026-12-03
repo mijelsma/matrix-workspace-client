@@ -273,6 +273,9 @@ impl WorkspaceScreen {
                     Ok(_) => None,
                     Err(RoomSyncError::SessionChanged) => break,
                     Err(RoomSyncError::SessionExpired) => Some(WorkspaceStatus::SessionExpired),
+                    Err(RoomSyncError::StorageUnavailable) => {
+                        Some(WorkspaceStatus::StorageUnavailable)
+                    }
                     Err(RoomSyncError::Unavailable) => Some(WorkspaceStatus::Offline),
                 };
                 let current = screen.update_in(cx, |screen, window, cx| {
@@ -281,7 +284,7 @@ impl WorkspaceScreen {
                 if !matches!(current, Ok(true)) || status == Some(WorkspaceStatus::SessionExpired) {
                     break;
                 }
-                if status == Some(WorkspaceStatus::Offline) {
+                if status.is_some_and(WorkspaceStatus::sync_will_retry) {
                     cx.background_executor().timer(retry).await;
                     retry = (retry * 2).min(Duration::from_secs(30));
                 } else {
@@ -311,7 +314,10 @@ impl WorkspaceScreen {
             return false;
         };
         let mut changed = live.sync_status != status;
-        let reconnecting = live.sync_status == Some(WorkspaceStatus::Offline) && status.is_none();
+        let reconnecting = live
+            .sync_status
+            .is_some_and(WorkspaceStatus::sync_will_retry)
+            && status.is_none();
         live.sync_status = status;
         if changed && status.is_some() {
             live.typing = TypingPresence::default();
@@ -420,6 +426,9 @@ impl WorkspaceScreen {
                     RoomDirectoryError::SessionChanged => "The active Matrix session changed.",
                     RoomDirectoryError::SessionExpired => {
                         "Your Matrix session expired. Sign in again to continue."
+                    }
+                    RoomDirectoryError::StorageUnavailable => {
+                        "Local Matrix storage is unavailable."
                     }
                     RoomDirectoryError::Unavailable => {
                         "The homeserver could not provide your channels."

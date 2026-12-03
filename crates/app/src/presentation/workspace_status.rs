@@ -7,4 +7,11 @@ pub enum WorkspaceStatus {
     SessionExpired,
     ReactionDenied,
     ReactionFailed,
+    StorageUnavailable,
+}
+
+impl WorkspaceStatus {
+    pub(crate) fn sync_will_retry(self) -> bool {
+        matches!(self, Self::Offline | Self::StorageUnavailable)
+    }
 }
