@@ -2,7 +2,9 @@
 use std::path::Path;
 
 use matrix_sdk::Client;
-use matrix_sdk::{Error, authentication::matrix::MatrixSession, store::RoomLoadSettings};
+use matrix_sdk::{
+    Error, authentication::matrix::MatrixSession, config::RequestConfig, store::RoomLoadSettings,
+};
 
 use crate::{PersistentClientError, homeserver_input::validate_homeserver_input};
 
@@ -33,7 +35,7 @@ impl PersistentMatrixClient {
     }
 }
 
-/// Opens the native SDK state, event-cache, media, and crypto stores in SQLite.
+/// Opens the SQLite SDK stores for an already resolved homeserver.
 #[cfg(not(target_family = "wasm"))]
 pub async fn open_persistent_client(
     homeserver: &str,
@@ -47,7 +49,8 @@ pub async fn open_persistent_client(
     }
 
     let client = Client::builder()
-        .server_name_or_homeserver_url(homeserver)
+        .homeserver_url(homeserver)
+        .request_config(RequestConfig::short_retry())
         .handle_refresh_tokens()
         .sqlite_store(store_path, store_passphrase)
         .build()
@@ -56,7 +59,7 @@ pub async fn open_persistent_client(
     Ok(PersistentMatrixClient { client })
 }
 
-/// Opens the browser SDK state, event-cache, media, and crypto stores in IndexedDB.
+/// Opens the IndexedDB SDK stores for an already resolved homeserver.
 #[cfg(target_family = "wasm")]
 pub async fn open_persistent_client(
     homeserver: &str,
@@ -70,7 +73,8 @@ pub async fn open_persistent_client(
     }
 
     let client = Client::builder()
-        .server_name_or_homeserver_url(homeserver)
+        .homeserver_url(homeserver)
+        .request_config(RequestConfig::short_retry())
         .handle_refresh_tokens()
         .indexeddb_store(store_name, store_passphrase)
         .build()

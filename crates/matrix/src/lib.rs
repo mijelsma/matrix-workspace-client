@@ -14,6 +14,7 @@ mod homeserver_input;
 mod homeserver_probe;
 mod join_channel;
 mod matrix_account_session;
+mod matrix_data_source;
 mod matrix_homeserver_discovery;
 mod matrix_timestamp;
 mod message_authors;

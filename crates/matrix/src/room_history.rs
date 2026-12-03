@@ -15,14 +15,16 @@ use matrix_sdk::{
         },
         room_version_rules::RedactionRules,
     },
+    timeout::timeout,
 };
 use matrix_workspace_core::{
-    FormattedMessageBody, Message, MessageEdit, MessageReaction, MessageTimestamp,
-    RoomHistoryError, RoomHistoryPage, RoomTimeline,
+    FormattedMessageBody, MatrixDataSource, Message, MessageEdit, MessageReaction,
+    MessageTimestamp, RoomHistoryError, RoomHistoryPage, RoomTimeline,
 };
 
 use crate::{
     attachment_metadata::read_attachment,
+    matrix_data_source::{CACHE_FALLBACK_DEADLINE, homeserver_unavailable},
     matrix_timestamp::{utc_datetime, utc_minute_label},
     message_authors::apply_message_authors,
     room_directory::joined_room,
@@ -38,6 +40,7 @@ pub(crate) async fn load_room_history(
     let room = joined_room(&client, &room_id).ok_or(RoomHistoryError::RoomUnavailable)?;
     let mut options = MessagesOptions::backward();
     options.limit = HISTORY_PAGE_SIZE.into();
+    let recent = before.is_none();
     options.from = before;
     options.filter.types = Some(vec![
         "m.room.message".into(),
@@ -45,16 +48,43 @@ pub(crate) async fn load_room_history(
         "m.room.redaction".into(),
         "m.reaction".into(),
     ]);
-    let page = room
-        .messages(options)
-        .await
-        .map_err(|_| RoomHistoryError::RequestFailed)?;
-
-    let mut timeline = project_timeline(page.chunk.into_iter().rev(), &redaction_rules(&room));
+    let result = if recent {
+        timeout(room.messages(options), CACHE_FALLBACK_DEADLINE).await
+    } else {
+        Ok(room.messages(options).await)
+    };
+    let (source, events, previous) = match result {
+        Ok(Ok(page)) => {
+            let mut events = page.chunk;
+            events.reverse();
+            (MatrixDataSource::Homeserver, events, page.end)
+        }
+        Ok(Err(error)) if !recent || !homeserver_unavailable(&error) => {
+            return Err(RoomHistoryError::RequestFailed);
+        }
+        Ok(Err(_)) | Err(_) => {
+            let cache = client
+                .event_cache()
+                .ok_or(RoomHistoryError::RequestFailed)?;
+            let (room_cache, _keep_cache) = cache
+                .room(room.room_id())
+                .await
+                .map_err(|_| RoomHistoryError::RequestFailed)?;
+            let mut events = room_cache
+                .events()
+                .await
+                .map_err(|_| RoomHistoryError::RequestFailed)?;
+            let older = events.len().saturating_sub(HISTORY_PAGE_SIZE as usize);
+            events.drain(..older);
+            (MatrixDataSource::DeviceCache, events, None)
+        }
+    };
+    let mut timeline = project_timeline(events, &redaction_rules(&room));
     apply_message_authors(&room, &mut timeline.messages).await;
     Ok(RoomHistoryPage {
+        source,
         timeline,
-        previous: page.end,
+        previous,
     })
 }
 

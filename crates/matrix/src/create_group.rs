@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use matrix_sdk::{Client, ruma::UserId};
-use matrix_workspace_core::{GroupCreationError, Room, RoomKind};
+use matrix_workspace_core::{GroupCreationError, MatrixDataSource, Room, RoomKind};
 
 use crate::{private_room_creation::private_encrypted_room, room_directory::project_joined_room};
 
@@ -42,5 +42,10 @@ pub(crate) async fn create_group(
             GroupCreationError::RequestFailed
         }
     })?;
-    Ok(project_joined_room(&room, Some((RoomKind::Group, &initial_label))).await)
+    Ok(project_joined_room(
+        &room,
+        Some((RoomKind::Group, &initial_label)),
+        MatrixDataSource::Homeserver,
+    )
+    .await)
 }

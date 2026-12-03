@@ -2,7 +2,7 @@ use matrix_sdk::{
     Client, RoomState,
     ruma::{DirectUserIdentifier, UserId, events::direct::DirectEventContent},
 };
-use matrix_workspace_core::{DirectChatError, Room, RoomKind};
+use matrix_workspace_core::{DirectChatError, MatrixDataSource, Room, RoomKind};
 
 use crate::room_directory::{direct_peer_names, is_group, project_joined_room};
 
@@ -17,7 +17,13 @@ pub(crate) async fn open_direct_chat(
 
     let mut existing = None;
     for room in client.get_dm_rooms(&peer) {
-        if !is_group(&room, 1, direct_peer_names(&room).await.len()) {
+        if !is_group(
+            &room,
+            1,
+            direct_peer_names(&room, MatrixDataSource::Homeserver)
+                .await
+                .len(),
+        ) {
             existing = Some(room);
             break;
         }
@@ -39,7 +45,12 @@ pub(crate) async fn open_direct_chat(
             }
         })?
     };
-    Ok(project_joined_room(&room, Some((RoomKind::Direct, peer.as_str()))).await)
+    Ok(project_joined_room(
+        &room,
+        Some((RoomKind::Direct, peer.as_str())),
+        MatrixDataSource::Homeserver,
+    )
+    .await)
 }
 
 async fn direct_room_before_sync(
@@ -71,7 +82,13 @@ async fn direct_room_before_sync(
             continue;
         };
         let target_count = direct.values().filter(|rooms| rooms.contains(id)).count();
-        if !is_group(&room, target_count, direct_peer_names(&room).await.len()) {
+        if !is_group(
+            &room,
+            target_count,
+            direct_peer_names(&room, MatrixDataSource::Homeserver)
+                .await
+                .len(),
+        ) {
             return Ok(Some(room));
         }
     }

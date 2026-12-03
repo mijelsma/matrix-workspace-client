@@ -1,5 +1,5 @@
 use matrix_sdk::Client;
-use matrix_workspace_core::{ChannelCreationError, Room, RoomKind};
+use matrix_workspace_core::{ChannelCreationError, MatrixDataSource, Room, RoomKind};
 
 use crate::{private_room_creation::private_encrypted_room, room_directory::project_joined_room};
 
@@ -24,5 +24,10 @@ pub(crate) async fn create_channel(
             ChannelCreationError::RequestFailed
         }
     })?;
-    Ok(project_joined_room(&room, Some((RoomKind::Channel, name))).await)
+    Ok(project_joined_room(
+        &room,
+        Some((RoomKind::Channel, name)),
+        MatrixDataSource::Homeserver,
+    )
+    .await)
 }

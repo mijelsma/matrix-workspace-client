@@ -5,8 +5,8 @@ use gpui_kit::{
     component::button::Button,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, ConversationDraft, ConversationDrafts, EncryptionRecovery, RoomAccess,
-    RoomDirectoryError, RoomSyncBatch, RoomSyncError,
+    AuthenticatedAccount, ConversationDraft, ConversationDrafts, EncryptionRecovery,
+    MatrixDataSource, RoomAccess, RoomDirectoryError, RoomSyncBatch, RoomSyncError,
 };
 
 use super::{
@@ -218,6 +218,9 @@ impl WorkspaceScreen {
                 };
                 live.phase = match result {
                     Ok(directory) => {
+                        if directory.source == MatrixDataSource::DeviceCache {
+                            live.sync_status = Some(WorkspaceStatus::Offline);
+                        }
                         screen.workspace.replace_rooms(directory.joined);
                         live.invitations.reconcile(directory.invitations);
                         live.spaces.reconcile(directory.spaces);
@@ -294,6 +297,7 @@ impl WorkspaceScreen {
             return false;
         };
         let mut changed = live.sync_status != status;
+        let reconnecting = live.sync_status == Some(WorkspaceStatus::Offline) && status.is_none();
         live.sync_status = status;
         if changed && status.is_some() {
             live.typing = TypingPresence::default();
@@ -363,6 +367,14 @@ impl WorkspaceScreen {
         if changed {
             cx.notify();
         }
+        if reconnecting
+            && self
+                .live_rooms
+                .as_ref()
+                .is_some_and(|live| live.history.is_cached())
+        {
+            self.load_room_history(window, cx);
+        }
         true
     }
 
@@ -371,11 +383,15 @@ impl WorkspaceScreen {
         has_conversations: bool,
         cx: &Context<Self>,
     ) -> WorkspaceEmptyState {
-        match self.current_live_rooms(cx).map(|live| &live.phase) {
+        let live = self.current_live_rooms(cx);
+        match live.map(|live| &live.phase) {
             Some(LoadPhase::Loading { .. }) => WorkspaceEmptyState::LoadingChannels,
             Some(LoadPhase::Failed(error)) => WorkspaceEmptyState::ChannelsUnavailable {
                 detail: match error {
                     RoomDirectoryError::SessionChanged => "The active Matrix session changed.",
+                    RoomDirectoryError::SessionExpired => {
+                        "Your Matrix session expired. Sign in again to continue."
+                    }
                     RoomDirectoryError::Unavailable => {
                         "The homeserver could not provide your channels."
                     }
@@ -390,6 +406,9 @@ impl WorkspaceScreen {
                     .into_any_element(),
             },
             _ if has_conversations => WorkspaceEmptyState::Unselected,
+            _ if live.is_some_and(|live| live.sync_status == Some(WorkspaceStatus::Offline)) => {
+                WorkspaceEmptyState::CachedRoomsEmpty
+            }
             _ => WorkspaceEmptyState::Workspace,
         }
     }

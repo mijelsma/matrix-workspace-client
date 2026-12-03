@@ -9,7 +9,8 @@ use gpui_kit::{
     px, rgb,
 };
 use matrix_workspace_core::{
-    ConversationTimeline, Message, MessageEdit, RoomHistoryError, RoomHistoryPage, RoomTimeline,
+    ConversationTimeline, MatrixDataSource, Message, MessageEdit, RoomHistoryError,
+    RoomHistoryPage, RoomTimeline,
 };
 
 use super::{TimelineRowLayout, WorkspaceScreen, conversation_width};
@@ -49,6 +50,7 @@ enum EarlierHistory {
     Available(String),
     Loading { _task: Task<()> },
     Failed(String),
+    Cached { refresh: Option<Task<()>> },
     Exhausted,
 }
 
@@ -59,6 +61,10 @@ impl EarlierHistory {
 }
 
 impl RoomHistory {
+    pub(super) fn is_cached(&self) -> bool {
+        matches!(&self.phase, HistoryPhase::Loaded(loaded) if matches!(loaded.earlier, EarlierHistory::Cached { .. }))
+    }
+
     pub(super) fn message(&self, id: &str) -> Option<&Message> {
         self.messages().iter().find(|message| message.id == id)
     }
@@ -86,8 +92,12 @@ impl RoomHistory {
     }
 
     pub(super) fn clear(&mut self) {
-        self.phase = HistoryPhase::Idle;
+        self.clear_selection();
         self.awaiting_history.clear();
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.phase = HistoryPhase::Idle;
     }
 
     pub(super) fn clear_pending_encryption_warning(&mut self, room_id: &str) {
@@ -122,6 +132,14 @@ impl RoomHistory {
         incoming: RoomTimeline,
     ) -> Option<usize> {
         if selected && let HistoryPhase::Loaded(loaded) = &mut self.phase {
+            if matches!(loaded.earlier, EarlierHistory::Cached { refresh: Some(_) }) {
+                // Keep rendering sync updates and replay them over the latest
+                // server page, which may have been captured before they arrived.
+                self.awaiting_history
+                    .entry(room_id.to_owned())
+                    .or_default()
+                    .push(incoming.clone());
+            }
             let timeline = &mut loaded.timeline;
             return timeline
                 .append(incoming)
@@ -175,6 +193,11 @@ impl WorkspaceScreen {
             return;
         };
         let earlier = before.is_some();
+        if !earlier
+            && matches!(&live.history.phase, HistoryPhase::Loaded(loaded) if matches!(loaded.earlier, EarlierHistory::Cached { refresh: Some(_) }))
+        {
+            return;
+        }
         live.history.request_id = live.history.request_id.wrapping_add(1);
         let request_id = live.history.request_id;
         let source = live.source.clone();
@@ -205,6 +228,10 @@ impl WorkspaceScreen {
             if let HistoryPhase::Loaded(loaded) = &mut live.history.phase {
                 loaded.earlier = EarlierHistory::Loading { _task: task };
             }
+        } else if let HistoryPhase::Loaded(loaded) = &mut live.history.phase
+            && let EarlierHistory::Cached { refresh } = &mut loaded.earlier
+        {
+            *refresh = Some(task);
         } else {
             self.timeline_scroll = gpui_kit::base::VirtualListScrollHandle::new();
             live.history.phase = HistoryPhase::Loading { _task: task };
@@ -220,8 +247,17 @@ impl WorkspaceScreen {
         let Some(live) = &mut self.live_rooms else {
             return;
         };
+        if let HistoryPhase::Loaded(loaded) = &mut live.history.phase
+            && let EarlierHistory::Cached { refresh } = &mut loaded.earlier
+            && !matches!(&result, Ok(page) if page.source == MatrixDataSource::Homeserver)
+        {
+            *refresh = None;
+            live.history.awaiting_history.remove(room_id);
+            return;
+        }
         let phase = match result {
             Ok(RoomHistoryPage {
+                source,
                 timeline: page,
                 previous,
             }) => {
@@ -237,7 +273,11 @@ impl WorkspaceScreen {
                 }
                 HistoryPhase::Loaded(Box::new(LoadedHistory {
                     timeline,
-                    earlier: EarlierHistory::with_position(previous),
+                    earlier: if source == MatrixDataSource::DeviceCache {
+                        EarlierHistory::Cached { refresh: None }
+                    } else {
+                        EarlierHistory::with_position(previous)
+                    },
                     fetched_positions: HashSet::new(),
                 }))
             }
@@ -277,6 +317,7 @@ impl WorkspaceScreen {
         let Ok(RoomHistoryPage {
             timeline: incoming,
             previous,
+            ..
         }) = result
         else {
             loaded.earlier = EarlierHistory::Failed(requested);
@@ -354,12 +395,11 @@ impl WorkspaceScreen {
         palette: Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let earlier = self
-            .current_live_rooms(cx)
-            .and_then(|live| match &live.history.phase {
-                HistoryPhase::Loaded(loaded) => Some(&loaded.earlier),
-                _ => None,
-            });
+        let live = self.current_live_rooms(cx);
+        let earlier = live.and_then(|live| match &live.history.phase {
+            HistoryPhase::Loaded(loaded) => Some(&loaded.earlier),
+            _ => None,
+        });
         let action = |id, label| {
             Button::new(id)
                 .compact()
@@ -388,6 +428,30 @@ impl WorkspaceScreen {
                 "retry-earlier-history",
                 "Couldn’t load earlier messages. Retry",
             ),
+            Some(EarlierHistory::Cached { refresh: Some(_) }) => div()
+                .id("cached-history-refreshing")
+                .role(Role::Status)
+                .child("Loading current messages…")
+                .into_any_element(),
+            Some(EarlierHistory::Cached { .. })
+                if live.is_some_and(|live| live.sync_status.is_none()) =>
+            {
+                Button::new("refresh-cached-history")
+                    .compact()
+                    .ghost()
+                    .label("Refresh from homeserver")
+                    .on_click(cx.listener(|screen, _: &ClickEvent, window, cx| {
+                        screen.load_room_history(window, cx)
+                    }))
+                    .into_any_element()
+            }
+            Some(EarlierHistory::Cached { .. }) => div()
+                .id("cached-room-history")
+                .test_support()
+                .role(Role::Status)
+                .aria_label("Showing messages saved on this device")
+                .child("Showing messages saved on this device")
+                .into_any_element(),
             _ => div()
                 .id("earlier-history-end")
                 .test_support()
@@ -449,6 +513,11 @@ impl WorkspaceScreen {
                     action: self.history_recovery_action(cx),
                 }
             }
+            Some(HistoryPhase::Loaded(loaded))
+                if matches!(loaded.earlier, EarlierHistory::Cached { .. }) =>
+            {
+                WorkspaceEmptyState::CachedHistoryEmpty
+            }
             Some(HistoryPhase::Loaded(_)) => WorkspaceEmptyState::RecentHistoryEmpty,
             Some(HistoryPhase::Failed(error)) => WorkspaceEmptyState::HistoryFailed {
                 detail: match error {
@@ -470,7 +539,14 @@ impl WorkspaceScreen {
             _ => WorkspaceEmptyState::HistoryLoading,
         };
         let has_earlier = self.current_live_rooms(cx).is_some_and(|live| {
-            matches!(&live.history.phase, HistoryPhase::Loaded(loaded) if !matches!(loaded.earlier, EarlierHistory::Exhausted))
+            let HistoryPhase::Loaded(loaded) = &live.history.phase else {
+                return false;
+            };
+            match loaded.earlier {
+                EarlierHistory::Exhausted => false,
+                EarlierHistory::Cached { refresh: None } => live.sync_status.is_none(),
+                _ => true,
+            }
         });
         div()
             .min_h(px(0.))

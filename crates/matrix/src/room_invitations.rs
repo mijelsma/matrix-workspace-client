@@ -2,7 +2,7 @@ use matrix_sdk::{
     Client, HttpError, RoomState,
     ruma::{RoomId, api::client::membership::leave_room},
 };
-use matrix_workspace_core::{InvitationError, InvitationResponse, Room};
+use matrix_workspace_core::{InvitationError, InvitationResponse, MatrixDataSource, Room};
 
 use crate::room_directory::project_joined_room;
 
@@ -27,7 +27,9 @@ pub(crate) async fn respond_to_invitation(
                         matrix_sdk::Error::Http(error) => map_http_error(&error),
                         _ => InvitationError::RequestFailed,
                     })?;
-            Ok(Some(project_joined_room(&joined, None).await))
+            Ok(Some(
+                project_joined_room(&joined, None, MatrixDataSource::Homeserver).await,
+            ))
         }
         InvitationResponse::Decline => {
             // The SDK's Room::leave also leaves predecessor rooms. Declining

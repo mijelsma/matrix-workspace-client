@@ -11,7 +11,7 @@ use std::sync::Arc as Shared;
 use std::sync::Mutex;
 
 use futures_util::StreamExt as _;
-use matrix_sdk::{Client, ClientBuildError, Error};
+use matrix_sdk::{Client, ClientBuildError, Error, timeout::timeout};
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDevices, AccountDirectory, AccountProfile,
     AuthenticatedAccount, ChannelCreationError, ChannelCreationFuture, ChannelJoinError,
@@ -55,6 +55,7 @@ use crate::{
     edit_message::edit_message,
     homeserver_input::validate_homeserver_input,
     join_channel::join_channel,
+    matrix_data_source::CACHE_FALLBACK_DEADLINE,
     open_persistent_client,
     recover_room_history::recover_room_history,
     redact_message::redact_message,
@@ -752,13 +753,13 @@ async fn validate_restored_account(
     client: &Client,
     expected_user_id: &str,
 ) -> Result<(), SessionRestoreError> {
-    match client.whoami().await {
-        Ok(response) if response.user_id.as_str() == expected_user_id => Ok(()),
-        Ok(_) => Err(SessionRestoreError::RestoreFailed),
-        Err(error) if session_was_rejected(&error) => Err(SessionRestoreError::RestoreFailed),
+    match timeout(client.whoami(), CACHE_FALLBACK_DEADLINE).await {
+        Ok(Ok(response)) if response.user_id.as_str() == expected_user_id => Ok(()),
+        Ok(Ok(_)) => Err(SessionRestoreError::RestoreFailed),
+        Ok(Err(error)) if session_was_rejected(&error) => Err(SessionRestoreError::RestoreFailed),
         // A transport failure leaves the locally restored session intact. Sync
         // owns reconnecting and will later surface a rejected access token.
-        Err(_) => Ok(()),
+        Ok(Err(_)) | Err(_) => Ok(()),
     }
 }
 
@@ -1227,6 +1228,94 @@ mod tests {
             .expect("restore saved SSO session")
             .expect("saved account");
         assert_eq!(restored, account);
+    }
+
+    #[tokio::test]
+    async fn reopens_cached_rooms_and_recent_events_when_the_homeserver_is_unavailable() {
+        use matrix_workspace_core::MatrixDataSource;
+
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence.clone());
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .unwrap();
+        let account = session.authenticate(request).await.unwrap();
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "next_batch":"cached-sync",
+                "rooms":{"join":{
+                    "!offline:example.org":{"timeline":{"events":[{
+                        "type":"m.room.message", "sender":"@bob:example.org", "event_id":"$cached-message", "origin_server_ts":1760000000000u64,
+                        "content":{"msgtype":"m.text","body":"Synthetic saved text"}
+                    }],"limited":false}},
+                    "!empty:example.org":{}
+                }}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let updates = session.sync_room_updates(account.clone()).await.unwrap();
+        assert_eq!(
+            updates.timelines[0].timeline.messages[0].id,
+            "$cached-message"
+        );
+        drop(session);
+
+        server.reset().await;
+        let unavailable = ResponseTemplate::new(503)
+            .set_body_json(serde_json::json!({"errcode":"M_UNKNOWN","error":"Synthetic outage"}));
+        for endpoint in [
+            "/_matrix/client/versions",
+            "/_matrix/client/v3/account/whoami",
+            "/_matrix/client/v3/sync",
+            "/_matrix/client/v3/rooms/!offline:example.org/messages",
+            "/_matrix/client/v3/rooms/!empty:example.org/messages",
+        ] {
+            Mock::given(method("GET"))
+                .and(path(endpoint))
+                .respond_with(unavailable.clone())
+                .mount(&server)
+                .await;
+        }
+        let restored = MatrixAccountSession::with_native_persistence(persistence);
+        assert_eq!(restored.restore().await.unwrap(), Some(account.clone()));
+        let other_homeserver = AuthenticatedAccount::new(
+            account.user_id().into(),
+            "https://different.example.org/".into(),
+        );
+        assert_eq!(
+            restored.load_room_directory(other_homeserver.clone()).await,
+            Err(RoomDirectoryError::SessionChanged)
+        );
+        assert!(matches!(
+            restored
+                .load_room_history(other_homeserver, "!offline:example.org".into(), None)
+                .await,
+            Err(RoomHistoryError::RoomUnavailable)
+        ));
+        let directory = restored.load_room_directory(account.clone()).await.unwrap();
+        assert_eq!(directory.source, MatrixDataSource::DeviceCache);
+        assert_eq!(directory.joined.len(), 2);
+        let page = restored
+            .load_room_history(account.clone(), "!offline:example.org".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(page.source, MatrixDataSource::DeviceCache);
+        assert_eq!(page.timeline.messages[0].body(), "Synthetic saved text");
+        assert_eq!(page.previous, None);
+        let page = restored
+            .load_room_history(account, "!empty:example.org".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(page.source, MatrixDataSource::DeviceCache);
+        assert!(page.timeline.messages.is_empty());
     }
 
     #[tokio::test]

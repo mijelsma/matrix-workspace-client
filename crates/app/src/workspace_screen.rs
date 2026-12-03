@@ -213,6 +213,7 @@ impl WorkspaceScreen {
             return;
         }
         if let Some(live) = &mut self.live_rooms {
+            live.history.clear_selection();
             // A file selection belongs to this visit to the conversation.
             live.clear_attachment_transfers();
             live.read_progress = read_progress::ReadProgress::Idle;

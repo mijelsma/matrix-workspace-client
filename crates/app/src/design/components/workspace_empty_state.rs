@@ -11,6 +11,7 @@ use crate::design::tokens::{color::Palette, radius, space, typography};
 
 pub(crate) enum WorkspaceEmptyState {
     Workspace,
+    CachedRoomsEmpty,
     Unselected,
     Channel,
     LoadingChannels,
@@ -24,6 +25,7 @@ pub(crate) enum WorkspaceEmptyState {
         retry: AnyElement,
     },
     RecentHistoryEmpty,
+    CachedHistoryEmpty,
     EncryptedHistory {
         action: Option<AnyElement>,
     },
@@ -38,6 +40,13 @@ pub(crate) fn workspace_empty_state(
             "workspace-without-channels",
             IconName::House,
             "No channels to show",
+            None,
+            None,
+        ),
+        WorkspaceEmptyState::CachedRoomsEmpty => (
+            "workspace-cached-rooms-empty",
+            IconName::House,
+            "No conversations saved on this device",
             None,
             None,
         ),
@@ -87,6 +96,13 @@ pub(crate) fn workspace_empty_state(
             "channel-recent-history-empty",
             IconName::MessageSquare,
             "No recent text messages",
+            None,
+            None,
+        ),
+        WorkspaceEmptyState::CachedHistoryEmpty => (
+            "channel-cached-history-empty",
+            IconName::MessageSquare,
+            "No messages saved on this device",
             None,
             None,
         ),

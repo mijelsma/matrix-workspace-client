@@ -40,6 +40,7 @@ mod local_matrix_data;
 mod local_matrix_data_error;
 mod local_matrix_data_status;
 mod mark_room_read_error;
+mod matrix_data_source;
 mod matrix_space;
 mod message;
 mod message_edit;
@@ -135,6 +136,7 @@ pub use local_matrix_data::{
 pub use local_matrix_data_error::LocalMatrixDataError;
 pub use local_matrix_data_status::LocalMatrixDataStatus;
 pub use mark_room_read_error::MarkRoomReadError;
+pub use matrix_data_source::MatrixDataSource;
 pub use matrix_space::MatrixSpace;
 pub use message::Message;
 pub use message_edit::MessageEdit;

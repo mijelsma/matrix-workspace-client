@@ -5,7 +5,7 @@ use matrix_sdk::{
         events::StateEventType, room::RoomType,
     },
 };
-use matrix_workspace_core::{ChannelJoinError, Room};
+use matrix_workspace_core::{ChannelJoinError, MatrixDataSource, Room};
 
 use crate::room_directory::project_joined_room;
 
@@ -61,7 +61,7 @@ pub(crate) async fn join_channel(
     if room_type == Some(RoomType::Space) {
         return Err(ChannelJoinError::Space);
     }
-    Ok(project_joined_room(&room, None).await)
+    Ok(project_joined_room(&room, None, MatrixDataSource::Homeserver).await)
 }
 
 fn map_http_error(error: &HttpError) -> ChannelJoinError {

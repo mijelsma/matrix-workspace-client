@@ -36,10 +36,10 @@ use matrix_workspace_core::{
     HomeserverDiscoveryFuture, HomeserverDiscoveryResult, IncomingDeviceVerification,
     InvitationError, InvitationFuture, InvitationResponse, LoadDisplayNameFuture, LocalMatrixData,
     LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MarkRoomReadError,
-    MarkRoomReadFuture, MatrixSpace, Message, MessageEdit, MessageReaction, OutgoingAttachment,
-    OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ProfileError, ReactionError,
-    ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
+    MarkRoomReadFuture, MatrixDataSource, MatrixSpace, Message, MessageEdit, MessageReaction,
+    OutgoingAttachment, OutgoingMessageEdit, OutgoingMessageRedaction, OutgoingReaction,
+    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, ProfileError,
+    ReactionError, ReactionFuture, RedactMessageError, RedactMessageFuture, RemoteSignOutStatus,
     RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
     RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
     RoomReadState, RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline,
@@ -1477,6 +1477,7 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
             "!engineering:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
+                    source: MatrixDataSource::Homeserver,
                     timeline: RoomTimeline {
                         messages: (0..30)
                             .map(|index| {
@@ -1499,6 +1500,7 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
             "!studio:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
+                    source: MatrixDataSource::Homeserver,
                     timeline: RoomTimeline {
                         messages: Vec::new(),
                         has_unavailable_encrypted_events: false,
@@ -1512,6 +1514,7 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
             "!engineering:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
+                    source: MatrixDataSource::Homeserver,
                     timeline: RoomTimeline {
                         messages: Vec::new(),
                         has_unavailable_encrypted_events: true,
@@ -2057,6 +2060,7 @@ fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
         "!studio:example.org",
         Box::pin(async {
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: Vec::new(),
                     has_unavailable_encrypted_events: false,
@@ -2411,6 +2415,7 @@ fn groups_nearby_messages_and_keeps_each_time_and_action_available(cx: &mut Test
                 "New day",
             );
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: vec![first, next, tomorrow],
                     ..RoomTimeline::default()
@@ -2466,6 +2471,7 @@ fn restores_the_unread_boundary_and_marks_only_the_selected_room(cx: &mut TestAp
         "!studio:example.org",
         Box::pin(async {
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: (0..26)
                         .map(|index| {
@@ -2581,6 +2587,7 @@ fn previews_images_on_demand_and_cancels_the_download_when_closed(cx: &mut TestA
         "!studio:example.org",
         Box::pin(async {
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: vec![
                         Message::new("$image", "@bob:example.org", "09:12", "diagram.png")
@@ -2684,6 +2691,7 @@ fn saves_an_attachment_only_after_choosing_a_destination_and_retries(cx: &mut Te
         "!studio:example.org",
         Box::pin(async {
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: vec![
                         Message::new("$file", "@bob:example.org", "09:12", "handoff.txt")
@@ -2807,6 +2815,7 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
             "!studio:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
+                    source: MatrixDataSource::Homeserver,
                     timeline: RoomTimeline {
                         messages: Vec::new(),
                         has_unavailable_encrypted_events: false,
@@ -2820,6 +2829,7 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
             "!other:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
+                    source: MatrixDataSource::Homeserver,
                     timeline: RoomTimeline {
                         messages: Vec::new(),
                         has_unavailable_encrypted_events: false,
@@ -2833,6 +2843,7 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
             "!studio:example.org",
             Box::pin(async move {
                 Ok(RoomHistoryPage {
+                    source: MatrixDataSource::Homeserver,
                     timeline: RoomTimeline {
                         messages: vec![server_history],
                         has_unavailable_encrypted_events: false,
@@ -2941,6 +2952,7 @@ fn detailed_message_metadata_remains_available_with_a_compact_header(cx: &mut Te
         "!studio:example.org",
         Box::pin(async move {
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: vec![message],
                     ..RoomTimeline::default()
@@ -3007,6 +3019,7 @@ fn emoji_reactions_group_peers_retry_and_remove_only_the_active_accounts_event(
         "!studio:example.org",
         Box::pin(async move {
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: vec![Message::new(
                         target,
@@ -3227,6 +3240,7 @@ fn confirms_message_deletion_and_can_retry_without_hiding_an_unremoved_message(
         "!studio:example.org",
         Box::pin(async {
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: vec![
                         Message::new(
@@ -3314,6 +3328,7 @@ fn edits_own_messages_and_keeps_drafts_and_edit_text_on_retry(cx: &mut TestAppCo
         "!studio:example.org",
         Box::pin(async {
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: vec![
                         Message::new(
@@ -3452,6 +3467,7 @@ fn closes_a_pending_edit_if_the_conversation_becomes_unavailable(cx: &mut TestAp
         "!studio:example.org",
         Box::pin(async {
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: vec![Message::new(
                         "$own",
@@ -3704,6 +3720,7 @@ fn history_fixture_page(
     previous: Option<&str>,
 ) -> RoomHistoryPage {
     RoomHistoryPage {
+        source: MatrixDataSource::Homeserver,
         timeline: RoomTimeline {
             messages: indices.map(history_fixture_message).collect(),
             ..RoomTimeline::default()
@@ -3730,6 +3747,7 @@ fn live_messages_follow_the_bottom_and_preserve_earlier_reading_position(cx: &mu
         "!studio:example.org",
         Box::pin(async move {
             Ok(RoomHistoryPage {
+                source: MatrixDataSource::Homeserver,
                 timeline: RoomTimeline {
                     messages: (0..45).map(message).collect(),
                     ..RoomTimeline::default()
@@ -4824,6 +4842,165 @@ impl AccountDirectory for FixtureAccountDirectory {
 }
 
 #[gpui_kit::test]
+fn cached_rooms_remain_readable_until_history_refreshes_on_reconnect(cx: &mut TestAppContext) {
+    let adapter = room_requests([Box::pin(async {
+        Ok(vec![
+            joined_channel(),
+            Room::new("!empty:example.org", "empty", "", 0, Vec::new()),
+        ])
+    }) as FixtureRoomListFuture]);
+    adapter.directory_source.set(MatrixDataSource::DeviceCache);
+    let saved = Message::new("$saved", "Maya", "09:30", "Cached synthetic message");
+    let cached = RoomHistoryPage {
+        source: MatrixDataSource::DeviceCache,
+        timeline: RoomTimeline {
+            messages: vec![saved.clone()],
+            ..RoomTimeline::default()
+        },
+        previous: None,
+    };
+    let cached_again = cached.clone();
+    let reconnect = Rc::new(Cell::new(false));
+    let sync_waker = Rc::new(Cell::new(None::<std::task::Waker>));
+    adapter
+        .updates
+        .borrow_mut()
+        .push_back(Box::pin(std::future::poll_fn({
+            let reconnect = reconnect.clone();
+            let sync_waker = sync_waker.clone();
+            move |cx| {
+                if reconnect.get() {
+                    Poll::Ready(Ok(RoomSyncBatch::default()))
+                } else {
+                    sync_waker.set(Some(cx.waker().clone()));
+                    Poll::Pending
+                }
+            }
+        })));
+    let refresh = Rc::new(Cell::new(false));
+    let refresh_waker = Rc::new(Cell::new(None::<std::task::Waker>));
+    adapter.updates.borrow_mut().push_back(Box::pin(async {
+        Ok(RoomSyncBatch {
+            timelines: vec![RoomTimelineUpdate {
+                room_id: "!studio:example.org".into(),
+                timeline: RoomTimeline {
+                    messages: vec![Message::new(
+                        "$live",
+                        "Nora",
+                        "09:32",
+                        "Message received during refresh",
+                    )],
+                    ..RoomTimeline::default()
+                },
+            }],
+            ..RoomSyncBatch::default()
+        })
+    }));
+    let pages: [(_, RoomHistoryFuture); 4] = [
+        ("!studio:example.org", Box::pin(async { Ok(cached) })),
+        (
+            "!empty:example.org",
+            Box::pin(async {
+                Ok(RoomHistoryPage {
+                    source: MatrixDataSource::DeviceCache,
+                    ..RoomHistoryPage::default()
+                })
+            }),
+        ),
+        ("!studio:example.org", Box::pin(async { Ok(cached_again) })),
+        (
+            "!studio:example.org",
+            Box::pin(std::future::poll_fn({
+                let refresh = refresh.clone();
+                let refresh_waker = refresh_waker.clone();
+                move |cx| {
+                    if refresh.get() {
+                        Poll::Ready(Ok(RoomHistoryPage {
+                            source: MatrixDataSource::Homeserver,
+                            timeline: RoomTimeline {
+                                messages: vec![
+                                    saved.clone(),
+                                    Message::new("$new", "Nora", "09:31", "New synthetic message"),
+                                ],
+                                ..RoomTimeline::default()
+                            },
+                            previous: Some("online-page".into()),
+                        }))
+                    } else {
+                        refresh_waker.set(Some(cx.waker().clone()));
+                        Poll::Pending
+                    }
+                }
+            })),
+        ),
+    ];
+    adapter.history.borrow_mut().extend(pages);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("cached-room-history").is_some());
+        assert!(window.try_find(("message-content", 0usize)).is_some());
+        window.click(("room", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("channel-cached-history-empty").is_some());
+        assert!(window.try_find("cached-room-history").is_none());
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(composer, cx);
+        window.input("Draft kept across reconnect", cx);
+    })
+    .unwrap();
+    reconnect.set(true);
+    sync_waker.take().unwrap().wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(mounted_message_indices(window, 4), vec![0, 1]);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Draft kept across reconnect")
+        );
+    })
+    .unwrap();
+    refresh.set(true);
+    refresh_waker.take().unwrap().wake();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("load-earlier-history").is_some());
+        assert!(window.try_find("cached-room-history").is_none());
+        assert_eq!(mounted_message_indices(window, 4), vec![0, 1, 2]);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Draft kept across reconnect")
+        );
+    })
+    .unwrap();
+    assert!(adapter.history.borrow().is_empty());
+}
+
+#[gpui_kit::test]
 fn newly_received_invitation_retries_then_adds_the_room(cx: &mut TestAppContext) {
     let adapter =
         room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
@@ -4839,6 +5016,7 @@ fn newly_received_invitation_retries_then_adds_the_room(cx: &mut TestAppContext)
                 if released.get() {
                     Poll::Ready(Ok(RoomSyncBatch {
                         directory: Some(RoomDirectory {
+                            source: MatrixDataSource::Homeserver,
                             joined: vec![joined_channel()],
                             spaces: Vec::new(),
                             invitations: vec![launch_invitation()],
@@ -5434,6 +5612,7 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
             "!studio:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
+                    source: MatrixDataSource::Homeserver,
                     timeline: RoomTimeline {
                         messages: Vec::new(),
                         has_unavailable_encrypted_events: true,
@@ -5447,6 +5626,7 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
             "!studio:example.org",
             Box::pin(async {
                 Ok(RoomHistoryPage {
+                    source: MatrixDataSource::Homeserver,
                     timeline: RoomTimeline {
                         messages: vec![Message::new(
                             "$old",
@@ -5550,6 +5730,7 @@ type FixtureRoomListFuture = Pin<Box<dyn Future<Output = Result<Vec<Room>, RoomD
 
 struct RoomRequests {
     rooms: RefCell<VecDeque<FixtureRoomListFuture>>,
+    directory_source: Cell<MatrixDataSource>,
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
     requested_history: RefCell<Vec<(String, Option<String>)>>,
     sends: RefCell<VecDeque<SendTextFuture>>,
@@ -5593,8 +5774,10 @@ impl RoomAccess for RoomRequests {
             .expect("expected room request");
         let invitations = self.invitations.borrow().clone();
         let spaces = self.spaces.borrow().clone();
+        let source = self.directory_source.get();
         Box::pin(async move {
             Ok(RoomDirectory {
+                source,
                 joined: rooms.await?,
                 spaces,
                 invitations,
@@ -5786,6 +5969,7 @@ impl RoomAccess for RoomRequests {
 fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> Rc<RoomRequests> {
     Rc::new(RoomRequests {
         rooms: RefCell::new(requests.into_iter().collect()),
+        directory_source: Cell::default(),
         history: RefCell::default(),
         requested_history: RefCell::default(),
         sends: RefCell::default(),

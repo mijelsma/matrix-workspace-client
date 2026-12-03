@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use matrix_sdk::{
-    Client, RoomDisplayName, RoomMemberships, RoomState,
+    Client, Error, RoomDisplayName, RoomMemberships, RoomState,
     config::{RequestConfig, SyncSettings},
     ruma::api::client::{
         filter::{FilterDefinition, RoomEventFilter},
@@ -12,10 +12,17 @@ use matrix_sdk::{
         OwnedRoomId,
         events::{StateEvent, room::member::MembershipState},
     },
+    timeout::timeout,
 };
-use matrix_workspace_core::{Room, RoomDirectory, RoomDirectoryError, RoomInvitation, RoomKind};
+use matrix_workspace_core::{
+    MatrixDataSource, Room, RoomDirectory, RoomDirectoryError, RoomInvitation, RoomKind,
+};
 
-use crate::space_directory::project_spaces;
+use crate::{
+    matrix_data_source::{CACHE_FALLBACK_DEADLINE, homeserver_unavailable},
+    session_refresh::session_was_rejected,
+    space_directory::project_spaces,
+};
 
 pub(crate) fn joined_room(client: &Client, room_id: &str) -> Option<matrix_sdk::Room> {
     let room_id = matrix_sdk::ruma::RoomId::parse(room_id).ok()?;
@@ -30,19 +37,33 @@ pub(crate) async fn load_room_directory(
     let mut filter = FilterDefinition::default();
     // Keep room state available to the SDK and load message history on demand.
     filter.room.timeline = RoomEventFilter::ignore_all();
-    client
-        .sync_once(
+    let result = timeout(
+        client.sync_once(
             SyncSettings::new()
                 .timeout(Duration::ZERO)
                 .filter(Filter::FilterDefinition(filter)),
-        )
-        .await
-        .map_err(|_| RoomDirectoryError::Unavailable)?;
-    Ok(project_directory(&client).await)
+        ),
+        CACHE_FALLBACK_DEADLINE,
+    )
+    .await;
+    let source = match result {
+        Ok(Ok(_)) => MatrixDataSource::Homeserver,
+        Ok(Err(Error::Http(error))) if session_was_rejected(&error) => {
+            return Err(RoomDirectoryError::SessionExpired);
+        }
+        Ok(Err(error)) if !homeserver_unavailable(&error) => {
+            return Err(RoomDirectoryError::Unavailable);
+        }
+        Ok(Err(_)) | Err(_) => MatrixDataSource::DeviceCache,
+    };
+    Ok(project_directory(&client, source).await)
 }
 
-pub(crate) async fn project_directory(client: &Client) -> RoomDirectory {
-    let mut directory = RoomDirectory::default();
+pub(crate) async fn project_directory(client: &Client, source: MatrixDataSource) -> RoomDirectory {
+    let mut directory = RoomDirectory {
+        source,
+        ..RoomDirectory::default()
+    };
     let joined = client
         .joined_rooms()
         .into_iter()
@@ -50,7 +71,9 @@ pub(crate) async fn project_directory(client: &Client) -> RoomDirectory {
         .collect();
     directory.spaces = project_spaces(&joined).await;
     for room in joined.values().filter(|room| !room.is_space()) {
-        directory.joined.push(project_joined_room(room, None).await);
+        directory
+            .joined
+            .push(project_joined_room(room, None, source).await);
     }
     directory.joined.sort_by(|left, right| {
         left.name
@@ -65,11 +88,14 @@ pub(crate) async fn project_directory(client: &Client) -> RoomDirectory {
         directory.invitations.push(RoomInvitation {
             room_id: room.room_id().to_string(),
             name: room_name(&room, None).await,
-            inviter: room
-                .invite_details()
-                .await
-                .ok()
-                .map(|details| details.inviter_id.to_string()),
+            inviter: if source == MatrixDataSource::Homeserver {
+                room.invite_details()
+                    .await
+                    .ok()
+                    .map(|details| details.inviter_id.to_string())
+            } else {
+                None
+            },
         });
     }
     directory.invitations.sort_by(|left, right| {
@@ -95,10 +121,11 @@ pub(crate) fn visible_memberships(client: &Client) -> BTreeMap<OwnedRoomId, Room
 pub(crate) async fn project_joined_room(
     room: &matrix_sdk::Room,
     hint: Option<(RoomKind, &str)>,
+    source: MatrixDataSource,
 ) -> Room {
     let targets = room.direct_targets();
     let peers = if hint.is_none() && !targets.is_empty() {
-        direct_peer_names(room).await
+        direct_peer_names(room, source).await
     } else {
         Vec::new()
     };
@@ -139,7 +166,10 @@ pub(crate) async fn project_joined_room(
     projected
 }
 
-pub(crate) async fn direct_peer_names(room: &matrix_sdk::Room) -> Vec<String> {
+pub(crate) async fn direct_peer_names(
+    room: &matrix_sdk::Room,
+    source: MatrixDataSource,
+) -> Vec<String> {
     let own_user = room.own_user_id();
     let local: BTreeMap<_, _> = room
         .members_no_sync(RoomMemberships::ACTIVE)
@@ -149,7 +179,10 @@ pub(crate) async fn direct_peer_names(room: &matrix_sdk::Room) -> Vec<String> {
         .filter(|member| member.user_id() != own_user)
         .map(|member| (member.user_id().to_owned(), member.name().to_owned()))
         .collect();
-    if local.len() >= 2 || room.active_members_count() == 2 {
+    if source == MatrixDataSource::DeviceCache
+        || local.len() >= 2
+        || room.active_members_count() == 2
+    {
         return local.into_values().collect();
     }
 

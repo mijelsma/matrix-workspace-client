@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use matrix_sdk::{Client, Error, config::SyncSettings, ruma::serde::Raw, sync::State};
-use matrix_workspace_core::{RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomTimelineUpdate};
+use matrix_workspace_core::{
+    MatrixDataSource, RoomReadUpdate, RoomSyncBatch, RoomSyncError, RoomTimelineUpdate,
+};
 
 use crate::{
     message_authors::apply_message_authors,
@@ -54,7 +56,7 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
     {
         None
     } else {
-        Some(project_directory(&client).await)
+        Some(project_directory(&client, MatrixDataSource::Homeserver).await)
     };
     let mut timelines = Vec::new();
     let mut read_updates = Vec::new();
