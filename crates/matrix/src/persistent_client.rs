@@ -5,6 +5,16 @@ use matrix_sdk::Client;
 use matrix_sdk::{
     Error, authentication::matrix::MatrixSession, config::RequestConfig, store::RoomLoadSettings,
 };
+#[cfg(target_family = "wasm")]
+use matrix_sdk::{
+    ThreadingSupport, cross_process_lock::CrossProcessLockConfig, store::StoreConfig,
+};
+#[cfg(target_family = "wasm")]
+use matrix_sdk_base::{BaseClient, DmRoomDefinition};
+#[cfg(target_family = "wasm")]
+use matrix_sdk_crypto::olm::ExportedRoomKey;
+#[cfg(target_family = "wasm")]
+use matrix_workspace_core::HistoryRecoveryError;
 
 use crate::{PersistentClientError, homeserver_input::validate_homeserver_input};
 
@@ -13,8 +23,11 @@ use crate::{PersistentClientError, homeserver_input::validate_homeserver_input};
 /// The wrapper keeps SDK types inside the infrastructure crate. Authentication,
 /// sync, and translated application updates will be added as focused adapter
 /// operations instead of exposing the raw client to presentation code.
+#[derive(Clone)]
 pub struct PersistentMatrixClient {
     client: Client,
+    #[cfg(target_family = "wasm")]
+    base: BaseClient,
 }
 
 impl PersistentMatrixClient {
@@ -26,12 +39,32 @@ impl PersistentMatrixClient {
         &self.client
     }
 
-    pub(crate) async fn restore_session(self, session: MatrixSession) -> Result<Client, Error> {
+    pub(crate) async fn restore_session(&self, session: MatrixSession) -> Result<(), Error> {
         self.client
             .matrix_auth()
             .restore_session(session, RoomLoadSettings::default())
-            .await?;
-        Ok(self.client)
+            .await
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) async fn import_verified_room_keys(
+        &self,
+        version: &str,
+        keys: Vec<ExportedRoomKey>,
+    ) -> Result<(), HistoryRecoveryError> {
+        let machine = self.base.olm_machine().await;
+        let machine = machine
+            .as_ref()
+            .ok_or(HistoryRecoveryError::SessionChanged)?;
+        let result = machine
+            .store()
+            .import_room_keys(keys, Some(version), |_, _| {})
+            .await
+            .map_err(|_| HistoryRecoveryError::RequestFailed)?;
+        if result.total_count == 0 {
+            return Err(HistoryRecoveryError::RoomKeysUnavailable);
+        }
+        Ok(())
     }
 }
 
@@ -72,15 +105,31 @@ pub async fn open_persistent_client(
         return Err(PersistentClientError::StoreUnavailable);
     }
 
+    // Use the same stores and lock holder as ClientBuilder::indexeddb_store.
+    // Retain a handle to the active SDK machine because its browser API has no
+    // in-memory room-key import on Encryption. Do not construct a second store.
+    let stores = matrix_sdk_indexeddb::IndexeddbStores::open(store_name, store_passphrase)
+        .await
+        .map_err(|_| PersistentClientError::StoreUnavailable)?;
+    let config = StoreConfig::new(CrossProcessLockConfig::multi_process("main".to_owned()))
+        .state_store(stores.state)
+        .event_cache_store(stores.event_cache)
+        .media_store(stores.media)
+        .crypto_store(stores.crypto);
+    let base = BaseClient::new(
+        config,
+        ThreadingSupport::Disabled,
+        DmRoomDefinition::MatrixSpec,
+    );
     let client = Client::builder()
         .homeserver_url(homeserver)
         .request_config(RequestConfig::short_retry())
         .handle_refresh_tokens()
-        .indexeddb_store(store_name, store_passphrase)
+        .base_client(base.clone())
         .build()
         .await?;
 
-    Ok(PersistentMatrixClient { client })
+    Ok(PersistentMatrixClient { client, base })
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

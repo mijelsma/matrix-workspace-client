@@ -1,9 +1,10 @@
+#[cfg(not(target_family = "wasm"))]
 use std::io::Write;
 
 use matrix_sdk::{
     Client, HttpError,
     ruma::{
-        RoomId,
+        OwnedRoomId,
         api::{client::backup::get_backup_keys_for_room, error::ErrorKind},
         events::{
             EventContentFromType, GlobalAccountDataEventType,
@@ -15,16 +16,20 @@ use matrix_sdk::{
         },
     },
 };
+#[cfg(not(target_family = "wasm"))]
+use matrix_sdk_crypto::encrypt_room_key_export;
 use matrix_sdk_crypto::{
-    encrypt_room_key_export,
     olm::ExportedRoomKey,
     secret_storage::{AesHmacSha2EncryptedData, DecodeError, SecretStorageKey},
     store::types::BackupDecryptionKey,
     types::RoomKeyBackupInfo,
 };
 use matrix_workspace_core::HistoryRecoveryError;
+#[cfg(not(target_family = "wasm"))]
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
+
+use crate::persistent_client::PersistentMatrixClient;
 
 /// The backup key and the secret-storage key have the same Base58 format.
 /// Verify the recovered backup key against the current backup before use.
@@ -40,35 +45,68 @@ pub(crate) async fn resolve_backup_key(
 }
 
 pub(crate) async fn import_backup_room(
-    client: &Client,
-    room_id: &RoomId,
+    persistent: &PersistentMatrixClient,
+    room_id: OwnedRoomId,
     version: &str,
-    key: BackupDecryptionKey,
+    key: &BackupDecryptionKey,
 ) -> Result<(), HistoryRecoveryError> {
-    let response = client
+    let response = persistent
+        .client()
         .send(get_backup_keys_for_room::v3::Request::new(
             version.to_owned(),
-            room_id.to_owned(),
+            room_id.clone(),
         ))
         .await
         .map_err(|error| map_download_error(error, HistoryRecoveryError::RoomKeysUnavailable))?;
-    let room_id = room_id.to_owned();
+
+    #[cfg(not(target_family = "wasm"))]
+    return import_native(persistent.client(), response, room_id, key.clone()).await;
+
+    #[cfg(target_family = "wasm")]
+    {
+        let mut keys = Vec::new();
+        for (index, key) in decrypt_room_keys(response, &room_id, key).enumerate() {
+            if let Some(key) = key {
+                keys.push(key);
+            }
+            if index % 16 == 15 {
+                // Large rooms should not monopolize the browser event loop.
+                gloo_timers::future::TimeoutFuture::new(0).await;
+            }
+        }
+        persistent.import_verified_room_keys(version, keys).await
+    }
+}
+
+fn decrypt_room_keys<'a>(
+    response: get_backup_keys_for_room::v3::Response,
+    room_id: &'a OwnedRoomId,
+    key: &'a BackupDecryptionKey,
+) -> impl Iterator<Item = Option<ExportedRoomKey>> + 'a {
+    response.sessions.into_iter().map(move |(id, entry)| {
+        let session_data = entry.deserialize().ok()?.session_data;
+        let decrypted = key.decrypt_session_data(session_data).ok()?;
+        Some(ExportedRoomKey::from_backed_up_room_key(
+            room_id.clone(),
+            id,
+            decrypted,
+        ))
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn import_native(
+    client: &Client,
+    response: get_backup_keys_for_room::v3::Response,
+    room_id: OwnedRoomId,
+    key: BackupDecryptionKey,
+) -> Result<(), HistoryRecoveryError> {
     // The Rust SDK accepts room-key exports through a file import API. Keep
     // only ciphertext in the private temporary file and the one-time password
     // in memory. An in-memory backup import API can replace this translation.
     let (file, password) = tokio::task::spawn_blocking(move || {
-        let keys: Vec<_> = response
-            .sessions
-            .into_iter()
-            .filter_map(|(id, entry)| {
-                let session_data = entry.deserialize().ok()?.session_data;
-                let decrypted = key.decrypt_session_data(session_data).ok()?;
-                Some(ExportedRoomKey::from_backed_up_room_key(
-                    room_id.clone(),
-                    id,
-                    decrypted,
-                ))
-            })
+        let keys: Vec<_> = decrypt_room_keys(response, &room_id, &key)
+            .flatten()
             .collect();
         if keys.is_empty() {
             return Err(HistoryRecoveryError::RoomKeysUnavailable);

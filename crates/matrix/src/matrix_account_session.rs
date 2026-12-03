@@ -161,13 +161,15 @@ impl MatrixAccountSession {
             .map_err(map_persistence_sign_in_error)?;
         let mut record = SessionRecord::for_account(homeserver, session, existing)
             .map_err(|_| PasswordSignInError::Unexpected)?;
-        let client = open_record(persistence, &record)
+        let persistent = open_record(persistence, &record)
             .await
-            .map_err(map_persistent_sign_in_error)?
+            .map_err(map_persistent_sign_in_error)?;
+        persistent
             .restore_session(record.session().clone())
             .await
             .map_err(map_login_error)?;
-        let account = authenticated_account(&client).ok_or(PasswordSignInError::Unexpected)?;
+        let client = persistent.client();
+        let account = authenticated_account(client).ok_or(PasswordSignInError::Unexpected)?;
         record.replace_session(
             client
                 .matrix_auth()
@@ -178,14 +180,14 @@ impl MatrixAccountSession {
             .save(record)
             .await
             .map_err(map_persistence_sign_in_error)?;
-        SessionRefresh::install(&client, persistence, &record)
+        SessionRefresh::install(client, persistence, &record)
             .map_err(|_| PasswordSignInError::Unexpected)?;
 
-        self.set_active_client(client);
+        self.set_active_client(persistent);
         Ok(account)
     }
 
-    fn set_active_client(&self, client: Client) {
+    fn set_active_client(&self, client: PersistentMatrixClient) {
         let active = ActiveMatrixClient::new(client);
         *self.authenticated_client.lock().expect("active client") = Some(active);
     }
@@ -209,21 +211,22 @@ async fn open_record(
 async fn restore_record(
     persistence: &PlatformSessionPersistence,
     record: &SessionRecord,
-) -> Result<Client, SessionRestoreError> {
+) -> Result<PersistentMatrixClient, SessionRestoreError> {
     let persistent_client = open_record(persistence, record)
         .await
         .map_err(|_| SessionRestoreError::MatrixStoreUnavailable)?;
     let refresh = SessionRefresh::install(persistent_client.client(), persistence, record)
         .map_err(|_| SessionRestoreError::RestoreFailed)?;
-    let client = persistent_client
+    persistent_client
         .restore_session(record.session().clone())
         .await
         .map_err(|_| SessionRestoreError::RestoreFailed)?;
-    validate_restored_account(&client, record.session().meta.user_id.as_str()).await?;
-    if !refresh.is_persisted(&client) {
+    let client = persistent_client.client();
+    validate_restored_account(client, record.session().meta.user_id.as_str()).await?;
+    if !refresh.is_persisted(client) {
         return Err(SessionRestoreError::CredentialStoreUnavailable);
     }
-    Ok(client)
+    Ok(persistent_client)
 }
 
 impl SessionRestorer for MatrixAccountSession {
@@ -247,7 +250,7 @@ impl SessionRestorer for MatrixAccountSession {
             };
             let client = restore_record(persistence, &record).await?;
             let account =
-                authenticated_account(&client).ok_or(SessionRestoreError::RestoreFailed)?;
+                authenticated_account(client.client()).ok_or(SessionRestoreError::RestoreFailed)?;
             session.set_active_client(client);
             Ok(Some(account))
         };
@@ -286,7 +289,7 @@ impl AccountDirectory for MatrixAccountSession {
                 .ok_or(SessionRestoreError::RestoreFailed)?;
             let client = restore_record(persistence, &record).await?;
             let account =
-                authenticated_account(&client).ok_or(SessionRestoreError::RestoreFailed)?;
+                authenticated_account(client.client()).ok_or(SessionRestoreError::RestoreFailed)?;
             persistence.select(key).await.map_err(map_restore_error)?;
             session.set_active_client(client);
             Ok(account)
@@ -362,13 +365,9 @@ impl DeviceVerifier for MatrixAccountSession {
         &self,
         account: AuthenticatedAccount,
     ) -> DeviceVerificationNoticeFuture {
-        let inbox = self
-            .authenticated_client
-            .lock()
-            .expect("active client")
-            .as_ref()
-            .filter(|active| session_matches(&active.client, &account))
-            .map(|active| active.verification_inbox.notices());
+        let inbox = select_active_client(&self.authenticated_client, &account, |active| {
+            active.verification_inbox.notices()
+        });
         let operation = async move {
             let inbox = inbox.ok_or(DeviceVerificationError::AccountUnavailable)?;
             inbox
@@ -734,8 +733,10 @@ impl EncryptionRecovery for MatrixAccountSession {
     ) -> HistoryRecoveryFuture {
         let authenticated_client = self.authenticated_client.clone();
         let operation = async move {
-            let client = active_client(&authenticated_client, &account)
-                .ok_or(HistoryRecoveryError::SessionChanged)?;
+            let client = select_active_client(&authenticated_client, &account, |active| {
+                active.persistent.clone()
+            })
+            .ok_or(HistoryRecoveryError::SessionChanged)?;
             recover_account_history(client, request).await
         };
         run_sdk_operation(operation, HistoryRecoveryError::RequestFailed)
@@ -750,7 +751,7 @@ impl SessionSignOut for MatrixAccountSession {
             .lock()
             .expect("active client")
             .as_ref()
-            .map(|active| active.client.clone());
+            .map(|active| active.client().clone());
         let persistence = self.persistence.clone();
         let operation = async move {
             let client = client.ok_or(SignOutError::NoActiveSession)?;
@@ -782,8 +783,8 @@ impl SessionSignOut for MatrixAccountSession {
 
             let mut active = authenticated_client.lock().expect("active client");
             if active.as_ref().is_some_and(|active| {
-                session_matches(&active.client, &account)
-                    && active.client.device_id() == client.device_id()
+                session_matches(active.client(), &account)
+                    && active.client().device_id() == client.device_id()
             }) {
                 *active = None;
             }
@@ -854,12 +855,20 @@ fn active_client(
     client: &Mutex<Option<ActiveMatrixClient>>,
     account: &AuthenticatedAccount,
 ) -> Option<Client> {
+    select_active_client(client, account, |active| active.client().clone())
+}
+
+fn select_active_client<T>(
+    client: &Mutex<Option<ActiveMatrixClient>>,
+    account: &AuthenticatedAccount,
+    select: impl FnOnce(&ActiveMatrixClient) -> T,
+) -> Option<T> {
     client
         .lock()
         .expect("active client")
         .as_ref()
-        .filter(|active| session_matches(&active.client, account))
-        .map(|active| active.client.clone())
+        .filter(|active| session_matches(active.client(), account))
+        .map(select)
 }
 
 fn session_matches(client: &Client, account: &AuthenticatedAccount) -> bool {
@@ -1387,7 +1396,7 @@ mod tests {
             .unwrap()
             .as_ref()
             .unwrap()
-            .client
+            .client()
             .clone();
 
         session.sign_out().await.expect("test sign-out succeeds");
@@ -3553,7 +3562,7 @@ mod tests {
         assert_eq!(
             client
                 .as_ref()
-                .and_then(|active| active.client.device_id())
+                .and_then(|active| active.client().device_id())
                 .map(|device| device.as_str()),
             Some("TESTDEVICE"),
         );

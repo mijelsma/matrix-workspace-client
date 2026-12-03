@@ -9,7 +9,7 @@ use matrix_workspace_core::{
 
 use crate::{room_directory::joined_room, sdk_operation::run_sdk_operation};
 
-use super::{MatrixAccountSession, session_matches};
+use super::{MatrixAccountSession, select_active_client};
 
 impl RoomNotificationRules for MatrixAccountSession {
     fn room_notification_mode(
@@ -39,13 +39,13 @@ impl MatrixAccountSession {
     ) -> RoomNotificationFuture {
         let active = self.authenticated_client.clone();
         let operation = async move {
-            let (client, settings) = active
-                .lock()
-                .expect("active client")
-                .as_ref()
-                .filter(|active| session_matches(&active.client, &account))
-                .map(|active| (active.client.clone(), active.notification_settings.clone()))
-                .ok_or(Error::SessionChanged)?;
+            let (client, settings) = select_active_client(&active, &account, |active| {
+                (
+                    active.client().clone(),
+                    active.notification_settings.clone(),
+                )
+            })
+            .ok_or(Error::SessionChanged)?;
             let room = joined_room(&client, &room_id).ok_or(Error::ConversationUnavailable)?;
             // Keep the SDK's rules for the lifetime of this client. Recreating
             // settings on every edit can miss our last write before sync and

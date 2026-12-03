@@ -15,11 +15,17 @@ use matrix_sdk_crypto::{
 use matrix_workspace_core::{HistoryRecoveryError, HistoryRecoveryOutcome, HistoryRecoveryRequest};
 use zeroize::Zeroizing;
 
+use crate::{
+    persistent_client::PersistentMatrixClient,
+    recover_backup_key::{import_backup_room, resolve_backup_key},
+};
+
 pub(crate) async fn recover_account_history(
-    client: Client,
+    persistent: PersistentMatrixClient,
     request: HistoryRecoveryRequest,
 ) -> Result<HistoryRecoveryOutcome, HistoryRecoveryError> {
     let key = request.into_key();
+    let client = persistent.client();
     let latest = client
         .send(get_latest_backup_info::v3::Request::new())
         .await
@@ -42,16 +48,14 @@ pub(crate) async fn recover_account_history(
     {
         Ok(store) => store,
         Err(error) => {
-            #[cfg(not(target_family = "wasm"))]
             if matches!(
                 error,
                 SecretStorageError::SecretStorageKey(DecodeError::Mac(_))
                     | SecretStorageError::MissingKeyInfo { .. }
-            ) && let Some(backup_key) =
-                crate::recover_backup_key::resolve_backup_key(&client, key.trim(), &info).await?
+            ) && let Some(backup_key) = resolve_backup_key(client, key.trim(), &info).await?
             {
                 drop(key);
-                return restore_native_backup(&client, latest.version, backup_key).await;
+                return restore_backup(&persistent, latest.version, backup_key).await;
             }
             return Err(secret_storage_error(error));
         }
@@ -72,53 +76,18 @@ pub(crate) async fn recover_account_history(
     }
     drop(encoded);
 
-    #[cfg(not(target_family = "wasm"))]
-    return restore_native_backup(&client, latest.version, backup_key).await;
-
-    // The pinned SDK only exposes its room-key file import on native targets.
-    // Keep the existing browser secret-storage import while #127 adds parity.
-    #[cfg(target_family = "wasm")]
-    {
-        store.import_secrets().await.map_err(secret_storage_error)?;
-        let backups = encryption.backups();
-        if !backups.are_enabled().await {
-            return Err(HistoryRecoveryError::BackupUnavailable);
-        }
-        restore_joined_rooms(&client, move |room_id| {
-            let backups = backups.clone();
-            async move {
-                backups
-                    .download_room_keys_for_room(&room_id)
-                    .await
-                    .map_err(|error| {
-                        if error
-                            .as_client_api_error()
-                            .is_some_and(|error| error.status_code.as_u16() == 404)
-                        {
-                            HistoryRecoveryError::RoomKeysUnavailable
-                        } else {
-                            HistoryRecoveryError::RequestFailed
-                        }
-                    })
-            }
-        })
-        .await
-    }
+    // Both entered key forms unlock room history only, never cross-signing
+    // secrets or an account's backup settings.
+    restore_backup(&persistent, latest.version, backup_key).await
 }
 
-#[cfg(not(target_family = "wasm"))]
-async fn restore_native_backup(
-    client: &Client,
+async fn restore_backup(
+    persistent: &PersistentMatrixClient,
     version: String,
     key: BackupDecryptionKey,
 ) -> Result<HistoryRecoveryOutcome, HistoryRecoveryError> {
-    restore_joined_rooms(client, |room_id| {
-        let version = version.clone();
-        let key = key.clone();
-        let client = client.clone();
-        async move {
-            crate::recover_backup_key::import_backup_room(&client, &room_id, &version, key).await
-        }
+    restore_joined_rooms(persistent.client(), |room_id| {
+        import_backup_room(persistent, room_id, &version, &key)
     })
     .await
 }
