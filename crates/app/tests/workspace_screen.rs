@@ -1460,9 +1460,7 @@ fn checks_a_homeserver_without_blocking_the_workspace(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             window.find("homeserver-status").label(),
-            Some(
-                "Server available at https://matrix.example.org/ · 2 Matrix versions · Sign in with password, GitLab"
-            )
+            Some("Server available at https://matrix.example.org/")
         );
         assert_eq!(window.find_all("account-session").len(), 1);
     })
@@ -1625,8 +1623,13 @@ fn advertises_and_cancels_sso_then_allows_a_fresh_attempt(cx: &mut TestAppContex
                     .unwrap()
                     .clone();
                 window.click(add, cx);
-                window.render_frame(cx);
             }
+        })
+        .expect("open the add workspace dialog when signed in");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.try_find("dialog-0").is_some(), named);
             window.click("homeserver-check", cx);
         })
         .expect("discover SSO methods");
@@ -1652,13 +1655,37 @@ fn advertises_and_cancels_sso_then_allows_a_fresh_attempt(cx: &mut TestAppContex
         assert!(!cancelled.get());
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            window.click("matrix-cancel-sso", cx);
+            if named {
+                window.press("escape", cx);
+            } else {
+                window.click("matrix-cancel-sso", cx);
+            }
             window.render_frame(cx);
             assert_eq!(window.find_all("matrix-cancel-sso").len(), 0);
         })
         .expect("cancel the pending attempt");
         cx.run_until_parked();
         assert!(cancelled.get());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            if named {
+                assert!(window.try_find("dialog-0").is_none());
+                open_account_picker(window, cx);
+                window.press("down", cx);
+                window.press("down", cx);
+                window.press("enter", cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        if named {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("homeserver-check", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.click(("matrix-sso-sign-in", 0usize), cx);
@@ -1669,6 +1696,7 @@ fn advertises_and_cancels_sso_then_allows_a_fresh_attempt(cx: &mut TestAppContex
             window.render_frame(cx);
             assert!(window.try_find("account-session").is_none());
             assert!(window.find_all(("matrix-sso-sign-in", 0usize)).is_empty());
+            assert!(window.try_find("dialog-0").is_none());
             if named {
                 open_account_picker(window, cx);
                 window.find_by_label(&format!(
@@ -2180,9 +2208,7 @@ fn a_new_check_cancels_the_previous_request(cx: &mut TestAppContext) {
         assert!(first_request_cancelled.get());
         assert_eq!(
             window.find("homeserver-status").label(),
-            Some(
-                "Server available at https://matrix.example.org/ · 2 Matrix versions · Sign in with password, GitLab"
-            )
+            Some("Server available at https://matrix.example.org/")
         );
     })
     .expect("latest request result should render");
@@ -2194,12 +2220,12 @@ fn shows_unavailable_and_unsupported_sign_in_methods(cx: &mut TestAppContext) {
         (
             1180.,
             discovery_result_without_sign_in_methods(),
-            "Server available at https://matrix.example.org/ · 2 Matrix versions · Sign-in methods unavailable; check again",
+            "Server available at https://matrix.example.org/ · Sign-in methods unavailable; check again",
         ),
         (
             620.,
             discovery_result_with_unsupported_sign_in(),
-            "Server available at https://matrix.example.org/ · 2 Matrix versions · No supported sign-in method advertised",
+            "Server available at https://matrix.example.org/ · No supported sign-in method advertised",
         ),
     ];
 
@@ -5343,7 +5369,12 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
 
 #[gpui_kit::test]
 fn opens_and_cancels_adding_an_account_from_narrow_navigation(cx: &mut TestAppContext) {
-    let rooms = room_requests([Box::pin(async { Ok(Vec::new()) }) as FixtureRoomListFuture]);
+    let rooms =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    rooms.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async { Ok(RoomHistoryPage::default()) }),
+    ));
     let directory = Rc::new(FixtureAccountDirectory {
         accounts: vec![authenticated_account()],
         fail_next: Cell::new(false),
@@ -5355,6 +5386,22 @@ fn opens_and_cancels_adding_an_account_from_narrow_navigation(cx: &mut TestAppCo
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
+        window.click("open-channel-navigation", cx);
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(composer, cx);
+        window.input("A draft for this workspace", cx);
         window.click("open-channel-navigation", cx);
         window.render_frame(cx);
         open_account_picker(window, cx);
@@ -5370,11 +5417,48 @@ fn opens_and_cancels_adding_an_account_from_narrow_navigation(cx: &mut TestAppCo
             window.find_by_label("Matrix homeserver").focused(),
             Some(true)
         );
+        assert!(window.try_find("dialog-0").is_some());
+        assert_eq!(window.find_all("homeserver-input").len(), 1);
         assert!(window.try_find("conversation-sidebar").is_none());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("A draft for this workspace")
+        );
+        window.input("matrix.example.org", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Matrix password");
         window.click("cancel-add-account", cx);
         window.render_frame(cx);
         assert!(window.try_find("homeserver-input").is_none());
         assert_eq!(window.find("open-channel-navigation").focused(), Some(true));
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("A draft for this workspace")
+        );
+        window.click("open-channel-navigation", cx);
+        window.render_frame(cx);
+        open_account_picker(window, cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Matrix homeserver").value(), Some(""));
+        window.click("close", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("dialog-0").is_none());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("A draft for this workspace")
+        );
     })
     .unwrap();
 }

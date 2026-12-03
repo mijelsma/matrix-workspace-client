@@ -11,7 +11,10 @@ use std::{future::Future, rc::Rc};
 use gpui_kit::{
     Context, Entity, FocusHandle, IntoElement, Render, Subscription, Task, TestSupportExt as _,
     Window,
-    component::{ActiveTheme as _, button::Button, input::InputState},
+    component::{
+        ActiveTheme as _, WindowExt as _,
+        input::{InputEvent, InputState},
+    },
     div,
     prelude::*,
     px, rgb,
@@ -41,6 +44,7 @@ use message_alerts::MessageAlerts;
 pub(crate) struct WorkspaceConnection {
     homeserver_discovery: Rc<dyn HomeserverDiscovery>,
     homeserver_input: Entity<InputState>,
+    _homeserver_submit: Subscription,
     homeserver_state: HomeserverConnectionState,
     homeserver_request: Option<Task<()>>,
     homeserver_request_id: u64,
@@ -88,9 +92,14 @@ impl WorkspaceConnection {
             message_alerts,
             ..
         } = account_session_services;
-        let homeserver_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("matrix.org or https://matrix.example.com")
-        });
+        let homeserver_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("matrix.example.com"));
+        let homeserver_submit =
+            cx.subscribe_in(&homeserver_input, window, |view, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    view.connect_homeserver(window, cx);
+                }
+            });
         let username_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("@you:example.org or username"));
         let password_input = cx.new(|cx| {
@@ -120,6 +129,7 @@ impl WorkspaceConnection {
         Self {
             homeserver_discovery,
             homeserver_input,
+            _homeserver_submit: homeserver_submit,
             homeserver_state: HomeserverConnectionState::Idle,
             homeserver_request: None,
             homeserver_request_id: 0,
@@ -156,8 +166,12 @@ impl WorkspaceConnection {
         }
     }
 
+    pub(crate) fn adding_account(&self) -> bool {
+        self.suspended_account.is_some()
+    }
+
     fn managed_account(&self) -> Option<&AuthenticatedAccount> {
-        if self.suspended_account.is_some()
+        if self.adding_account()
             || self.sign_out_request.is_some()
             || self
                 .account_switcher
@@ -240,6 +254,7 @@ impl WorkspaceConnection {
                     Err(error) => AccountSessionState::PasswordFailed(error),
                 }
             },
+            window,
             cx,
         );
     }
@@ -283,6 +298,7 @@ impl WorkspaceConnection {
                     Err(error) => AccountSessionState::SsoFailed(error),
                 }
             },
+            window,
             cx,
         );
     }
@@ -291,24 +307,31 @@ impl WorkspaceConnection {
         &mut self,
         pending: AccountSessionState,
         operation: impl Future<Output = AccountSessionState> + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.sign_in_request_id = self.sign_in_request_id.wrapping_add(1);
         let request_id = self.sign_in_request_id;
         self.account_session_state = pending;
         cx.notify();
-        self.sign_in_request = Some(cx.spawn(async move |connection, cx| {
+        self.sign_in_request = Some(cx.spawn_in(window, async move |connection, cx| {
             let result = operation.await;
-            let _ = connection.update(cx, |connection, cx| {
+            let _ = connection.update_in(cx, |connection, window, cx| {
                 if connection.sign_in_request_id != request_id {
                     return;
                 }
                 connection.sign_in_request = None;
-                if matches!(result, AccountSessionState::Authenticated(_)) {
-                    connection.suspended_account = None;
+                let close_add_workspace = if matches!(result, AccountSessionState::Authenticated(_))
+                {
                     connection.refresh_saved_accounts(cx);
-                }
+                    connection.suspended_account.take().is_some()
+                } else {
+                    false
+                };
                 connection.account_session_state = result;
+                if close_add_workspace {
+                    window.close_dialog(cx);
+                }
                 cx.notify();
             });
         }));
@@ -397,7 +420,8 @@ impl WorkspaceConnection {
 
 impl Render for WorkspaceConnection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_narrow = window.viewport_size().width < px(breakpoint::NARROW);
+        let adding_account = self.adding_account();
+        let is_narrow = adding_account || window.viewport_size().width < px(breakpoint::NARROW);
         let palette = color::for_dark_mode(cx.theme().is_dark());
         let password_sign_in_available = self.password_homeserver().is_some();
         let sso_methods = self.sso_methods().map(|(_, providers)| providers.to_vec());
@@ -482,25 +506,6 @@ impl Render for WorkspaceConnection {
                     )
                 },
             )
-            .when(self.suspended_account.is_some(), |pane| {
-                pane.child(
-                    div()
-                        .px(px(space::LG))
-                        .py(px(space::SM))
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .child("Sign in to another homeserver")
-                        .child(
-                            Button::new("cancel-add-account")
-                                .compact()
-                                .label("Cancel")
-                                .on_click(cx.listener(|connection, _, window, cx| {
-                                    connection.cancel_add_account(window, cx)
-                                })),
-                        ),
-                )
-            })
             .when(!session_restoring && !session_account_active, |pane| {
                 pane.child(homeserver_connection(
                     self.homeserver_input.clone(),
@@ -509,6 +514,16 @@ impl Render for WorkspaceConnection {
                     on_connect,
                     palette,
                 ))
+            })
+            .when(adding_account && password_sign_in_available, |pane| {
+                pane.child(
+                    div()
+                        .px(px(space::LG))
+                        .pt(px(space::SM))
+                        .text_size(px(typography::SECTION))
+                        .text_color(rgb(palette.text_muted))
+                        .child("Browser sign-in isn’t available here. Use your Matrix password."),
+                )
             })
             .children(show_account_session.then(|| {
                 account_session_panel(

@@ -8,9 +8,7 @@ use gpui_kit::{
     App, Entity, FontWeight, IntoElement, Role, TestSupportExt as _, Window, div, prelude::*, px,
     rgb,
 };
-use matrix_workspace_core::{
-    HomeserverDiscoveryError, HomeserverDiscoveryResult, SignInCapabilities,
-};
+use matrix_workspace_core::{HomeserverDiscoveryError, HomeserverDiscoveryResult};
 
 use crate::{
     design::tokens::{color::Palette, space, typography},
@@ -134,42 +132,12 @@ fn status_content(
 }
 
 fn available_status(result: &HomeserverDiscoveryResult) -> String {
-    let server = format!(
-        "Server available at {} · {} Matrix versions",
-        result.resolved_homeserver(),
-        result.supported_versions().len(),
-    );
+    let server = format!("Server available at {}", result.resolved_homeserver());
     match result.sign_in_capabilities() {
-        Some(capabilities) if capabilities.has_supported_method() => {
-            format!(
-                "{server} · Sign in with {}",
-                sign_in_method_names(capabilities)
-            )
-        }
+        Some(capabilities) if capabilities.has_supported_method() => server,
         Some(_) => format!("{server} · No supported sign-in method advertised"),
         None => format!("{server} · Sign-in methods unavailable; check again"),
     }
-}
-
-fn sign_in_method_names(capabilities: &SignInCapabilities) -> String {
-    let mut methods = Vec::new();
-    if capabilities.password_supported() {
-        methods.push("password".to_owned());
-    }
-    if capabilities.sso_supported() {
-        let provider_names = capabilities
-            .identity_providers()
-            .iter()
-            .map(|provider| provider.name().trim())
-            .filter(|name| !name.is_empty())
-            .collect::<Vec<_>>();
-        if provider_names.is_empty() {
-            methods.push("browser SSO".to_owned());
-        } else {
-            methods.extend(provider_names.into_iter().map(str::to_owned));
-        }
-    }
-    methods.join(", ")
 }
 
 fn error_message(error: HomeserverDiscoveryError) -> &'static str {

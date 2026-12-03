@@ -184,7 +184,7 @@ pub fn account_session_panel(
                         .when(waiting_for_browser, |row| {
                             row.child(
                                 Button::new("matrix-cancel-sso")
-                                    .label("Cancel")
+                                    .label("Cancel browser sign-in")
                                     .on_click(move |_, window, cx| on_cancel_sso(window, cx)),
                             )
                         })

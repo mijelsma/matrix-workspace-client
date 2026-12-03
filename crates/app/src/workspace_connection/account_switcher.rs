@@ -4,8 +4,9 @@ use gpui_kit::{
     Anchor, AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Task, Window,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _,
+        ActiveTheme as _, Disableable as _, WindowExt as _,
         button::{Button, ButtonCustomVariant, ButtonVariants as _},
+        dialog::DialogEntrance,
         menu::{DropdownMenu as _, PopupMenuItem},
     },
     div,
@@ -28,7 +29,6 @@ pub(super) struct AccountSwitcher {
     choices: Option<Result<Vec<AuthenticatedAccount>, SessionRestoreError>>,
     loading: Option<Task<()>>,
     switching: Option<Task<()>>,
-    return_focus: Option<FocusHandle>,
     pub(super) activation_failed: bool,
 }
 
@@ -40,7 +40,6 @@ impl AccountSwitcher {
             choices: None,
             loading: None,
             switching: None,
-            return_focus: None,
             activation_failed: false,
         }
     }
@@ -71,7 +70,7 @@ impl WorkspaceConnection {
         let active = self.authenticated_account().cloned();
         let choices = switcher.choices.clone();
         let menu_focus = switcher.focus.clone();
-        let busy = self.account_transition_in_progress() || self.suspended_account.is_some();
+        let busy = self.account_transition_in_progress() || self.adding_account();
         Some(
             trigger
                 .track_focus(&switcher.focus)
@@ -225,7 +224,7 @@ impl WorkspaceConnection {
 
     fn activate_saved_account(&mut self, account: AuthenticatedAccount, cx: &mut Context<Self>) {
         if self.authenticated_account() == Some(&account)
-            || self.suspended_account.is_some()
+            || self.adding_account()
             || self.account_transition_in_progress()
         {
             return;
@@ -244,7 +243,6 @@ impl WorkspaceConnection {
                 }
                 if let Ok(account) = result {
                     connection.cancel_sign_in();
-                    connection.suspended_account = None;
                     connection.account_session_state = AccountSessionState::Authenticated(account);
                 }
                 cx.notify();
@@ -259,29 +257,60 @@ impl WorkspaceConnection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.account_switcher.is_none()
-            || self.suspended_account.is_some()
+        if self.adding_account()
             || self.account_transition_in_progress()
+            || window.has_active_dialog(cx)
         {
             return;
         }
+        let Some(switcher) = &mut self.account_switcher else {
+            return;
+        };
+        let return_focus = return_focus.unwrap_or_else(|| switcher.focus.clone());
+        switcher.activation_failed = false;
         if let Some(account) = self.authenticated_account().cloned() {
             self.suspended_account = Some(account);
             self.cancel_sign_in();
             self.homeserver_state = HomeserverConnectionState::Idle;
             self.homeserver_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
-        }
-        if let Some(switcher) = &mut self.account_switcher {
-            switcher.return_focus = return_focus.or_else(|| Some(switcher.focus.clone()));
-            switcher.activation_failed = false;
+            return_focus.focus(window, cx);
+            self.open_add_workspace_dialog(window, cx);
         }
         let input_focus = self.homeserver_input.read(cx).focus_handle(cx);
         window.defer(cx, move |window, cx| input_focus.focus(window, cx));
         cx.notify();
     }
 
-    pub(super) fn cancel_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_add_workspace_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let closing = form.clone();
+            let cancelling = form.clone();
+            dialog
+                .title("Add a workspace")
+                .centered()
+                // This form moves back to the workspace on close. Do not
+                // leave an animated copy of the same GPUI entity in the dialog.
+                .entrance(DialogEntrance::None)
+                .overlay_closable(false)
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, window, cx| {
+                    closing.update(cx, |form, cx| form.cancel_add_account(window, cx));
+                })
+                .child(form.clone())
+                .footer(div().flex().justify_end().child(
+                    Button::new("cancel-add-account").label("Cancel").on_click(
+                        move |_, window, cx| {
+                            cancelling.update(cx, |form, cx| form.cancel_add_account(window, cx));
+                            window.close_dialog(cx);
+                        },
+                    ),
+                ))
+        });
+    }
+
+    fn cancel_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = self.suspended_account.take() else {
             return;
         };
@@ -289,16 +318,11 @@ impl WorkspaceConnection {
         self.homeserver_request = None;
         self.homeserver_request_id = self.homeserver_request_id.wrapping_add(1);
         self.homeserver_state = HomeserverConnectionState::Idle;
+        self.username_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.password_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.account_session_state = AccountSessionState::Authenticated(account);
-        if let Some(return_focus) = self
-            .account_switcher
-            .as_mut()
-            .and_then(|switcher| switcher.return_focus.take())
-        {
-            return_focus.focus(window, cx);
-        }
         cx.notify();
     }
 }

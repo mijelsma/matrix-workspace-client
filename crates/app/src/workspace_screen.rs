@@ -541,15 +541,19 @@ impl Render for WorkspaceScreen {
         );
         let screen = cx.entity();
         let add_account = Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
-            screen.update(cx, |screen, cx| {
-                let focus = (window.viewport_size().width < px(breakpoint::NARROW))
-                    .then(|| screen.narrow_navigation.trigger_focus.clone());
-                screen.set_narrow_navigation(false, window, cx);
-                if let Some(connection) = &screen.connection {
-                    connection.update(cx, |connection, cx| {
-                        connection.begin_add_account(focus, window, cx)
-                    });
-                }
+            let screen = screen.clone();
+            // Let the switcher restore focus before opening a modal.
+            window.defer(cx, move |window, cx| {
+                screen.update(cx, |screen, cx| {
+                    let focus = (window.viewport_size().width < px(breakpoint::NARROW))
+                        .then(|| screen.narrow_navigation.trigger_focus.clone());
+                    screen.set_narrow_navigation(false, window, cx);
+                    if let Some(connection) = &screen.connection {
+                        connection.update(cx, |connection, cx| {
+                            connection.begin_add_account(focus, window, cx)
+                        });
+                    }
+                });
             });
         });
         let unread_count = if show_conversations {
@@ -753,7 +757,12 @@ impl Render for WorkspaceScreen {
                             .or(self.status)
                             .map(|status| status_banner(status, palette, None)),
                     )
-                    .children(self.connection.clone())
+                    .children(
+                        self.connection
+                            .iter()
+                            .filter(|connection| !connection.read(cx).adding_account())
+                            .cloned(),
+                    )
                     .child(match selected_room {
                         Some(room) if self.live_rooms.is_some() => {
                             let submission = self.composer_submission(&room.id, palette, cx);
