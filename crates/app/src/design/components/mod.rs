@@ -17,7 +17,7 @@ pub use account_session_panel::{
 };
 pub(crate) use composer::{ComposerDelivery, ComposerSubmission, composer};
 pub use homeserver_connection::homeserver_connection;
-pub(crate) use message_row::{MessageBodyFormat, message_body_width, message_row};
+pub(crate) use message_row::{MessageBodyFormat, MessageRowStyle, message_body_width, message_row};
 pub(crate) use sidebar::{SelectRoom, SidebarLayout, conversation_sidebar};
 pub(crate) use sidebar_space_scope::{SidebarSpaceChild, SidebarSpaceScope};
 pub use status_banner::status_banner;

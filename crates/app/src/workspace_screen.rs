@@ -2,6 +2,7 @@ mod conversation_dialog;
 mod history_recovery_dialog;
 mod live_rooms;
 mod message_delivery;
+mod message_edit_dialog;
 mod room_history;
 mod room_invitations;
 mod space_navigation;
@@ -30,9 +31,9 @@ use crate::{
     demo_presentation,
     design::{
         components::{
-            MessageBodyFormat, SelectRoom, SidebarLayout, WorkspaceEmptyState, WorkspaceHeading,
-            composer, conversation_sidebar, message_body_width, message_row, status_banner,
-            workspace_empty_state, workspace_header, workspace_rail,
+            MessageBodyFormat, MessageRowStyle, SelectRoom, SidebarLayout, WorkspaceEmptyState,
+            WorkspaceHeading, composer, conversation_sidebar, message_body_width, message_row,
+            status_banner, workspace_empty_state, workspace_header, workspace_rail,
         },
         tokens::{breakpoint, color, dimension, typography},
     },
@@ -295,21 +296,22 @@ impl WorkspaceScreen {
                                     return screen.render_earlier_history(palette, cx);
                                 }
                                 let index = row - usize::from(is_live);
+                                let message = &messages[index];
                                 message_row(
                                     index,
-                                    messages[index].clone(),
-                                    message_extras
-                                        .get(&messages[index].id)
-                                        .cloned()
-                                        .unwrap_or_default(),
-                                    narrow,
-                                    timeline_width,
-                                    palette,
-                                    if is_live {
-                                        MessageBodyFormat::Matrix
-                                    } else {
-                                        MessageBodyFormat::PreviewMarkdown
+                                    message.clone(),
+                                    message_extras.get(&message.id).cloned().unwrap_or_default(),
+                                    MessageRowStyle {
+                                        narrow,
+                                        width: timeline_width,
+                                        palette,
+                                        format: if is_live {
+                                            MessageBodyFormat::Matrix
+                                        } else {
+                                            MessageBodyFormat::PreviewMarkdown
+                                        },
                                     },
+                                    screen.message_actions(message, narrow, cx),
                                 )
                                 .into_any_element()
                             })
@@ -608,7 +610,7 @@ fn timeline_row_height(
     let lines: usize = message.formatted_body().map_or_else(
         || {
             message
-                .body
+                .body()
                 .split('\n')
                 .map(|line| wrapped_lines(line.chars().count()))
                 .sum()

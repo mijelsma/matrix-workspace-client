@@ -2,7 +2,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use gpui_kit::component::text::TextView;
 use gpui_kit::{
-    App, FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*, px, rgb,
+    AnyElement, App, FontWeight, IntoElement, Pixels, TestSupportExt as _, div, prelude::*, px, rgb,
 };
 use matrix_workspace_core::{Message, is_message_link};
 
@@ -18,15 +18,27 @@ pub(crate) enum MessageBodyFormat {
     PreviewMarkdown,
 }
 
+pub(crate) struct MessageRowStyle {
+    pub(crate) narrow: bool,
+    pub(crate) width: Pixels,
+    pub(crate) palette: Palette,
+    pub(crate) format: MessageBodyFormat,
+}
+
 pub(crate) fn message_row(
     index: usize,
     message: Message,
     extras: MessageExtras,
-    narrow: bool,
-    row_width: Pixels,
-    palette: Palette,
-    format: MessageBodyFormat,
+    style: MessageRowStyle,
+    action: Option<AnyElement>,
 ) -> impl IntoElement {
+    let MessageRowStyle {
+        narrow,
+        width: row_width,
+        palette,
+        format,
+    } = style;
+    let edited = message.is_edited();
     let (avatar_background, avatar_text) = avatar_colors(&message.sender, palette);
     let sender_initials = initials(&message.sender);
     let available_body_width = available_body_width(narrow, row_width);
@@ -35,12 +47,14 @@ pub(crate) fn message_row(
     let body = match format {
         MessageBodyFormat::Matrix => {
             let html = message.formatted_body().map_or_else(
-                || plain_text_document(&message.body),
+                || plain_text_document(message.body()),
                 |formatted| formatted.html().to_owned(),
             );
             TextView::html(body_id, html)
         }
-        MessageBodyFormat::PreviewMarkdown => TextView::markdown(body_id, message.body),
+        MessageBodyFormat::PreviewMarkdown => {
+            TextView::markdown(body_id, message.body().to_owned())
+        }
     };
     let mut content = div()
         .id(("message-content", index))
@@ -53,6 +67,9 @@ pub(crate) fn message_row(
         .gap(px(space::XS))
         .child(
             div()
+                .when(action.is_some(), |header| {
+                    header.pr(px(dimension::MESSAGE_ACTION))
+                })
                 .flex()
                 .items_center()
                 .gap(px(space::SM))
@@ -70,7 +87,14 @@ pub(crate) fn message_row(
                         .text_size(px(typography::META))
                         .text_color(rgb(palette.text_muted))
                         .child(message.timestamp),
-                ),
+                )
+                .children(edited.then(|| {
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(typography::SECTION))
+                        .text_color(rgb(palette.text_muted))
+                        .child("Edited")
+                })),
         )
         .child(
             body.link(|link, _| is_message_link(link.url.as_str()).then(|| link.clone()))
@@ -113,6 +137,7 @@ pub(crate) fn message_row(
 
     div()
         .id(gpui_kit::SharedString::from(message.id))
+        .relative()
         .h_full()
         .min_w(px(0.))
         .px(px(if narrow { space::LG } else { space::XXL }))
@@ -135,6 +160,13 @@ pub(crate) fn message_row(
                 .child(sender_initials),
         )
         .child(content)
+        .children(action.map(|action| {
+            div()
+                .absolute()
+                .right(px(space::SM))
+                .top(px(space::XS))
+                .child(action)
+        }))
 }
 
 pub(crate) fn message_body_width(narrow: bool, row_width: Pixels) -> Pixels {

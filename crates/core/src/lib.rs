@@ -5,7 +5,9 @@ mod authenticated_account;
 mod channel_creation_error;
 mod channel_join_error;
 mod conversation_drafts;
+mod conversation_timeline;
 mod direct_chat_error;
+mod edit_message_error;
 mod encryption_recovery;
 mod formatted_message_body;
 mod group_creation_error;
@@ -21,6 +23,8 @@ mod local_matrix_data_error;
 mod local_matrix_data_status;
 mod matrix_space;
 mod message;
+mod message_edit;
+mod outgoing_message_edit;
 mod outgoing_text;
 mod password_authenticator;
 mod password_sign_in_error;
@@ -57,7 +61,9 @@ pub use authenticated_account::AuthenticatedAccount;
 pub use channel_creation_error::ChannelCreationError;
 pub use channel_join_error::ChannelJoinError;
 pub use conversation_drafts::ConversationDrafts;
+pub use conversation_timeline::ConversationTimeline;
 pub use direct_chat_error::DirectChatError;
+pub use edit_message_error::EditMessageError;
 pub use encryption_recovery::{EncryptionRecovery, HistoryRecoveryFuture};
 pub use formatted_message_body::{FormattedMessageBody, is_message_link};
 pub use group_creation_error::GroupCreationError;
@@ -75,15 +81,17 @@ pub use local_matrix_data_error::LocalMatrixDataError;
 pub use local_matrix_data_status::LocalMatrixDataStatus;
 pub use matrix_space::MatrixSpace;
 pub use message::Message;
+pub use message_edit::MessageEdit;
+pub use outgoing_message_edit::OutgoingMessageEdit;
 pub use outgoing_text::OutgoingText;
 pub use password_authenticator::{PasswordAuthenticator, PasswordSignInFuture};
 pub use password_sign_in_error::PasswordSignInError;
 pub use password_sign_in_request::PasswordSignInRequest;
 pub use room::Room;
 pub use room_access::{
-    ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, GroupCreationFuture,
-    InvitationFuture, RoomAccess, RoomDirectoryFuture, RoomHistoryFuture, RoomSyncFuture,
-    SendTextFuture,
+    ChannelCreationFuture, ChannelJoinFuture, DirectChatFuture, EditMessageFuture,
+    GroupCreationFuture, InvitationFuture, RoomAccess, RoomDirectoryFuture, RoomHistoryFuture,
+    RoomSyncFuture, SendTextFuture,
 };
 pub use room_directory::RoomDirectory;
 pub use room_directory_error::RoomDirectoryError;

@@ -8,7 +8,9 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use matrix_workspace_core::{Message, RoomHistoryError, RoomHistoryPage, RoomTimeline};
+use matrix_workspace_core::{
+    ConversationTimeline, Message, MessageEdit, RoomHistoryError, RoomHistoryPage, RoomTimeline,
+};
 
 use super::{WorkspaceScreen, conversation_width};
 use crate::{
@@ -23,7 +25,7 @@ use crate::{
 pub(super) struct RoomHistory {
     request_id: u64,
     phase: HistoryPhase,
-    awaiting_history: HashMap<String, RoomTimeline>,
+    awaiting_history: HashMap<String, Vec<RoomTimeline>>,
 }
 
 #[derive(Default)]
@@ -38,7 +40,7 @@ enum HistoryPhase {
 }
 
 struct LoadedHistory {
-    timeline: RoomTimeline,
+    timeline: ConversationTimeline,
     earlier: EarlierHistory,
     fetched_positions: HashSet<String>,
 }
@@ -57,14 +59,34 @@ impl EarlierHistory {
 }
 
 impl RoomHistory {
+    pub(super) fn message(&self, id: &str) -> Option<&Message> {
+        let HistoryPhase::Loaded(loaded) = &self.phase else {
+            return None;
+        };
+        loaded
+            .timeline
+            .messages()
+            .iter()
+            .find(|message| message.id == id)
+    }
+
+    pub(super) fn apply_edit(&mut self, edit: MessageEdit) -> bool {
+        let HistoryPhase::Loaded(loaded) = &mut self.phase else {
+            return false;
+        };
+        loaded.timeline.apply_edit(edit)
+    }
+
     pub(super) fn clear(&mut self) {
         self.phase = HistoryPhase::Idle;
         self.awaiting_history.clear();
     }
 
     pub(super) fn clear_pending_encryption_warning(&mut self, room_id: &str) {
-        if let Some(page) = self.awaiting_history.get_mut(room_id) {
-            page.has_unavailable_encrypted_events = false;
+        if let Some(updates) = self.awaiting_history.get_mut(room_id) {
+            for update in updates {
+                update.has_unavailable_encrypted_events = false;
+            }
         }
     }
 
@@ -79,7 +101,7 @@ impl RoomHistory {
             selected,
             RoomTimeline {
                 messages: vec![message],
-                has_unavailable_encrypted_events: false,
+                ..RoomTimeline::default()
             },
         )
         .and_then(|len| len.checked_sub(1))
@@ -93,38 +115,16 @@ impl RoomHistory {
     ) -> Option<usize> {
         if selected && let HistoryPhase::Loaded(loaded) = &mut self.phase {
             let timeline = &mut loaded.timeline;
-            return append_timeline(timeline, incoming).then_some(timeline.messages.len());
+            return timeline
+                .append(incoming)
+                .then_some(timeline.messages().len());
         }
-        append_timeline(
-            self.awaiting_history.entry(room_id.to_owned()).or_default(),
-            incoming,
-        );
+        self.awaiting_history
+            .entry(room_id.to_owned())
+            .or_default()
+            .push(incoming);
         None
     }
-}
-
-fn retain_new_messages(incoming: &mut Vec<Message>, existing: &[Message]) {
-    if incoming.is_empty() {
-        return;
-    }
-    let existing_ids = existing
-        .iter()
-        .map(|message| &message.id)
-        .collect::<HashSet<_>>();
-    let mut incoming_ids = HashSet::new();
-    incoming.retain(|message| {
-        !existing_ids.contains(&message.id) && incoming_ids.insert(message.id.clone())
-    });
-}
-
-fn append_timeline(timeline: &mut RoomTimeline, mut incoming: RoomTimeline) -> bool {
-    retain_new_messages(&mut incoming.messages, &timeline.messages);
-    let warnings_changed =
-        !timeline.has_unavailable_encrypted_events && incoming.has_unavailable_encrypted_events;
-    timeline.has_unavailable_encrypted_events |= incoming.has_unavailable_encrypted_events;
-    let added = !incoming.messages.is_empty();
-    timeline.messages.extend(incoming.messages);
-    warnings_changed || added
 }
 
 impl WorkspaceScreen {
@@ -214,11 +214,18 @@ impl WorkspaceScreen {
         };
         let phase = match result {
             Ok(RoomHistoryPage {
-                mut timeline,
+                timeline: page,
                 previous,
             }) => {
-                if let Some(pending) = live.history.awaiting_history.remove(room_id) {
-                    append_timeline(&mut timeline, pending);
+                let mut timeline = ConversationTimeline::default();
+                timeline.append(page);
+                for pending in live
+                    .history
+                    .awaiting_history
+                    .remove(room_id)
+                    .unwrap_or_default()
+                {
+                    timeline.append(pending);
                 }
                 HistoryPhase::Loaded(LoadedHistory {
                     timeline,
@@ -229,7 +236,7 @@ impl WorkspaceScreen {
             Err(error) => HistoryPhase::Failed(error),
         };
         let last = match &phase {
-            HistoryPhase::Loaded(loaded) => loaded.timeline.messages.len().checked_sub(1),
+            HistoryPhase::Loaded(loaded) => loaded.timeline.messages().len().checked_sub(1),
             _ => None,
         };
         live.history.phase = phase;
@@ -251,7 +258,7 @@ impl WorkspaceScreen {
             return;
         };
         let Ok(RoomHistoryPage {
-            timeline: mut incoming,
+            timeline: incoming,
             previous,
         }) = result
         else {
@@ -263,31 +270,30 @@ impl WorkspaceScreen {
             previous.filter(|position| !loaded.fetched_positions.contains(position)),
         );
         let timeline = &mut loaded.timeline;
-        timeline.has_unavailable_encrypted_events |= incoming.has_unavailable_encrypted_events;
-        retain_new_messages(&mut incoming.messages, &timeline.messages);
-        if incoming.messages.is_empty() {
+        let had_messages = !timeline.messages().is_empty();
+        let inserted = timeline.prepend(incoming);
+        if inserted == 0 || !had_messages {
             return;
         }
-        if !timeline.messages.is_empty() {
-            let width = window.viewport_size().width;
-            let narrow = width < px(breakpoint::NARROW);
-            let inserted_height = incoming.messages.iter().fold(px(0.), |total, message| {
-                total
-                    + super::timeline_message_height(
-                        message,
-                        &self.message_extras,
-                        narrow,
-                        conversation_width(width),
-                    )
-            });
-            // GPUI clamps this offset on the next layout, once the new rows exist.
-            // Keep the same pixel in the old rows under the reader's viewport.
-            let mut offset = self.timeline_scroll.offset();
-            offset.y = offset.y.min(px(0.)) - inserted_height;
-            self.timeline_scroll.set_offset(offset);
-        }
-        incoming.messages.append(&mut timeline.messages);
-        timeline.messages = incoming.messages;
+        let width = window.viewport_size().width;
+        let narrow = width < px(breakpoint::NARROW);
+        let inserted_height =
+            timeline.messages()[..inserted]
+                .iter()
+                .fold(px(0.), |total, message| {
+                    total
+                        + super::timeline_message_height(
+                            message,
+                            &self.message_extras,
+                            narrow,
+                            conversation_width(width),
+                        )
+                });
+        // GPUI clamps this offset on the next layout, once the new rows exist.
+        // Keep the same pixel in the old rows under the reader's viewport.
+        let mut offset = self.timeline_scroll.offset();
+        offset.y = offset.y.min(px(0.)) - inserted_height;
+        self.timeline_scroll.set_offset(offset);
     }
 
     pub(super) fn scroll_to_latest_message(&self, index: usize) {
@@ -365,13 +371,13 @@ impl WorkspaceScreen {
         cx: &Context<Self>,
     ) -> AnyElement {
         let state = match self.current_live_rooms(cx).map(|live| &live.history.phase) {
-            Some(HistoryPhase::Loaded(loaded)) if !loaded.timeline.messages.is_empty() => {
+            Some(HistoryPhase::Loaded(loaded)) if !loaded.timeline.messages().is_empty() => {
                 return div()
                     .min_h(px(0.))
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .children(loaded.timeline.has_unavailable_encrypted_events.then(|| {
+                    .children(loaded.timeline.has_unavailable_encrypted_events().then(|| {
                         status_banner(
                             WorkspaceStatus::EncryptedHistory,
                             palette,
@@ -379,7 +385,7 @@ impl WorkspaceScreen {
                         )
                     }))
                     .child(self.render_timeline(
-                        &loaded.timeline.messages,
+                        loaded.timeline.messages(),
                         narrow,
                         width,
                         palette,
@@ -388,7 +394,7 @@ impl WorkspaceScreen {
                     .into_any_element();
             }
             Some(HistoryPhase::Loaded(loaded))
-                if loaded.timeline.has_unavailable_encrypted_events =>
+                if loaded.timeline.has_unavailable_encrypted_events() =>
             {
                 WorkspaceEmptyState::EncryptedHistory {
                     action: self.history_recovery_action(cx),

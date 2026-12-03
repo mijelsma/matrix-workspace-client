@@ -3,6 +3,7 @@ mod browser_session_persistence;
 mod create_channel;
 mod create_group;
 mod direct_chat;
+mod edit_message;
 mod homeserver_input;
 mod homeserver_probe;
 mod join_channel;

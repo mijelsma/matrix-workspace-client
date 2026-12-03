@@ -16,10 +16,10 @@ use crate::{
     demo_presentation,
     design::{
         components::{
-            AccountSessionActions, AccountSessionPanelConfig, MessageBodyFormat, SelectRoom,
-            SidebarLayout, WorkspaceEmptyState, WorkspaceHeading, account_session_panel, composer,
-            conversation_sidebar, message_row, status_banner, workspace_empty_state,
-            workspace_header,
+            AccountSessionActions, AccountSessionPanelConfig, MessageBodyFormat, MessageRowStyle,
+            SelectRoom, SidebarLayout, WorkspaceEmptyState, WorkspaceHeading,
+            account_session_panel, composer, conversation_sidebar, message_row, status_banner,
+            workspace_empty_state, workspace_header,
         },
         follow_system_theme,
         tokens::{breakpoint, color, radius, space, typography},
@@ -262,10 +262,13 @@ impl Render for ComponentGallery {
                                 .message_extras(&message.id)
                                 .cloned()
                                 .unwrap_or_default(),
-                            is_narrow,
-                            width - px(2. * space::XXL + 2.),
-                            palette,
-                            MessageBodyFormat::PreviewMarkdown,
+                            MessageRowStyle {
+                                narrow: is_narrow,
+                                width: width - px(2. * space::XXL + 2.),
+                                palette,
+                                format: MessageBodyFormat::PreviewMarkdown,
+                            },
+                            None,
                         )),
                     )
                     .child(composer(

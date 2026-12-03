@@ -17,12 +17,7 @@ pub(crate) async fn send_text(
     request: OutgoingText,
 ) -> Result<Message, SendTextError> {
     let room = joined_room(&client, request.room_id()).ok_or(SendTextError::RoomUnavailable)?;
-    let formatted = FormattedBody::markdown(request.body())
-        .and_then(|formatted| FormattedMessageBody::from_html(&formatted.body));
-    let content = match &formatted {
-        Some(formatted) => RoomMessageEventContent::text_html(request.body(), formatted.html()),
-        None => RoomMessageEventContent::text_plain(request.body()),
-    };
+    let (content, formatted) = outgoing_message_content(request.body());
     let result = room
         .send(content)
         .with_transaction_id(request.transaction_id().into())
@@ -44,4 +39,16 @@ pub(crate) async fn send_text(
         request.into_body(),
     )
     .with_formatted_body(formatted))
+}
+
+pub(crate) fn outgoing_message_content(
+    body: &str,
+) -> (RoomMessageEventContent, Option<FormattedMessageBody>) {
+    let formatted = FormattedBody::markdown(body)
+        .and_then(|formatted| FormattedMessageBody::from_html(&formatted.body));
+    let content = match &formatted {
+        Some(formatted) => RoomMessageEventContent::text_html(body, formatted.html()),
+        None => RoomMessageEventContent::text_plain(body),
+    };
+    (content, formatted)
 }

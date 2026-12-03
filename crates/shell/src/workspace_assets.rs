@@ -1,7 +1,7 @@
 // Desktop and browser use the same local GPUI Kit icon bundle.
 gpui_kit::assets::icon_assets!(
     pub(crate) WorkspaceAssets,
-    [ArrowLeft, Check, ChevronDown, CircleDot, Eye, EyeOff, Folder, House, Menu, MessageSquare, Plus, Search, Users]
+    [ArrowLeft, Check, ChevronDown, CircleDot, Ellipsis, Eye, EyeOff, Folder, House, Menu, MessageSquare, Plus, Search, Users, X]
 );
 
 #[cfg(test)]
@@ -17,6 +17,7 @@ mod tests {
             "icons/check.svg",
             "icons/chevron-down.svg",
             "icons/circle-dot.svg",
+            "icons/ellipsis.svg",
             "icons/eye.svg",
             "icons/eye-off.svg",
             "icons/folder.svg",
@@ -26,6 +27,7 @@ mod tests {
             "icons/plus.svg",
             "icons/search.svg",
             "icons/users.svg",
+            "icons/x.svg",
         ] {
             let icon = WorkspaceAssets.load(path).unwrap().expect(path);
             assert!(icon.starts_with(b"<svg"), "{path}");

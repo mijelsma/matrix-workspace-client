@@ -59,12 +59,13 @@ pub(crate) async fn sync_room_updates(client: Client) -> Result<RoomSyncBatch, R
         .into_iter()
         .filter_map(|(room, update)| {
             let timeline = project_timeline(update.timeline.events);
-            (!timeline.messages.is_empty() || timeline.has_unavailable_encrypted_events).then(
-                || RoomTimelineUpdate {
+            (!timeline.messages.is_empty()
+                || !timeline.edits.is_empty()
+                || timeline.has_unavailable_encrypted_events)
+                .then(|| RoomTimelineUpdate {
                     room_id: room.into(),
                     timeline,
-                },
-            )
+                })
         })
         .collect();
     Ok(RoomSyncBatch {

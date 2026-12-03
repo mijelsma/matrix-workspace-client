@@ -8,12 +8,15 @@ use matrix_sdk::{
         MilliSecondsSinceUnixEpoch,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent,
-            room::message::{MessageFormat, MessageType, Relation},
+            room::message::{
+                MessageFormat, MessageType, OriginalSyncRoomMessageEvent, Relation,
+                TextMessageEventContent,
+            },
         },
     },
 };
 use matrix_workspace_core::{
-    FormattedMessageBody, Message, RoomHistoryError, RoomHistoryPage, RoomTimeline,
+    FormattedMessageBody, Message, MessageEdit, RoomHistoryError, RoomHistoryPage, RoomTimeline,
 };
 
 use crate::room_directory::joined_room;
@@ -42,48 +45,85 @@ pub(crate) async fn load_room_history(
 }
 
 pub(crate) fn project_timeline(events: impl IntoIterator<Item = TimelineEvent>) -> RoomTimeline {
-    let mut has_unavailable_encrypted_events = false;
+    let mut timeline = RoomTimeline::default();
     let mut seen = HashSet::new();
-    let messages = events
-        .into_iter()
-        .filter_map(|event| {
-            has_unavailable_encrypted_events |= event.kind.is_utd();
-            let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) =
-                event.raw().deserialize().ok()?
-            else {
-                return None;
-            };
-            let message = message.as_original()?;
-            if matches!(message.content.relates_to, Some(Relation::Replacement(_))) {
-                return None;
-            }
-            let MessageType::Text(text) = &message.content.msgtype else {
-                return None;
-            };
-            if !seen.insert(message.event_id.clone()) {
-                return None;
-            }
-            let timestamp = event.timestamp.map(message_timestamp).unwrap_or_default();
-            let formatted = text
-                .formatted
-                .as_ref()
-                .filter(|formatted| formatted.format == MessageFormat::Html)
-                .and_then(|formatted| FormattedMessageBody::from_html(&formatted.body));
-            Some(
-                Message::new(
-                    message.event_id.to_string(),
-                    message.sender.to_string(),
-                    timestamp,
-                    &text.body,
-                )
-                .with_formatted_body(formatted),
+    for event in events {
+        timeline.has_unavailable_encrypted_events |= event.kind.is_utd();
+        let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message))) =
+            event.raw().deserialize()
+        else {
+            continue;
+        };
+        let Some(message) = message.as_original() else {
+            continue;
+        };
+        if !seen.insert(message.event_id.clone()) {
+            continue;
+        }
+        if matches!(message.content.relates_to, Some(Relation::Replacement(_))) {
+            timeline.edits.extend(read_text_edit(message));
+            continue;
+        }
+        let MessageType::Text(text) = &message.content.msgtype else {
+            continue;
+        };
+        let timestamp = event.timestamp.map(message_timestamp).unwrap_or_default();
+        timeline.messages.push(
+            Message::new(
+                message.event_id.to_string(),
+                message.sender.to_string(),
+                timestamp,
+                &text.body,
             )
-        })
-        .collect();
-    RoomTimeline {
-        messages,
-        has_unavailable_encrypted_events,
+            .with_formatted_body(formatted_text(text)),
+        );
+        timeline.edits.extend(
+            message
+                .unsigned
+                .relations
+                .replace
+                .as_deref()
+                .and_then(read_text_edit)
+                .filter(|edit| {
+                    edit.target_id == message.event_id.as_str()
+                        && edit.sender == message.sender.as_str()
+                }),
+        );
     }
+    timeline
+}
+
+pub(crate) fn project_message_edit(event: &TimelineEvent) -> Option<MessageEdit> {
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) =
+        event.raw().deserialize().ok()?
+    else {
+        return None;
+    };
+    read_text_edit(message.as_original()?)
+}
+
+fn read_text_edit(message: &OriginalSyncRoomMessageEvent) -> Option<MessageEdit> {
+    let Some(Relation::Replacement(edit)) = &message.content.relates_to else {
+        return None;
+    };
+    let MessageType::Text(text) = &edit.new_content.msgtype else {
+        return None;
+    };
+    Some(MessageEdit {
+        event_id: message.event_id.to_string(),
+        target_id: edit.event_id.to_string(),
+        sender: message.sender.to_string(),
+        origin_millis: u64::from(message.origin_server_ts.0),
+        body: text.body.clone(),
+        formatted: formatted_text(text),
+    })
+}
+
+fn formatted_text(text: &TextMessageEventContent) -> Option<FormattedMessageBody> {
+    text.formatted
+        .as_ref()
+        .filter(|formatted| formatted.format == MessageFormat::Html)
+        .and_then(|formatted| FormattedMessageBody::from_html(&formatted.body))
 }
 
 pub(crate) fn message_timestamp(timestamp: MilliSecondsSinceUnixEpoch) -> String {
@@ -93,4 +133,54 @@ pub(crate) fn message_timestamp(timestamp: MilliSecondsSinceUnixEpoch) -> String
         .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|time| time.format("%Y-%m-%d %H:%M UTC").to_string())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use matrix_sdk::ruma::serde::Raw;
+    use serde_json::json;
+
+    fn timeline_event(value: &serde_json::Value) -> TimelineEvent {
+        TimelineEvent::from_plaintext(Raw::from_json_string(value.to_string()).unwrap())
+    }
+
+    #[test]
+    fn projects_standalone_and_bundled_text_revisions_without_rows_for_replacements() {
+        let revision = json!({
+            "type": "m.room.message", "event_id": "$edit", "origin_server_ts": 120,
+            "sender": "@alice:example.org", "content": {
+                "msgtype": "m.text", "body": "* Compatibility fallback",
+                "m.new_content": {
+                    "msgtype": "m.text", "body": "Revised text",
+                    "format": "org.matrix.custom.html",
+                    "formatted_body": "<strong>Revised text</strong><img src=\"https://example.org/image\">",
+                },
+                "m.relates_to": {"rel_type": "m.replace", "event_id": "$original"},
+            },
+        });
+        let original = json!({
+            "type": "m.room.message", "event_id": "$original", "origin_server_ts": 100,
+            "sender": "@alice:example.org", "content": {"msgtype": "m.text", "body": "Original text"},
+            "unsigned": {"m.relations": {"m.replace": revision.clone()}},
+        });
+        let mut other_content = revision.clone();
+        other_content["event_id"] = json!("$incompatible");
+        other_content["content"]["m.new_content"]["msgtype"] = json!("m.emote");
+        let projected =
+            project_timeline([timeline_event(&original), timeline_event(&other_content)]);
+        assert_eq!(projected.messages.len(), 1);
+        assert_eq!(projected.messages[0].body(), "Original text");
+        assert_eq!(projected.edits.len(), 1);
+        let edit = &projected.edits[0];
+        assert_eq!(edit.target_id, "$original");
+        assert_eq!(edit.body, "Revised text");
+        assert_eq!(
+            edit.formatted.as_ref().map(FormattedMessageBody::html),
+            Some("<strong>Revised text</strong>")
+        );
+        let standalone = project_timeline([timeline_event(&revision)]);
+        assert!(standalone.messages.is_empty());
+        assert_eq!(standalone.edits, projected.edits);
+    }
 }

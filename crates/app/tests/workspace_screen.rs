@@ -25,15 +25,16 @@ use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
     AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount,
     ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
-    DirectChatError, DirectChatFuture, EncryptionRecovery, GroupCreationError, GroupCreationFuture,
-    HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest, HomeserverDiscovery,
-    HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult,
-    InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
-    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MatrixSpace, Message, OutgoingText,
-    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus,
-    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
-    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
-    RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
+    DirectChatError, DirectChatFuture, EditMessageError, EditMessageFuture, EncryptionRecovery,
+    GroupCreationError, GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture,
+    HistoryRecoveryRequest, HomeserverDiscovery, HomeserverDiscoveryError,
+    HomeserverDiscoveryFuture, HomeserverDiscoveryResult, InvitationError, InvitationFuture,
+    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    LocalMatrixDataStatusFuture, MatrixSpace, Message, MessageEdit, OutgoingMessageEdit,
+    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory,
+    RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage,
+    RoomInvitation, RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimeline, RoomTimelineUpdate,
     SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
     SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider, SignOutError,
     SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome,
@@ -1478,6 +1479,7 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
                             })
                             .collect(),
                         has_unavailable_encrypted_events: true,
+                        ..RoomTimeline::default()
                     },
                     previous: None,
                 })
@@ -1490,6 +1492,7 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
                     timeline: RoomTimeline {
                         messages: Vec::new(),
                         has_unavailable_encrypted_events: false,
+                        ..RoomTimeline::default()
                     },
                     previous: None,
                 })
@@ -1502,6 +1505,7 @@ fn switches_and_retries_recent_channel_history(cx: &mut TestAppContext) {
                     timeline: RoomTimeline {
                         messages: Vec::new(),
                         has_unavailable_encrypted_events: true,
+                        ..RoomTimeline::default()
                     },
                     previous: None,
                 })
@@ -2057,6 +2061,7 @@ fn sends_a_multiline_draft_once_and_retries_with_the_same_matrix_transaction(
                 timeline: RoomTimeline {
                     messages: Vec::new(),
                     has_unavailable_encrypted_events: false,
+                    ..RoomTimeline::default()
                 },
                 previous: None,
             })
@@ -2152,6 +2157,7 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
                     timeline: RoomTimeline {
                         messages: Vec::new(),
                         has_unavailable_encrypted_events: false,
+                        ..RoomTimeline::default()
                     },
                     previous: None,
                 })
@@ -2164,6 +2170,7 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
                     timeline: RoomTimeline {
                         messages: Vec::new(),
                         has_unavailable_encrypted_events: false,
+                        ..RoomTimeline::default()
                     },
                     previous: None,
                 })
@@ -2176,6 +2183,7 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
                     timeline: RoomTimeline {
                         messages: vec![server_history],
                         has_unavailable_encrypted_events: false,
+                        ..RoomTimeline::default()
                     },
                     previous: None,
                 })
@@ -2266,6 +2274,224 @@ fn sent_acknowledgement_stays_with_its_channel_and_preserves_the_next_draft(
         assert!(window.find_all(("message-content", 1usize)).is_empty());
     })
     .expect("reconcile the acknowledgement with the server echo");
+}
+
+#[gpui_kit::test]
+fn edits_own_messages_and_keeps_drafts_and_edit_text_on_retry(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async {
+            Ok(RoomHistoryPage {
+                timeline: RoomTimeline {
+                    messages: vec![
+                        Message::new(
+                            "$own",
+                            "@alice:example.org",
+                            "09:12",
+                            "Original fixture message",
+                        ),
+                        Message::new("$peer", "@bob:example.org", "09:13", "Peer fixture message"),
+                    ],
+                    ..RoomTimeline::default()
+                },
+                previous: None,
+            })
+        }),
+    ));
+    adapter
+        .edits
+        .borrow_mut()
+        .push_back(Box::pin(async { Err(EditMessageError::RequestFailed) }));
+    adapter.edits.borrow_mut().push_back(Box::pin(async {
+        Ok(MessageEdit {
+            event_id: "$edit".into(),
+            target_id: "$own".into(),
+            sender: "@alice:example.org".into(),
+            origin_millis: 140,
+            body: "Updated fixture message".into(),
+            formatted: None,
+        })
+    }));
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+    let open_editor = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        window.render_frame(cx);
+        assert!(window.try_find("message-actions-$peer").is_none());
+        window.click("message-actions-$own", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    };
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.click(composer, cx);
+        window.input("Unsent channel draft", cx);
+        open_editor(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Edited message").focused(), Some(true));
+        assert_eq!(
+            window.find_by_label("Edited message").value(),
+            Some("Original fixture message")
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("edit-message-dialog").is_none());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Unsent channel draft")
+        );
+        open_editor(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        window.input("Updated fixture message", cx);
+        window.click("save-message-edit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("edit-message-error").is_some());
+        assert_eq!(
+            window.find_by_label("Edited message").value(),
+            Some("Updated fixture message")
+        );
+        window.click("save-message-edit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("edit-message-dialog").is_none());
+        assert_eq!(mounted_message_indices(window, 3), [0, 1]);
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Unsent channel draft")
+        );
+        open_editor(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Edited message").value(),
+            Some("Updated fixture message")
+        );
+    })
+    .unwrap();
+    let requests = adapter.edited.borrow();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].target_id(), "$own");
+    assert_eq!(requests[0].text().body(), "Updated fixture message");
+    assert_eq!(
+        requests[0].text().transaction_id(),
+        requests[1].text().transaction_id()
+    );
+}
+
+#[gpui_kit::test]
+fn closes_a_pending_edit_if_the_conversation_becomes_unavailable(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async {
+            Ok(RoomHistoryPage {
+                timeline: RoomTimeline {
+                    messages: vec![Message::new(
+                        "$own",
+                        "@alice:example.org",
+                        "09:12",
+                        "Original",
+                    )],
+                    ..RoomTimeline::default()
+                },
+                previous: None,
+            })
+        }),
+    ));
+    let cancelled = Rc::new(Cell::new(false));
+    let signal = DropSignal(cancelled.clone());
+    adapter.edits.borrow_mut().push_back(Box::pin(async move {
+        let _signal = signal;
+        pending().await
+    }));
+    let wake = Rc::new(Cell::new(None));
+    let waiting = wake.clone();
+    let departed = Rc::new(Cell::new(false));
+    let should_leave = departed.clone();
+    adapter
+        .updates
+        .borrow_mut()
+        .push_back(Box::pin(std::future::poll_fn(move |cx| {
+            if should_leave.get() {
+                Poll::Ready(Ok(RoomSyncBatch {
+                    directory: Some(RoomDirectory::default()),
+                    timelines: Vec::new(),
+                }))
+            } else {
+                waiting.set(Some(cx.waker().clone()));
+                Poll::Pending
+            }
+        })));
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.click("message-actions-$own", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.input("Updated ", cx);
+        window.click("save-message-edit", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("edit-message-dialog").is_some());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cancelled.get());
+    departed.set(true);
+    wake.take().expect("sync is waiting").wake();
+    cx.run_until_parked();
+    assert!(cancelled.get());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("edit-message-dialog").is_none());
+        assert!(window.try_find("message-actions-$own").is_none());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -3467,6 +3693,7 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
                     timeline: RoomTimeline {
                         messages: Vec::new(),
                         has_unavailable_encrypted_events: true,
+                        ..RoomTimeline::default()
                     },
                     previous: None,
                 })
@@ -3484,6 +3711,7 @@ fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestA
                             "Restored synthetic message",
                         )],
                         has_unavailable_encrypted_events: false,
+                        ..RoomTimeline::default()
                     },
                     previous: None,
                 })
@@ -3579,6 +3807,8 @@ struct RoomRequests {
     history: RefCell<VecDeque<(&'static str, RoomHistoryFuture)>>,
     requested_history: RefCell<Vec<(String, Option<String>)>>,
     sends: RefCell<VecDeque<SendTextFuture>>,
+    edits: RefCell<VecDeque<EditMessageFuture>>,
+    edited: RefCell<Vec<OutgoingMessageEdit>>,
     sent: RefCell<Vec<OutgoingText>>,
     updates: RefCell<VecDeque<RoomSyncFuture>>,
     invitations: RefCell<Vec<RoomInvitation>>,
@@ -3641,6 +3871,19 @@ impl RoomAccess for RoomRequests {
             .borrow_mut()
             .pop_front()
             .expect("expected text submission")
+    }
+
+    fn edit_message(
+        &self,
+        account: AuthenticatedAccount,
+        request: OutgoingMessageEdit,
+    ) -> EditMessageFuture {
+        assert!(self.expected_accounts.borrow().contains(&account));
+        self.edited.borrow_mut().push(request);
+        self.edits
+            .borrow_mut()
+            .pop_front()
+            .expect("expected a message edit")
     }
 
     fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture {
@@ -3710,6 +3953,8 @@ fn room_requests(requests: impl IntoIterator<Item = FixtureRoomListFuture>) -> R
         history: RefCell::default(),
         requested_history: RefCell::default(),
         sends: RefCell::default(),
+        edits: RefCell::default(),
+        edited: RefCell::default(),
         sent: RefCell::default(),
         updates: RefCell::default(),
         invitations: RefCell::default(),

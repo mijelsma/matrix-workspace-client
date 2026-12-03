@@ -14,15 +14,15 @@ use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AuthenticatedAccount, ChannelCreationError,
     ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture, DirectChatError, DirectChatFuture,
-    EncryptionRecovery, GroupCreationError, GroupCreationFuture, HistoryRecoveryError,
-    HistoryRecoveryFuture, HistoryRecoveryRequest, InvitationError, InvitationFuture,
-    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
-    LocalMatrixDataStatusFuture, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, PasswordSignInRequest, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
-    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomSyncError, RoomSyncFuture, SavedAccountsFuture, SendTextError, SendTextFuture,
-    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError,
-    SignOutFuture, SignOutOutcome,
+    EditMessageError, EditMessageFuture, EncryptionRecovery, GroupCreationError,
+    GroupCreationFuture, HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest,
+    InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
+    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, OutgoingMessageEdit, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, PasswordSignInRequest,
+    RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess, RoomDirectoryError,
+    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError, RoomSyncFuture,
+    SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture,
+    SessionRestorer, SessionSignOut, SignOutError, SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -34,6 +34,7 @@ use crate::{
     create_channel::create_channel,
     create_group::create_group,
     direct_chat::open_direct_chat,
+    edit_message::edit_message,
     homeserver_input::validate_homeserver_input,
     join_channel::join_channel,
     open_persistent_client,
@@ -287,6 +288,20 @@ impl RoomAccess for MatrixAccountSession {
             send_text(client, &account, request).await
         };
         run_sdk_operation(operation, SendTextError::RequestFailed)
+    }
+
+    fn edit_message(
+        &self,
+        account: AuthenticatedAccount,
+        request: OutgoingMessageEdit,
+    ) -> EditMessageFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(EditMessageError::RoomUnavailable)?;
+            edit_message(client, request).await
+        };
+        run_sdk_operation(operation, EditMessageError::RequestFailed)
     }
 
     fn sync_room_updates(&self, account: AuthenticatedAccount) -> RoomSyncFuture {
@@ -1525,10 +1540,10 @@ mod tests {
         let history = history.timeline;
         assert!(history.has_unavailable_encrypted_events);
         assert_eq!(history.messages.len(), 2);
-        assert_eq!(history.messages[0].body, "First synthetic message");
+        assert_eq!(history.messages[0].body(), "First synthetic message");
         assert_eq!(history.messages[0].sender, "@alice:example.org");
         assert_eq!(history.messages[0].timestamp, "1970-01-01 00:01 UTC");
-        assert_eq!(history.messages[1].body, "Newer synthetic message");
+        assert_eq!(history.messages[1].body(), "Newer synthetic message");
         assert_eq!(
             history.messages[1].formatted_body().map(|body| body.html()),
             Some("<strong>Newer synthetic message</strong>"),
@@ -1600,7 +1615,7 @@ mod tests {
             .await
             .expect("SDK should send the text");
         assert_eq!(sent.id, "$sent");
-        assert_eq!(sent.body, "**Send 🌍**\nSecond line");
+        assert_eq!(sent.body(), "**Send 🌍**\nSecond line");
         assert!(
             sent.formatted_body()
                 .is_some_and(|body| body.html().contains("<strong>Send 🌍</strong>"))
