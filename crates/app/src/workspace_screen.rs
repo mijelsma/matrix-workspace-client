@@ -14,6 +14,7 @@ mod read_progress;
 mod room_history;
 mod room_invitations;
 mod space_navigation;
+mod timeline_layout;
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -39,10 +40,10 @@ use crate::{
     demo_presentation,
     design::{
         components::{
-            MessageBodyFormat, MessageRowAccessories, MessageRowStyle, SelectRoom, SidebarLayout,
-            WorkspaceEmptyState, WorkspaceHeading, composer, conversation_sidebar,
-            message_body_width, message_row, status_banner, unread_divider, workspace_empty_state,
-            workspace_header, workspace_rail,
+            MessageBodyFormat, MessageHeader, MessageRowAccessories, MessageRowStyle, SelectRoom,
+            SidebarLayout, WorkspaceEmptyState, WorkspaceHeading, composer, conversation_sidebar,
+            message_body_width, message_row, status_banner, timeline_date, unread_divider,
+            workspace_empty_state, workspace_header, workspace_rail,
         },
         tokens::{breakpoint, color, dimension, typography},
     },
@@ -51,6 +52,7 @@ use crate::{
     workspace_connection::WorkspaceConnection,
 };
 use live_rooms::LiveRooms;
+use timeline_layout::TimelineRowLayout;
 
 pub struct WorkspaceScreen {
     appearance: Entity<AppearanceSettings>,
@@ -228,12 +230,13 @@ impl WorkspaceScreen {
         narrow: bool,
         timeline_width: Pixels,
         palette: color::Palette,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let timeline = if room.messages.is_empty() {
             workspace_empty_state(WorkspaceEmptyState::Channel, palette).into_any_element()
         } else {
-            self.render_timeline(&room.messages, narrow, timeline_width, palette, cx)
+            self.render_timeline(&room.messages, narrow, timeline_width, palette, window, cx)
         };
 
         div()
@@ -257,6 +260,7 @@ impl WorkspaceScreen {
         narrow: bool,
         timeline_width: Pixels,
         palette: color::Palette,
+        window: &Window,
         cx: &Context<Self>,
     ) -> gpui_kit::AnyElement {
         let messages: Rc<[Message]> = Rc::from(messages);
@@ -271,28 +275,44 @@ impl WorkspaceScreen {
                 .read_state
                 .first_unread_index(&messages)
         });
+        let layouts: Rc<[TimelineRowLayout]> = messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| {
+                TimelineRowLayout::for_message(
+                    message,
+                    index.checked_sub(1).map(|previous| &messages[previous]),
+                    first_unread == Some(index),
+                )
+            })
+            .collect::<Vec<_>>()
+            .into();
         let history_rows = is_live
             .then(|| size(timeline_width, px(dimension::HISTORY_CONTROL_ROW)))
             .into_iter();
         let row_sizes = Rc::new(
             history_rows
-                .chain(messages.iter().enumerate().map(|(index, message)| {
-                    size(
-                        timeline_width,
-                        timeline_message_height(
-                            message,
-                            &message_extras,
-                            narrow,
-                            timeline_width,
-                            live_timeline
-                                .is_some_and(|timeline| timeline.has_reactions(&message.id)),
-                        ) + if first_unread == Some(index) {
-                            px(dimension::UNREAD_DIVIDER)
-                        } else {
-                            px(0.)
-                        },
-                    )
-                }))
+                .chain(
+                    messages
+                        .iter()
+                        .zip(layouts.iter())
+                        .map(|(message, layout)| {
+                            size(
+                                timeline_width,
+                                timeline_message_height(
+                                    message,
+                                    &message_extras,
+                                    narrow,
+                                    timeline_width,
+                                    live_timeline.is_some_and(|timeline| {
+                                        timeline.has_reactions(&message.id)
+                                    }),
+                                    layout,
+                                    window,
+                                ),
+                            )
+                        }),
+                )
                 .collect::<Vec<_>>(),
         );
         div()
@@ -334,6 +354,7 @@ impl WorkspaceScreen {
                                 }
                                 let index = row - usize::from(is_live);
                                 let message = &messages[index];
+                                let layout = &layouts[index];
                                 let row = message_row(
                                     index,
                                     message.clone(),
@@ -342,6 +363,7 @@ impl WorkspaceScreen {
                                         narrow,
                                         width: timeline_width,
                                         palette,
+                                        header: layout.header,
                                         format: if is_live {
                                             MessageBodyFormat::Matrix
                                         } else {
@@ -358,12 +380,21 @@ impl WorkspaceScreen {
                                     },
                                 )
                                 .into_any_element();
-                                if first_unread == Some(index) {
+                                if layout.unread || layout.date.is_some() {
                                     div()
+                                        .id(gpui_kit::SharedString::from(format!(
+                                            "timeline-decorations-{}",
+                                            message.id
+                                        )))
                                         .h_full()
                                         .flex()
                                         .flex_col()
-                                        .child(unread_divider(narrow, palette))
+                                        .children(layout.date.as_ref().map(|date| {
+                                            timeline_date(date.clone(), narrow, palette)
+                                        }))
+                                        .children(
+                                            layout.unread.then(|| unread_divider(narrow, palette)),
+                                        )
                                         .child(div().min_h(px(0.)).flex_1().child(row))
                                         .into_any_element()
                                 } else {
@@ -606,6 +637,7 @@ impl Render for WorkspaceScreen {
                                     is_narrow,
                                     timeline_width,
                                     palette,
+                                    window,
                                     cx,
                                 ))
                                 .child(composer(
@@ -618,7 +650,7 @@ impl Render for WorkspaceScreen {
                                 .into_any_element()
                         }
                         Some(room) => self
-                            .render_channel(room, is_narrow, timeline_width, palette, cx)
+                            .render_channel(room, is_narrow, timeline_width, palette, window, cx)
                             .into_any_element(),
                         None => workspace_empty_state(
                             self.channel_empty_state(has_conversations, cx),
@@ -653,6 +685,8 @@ fn timeline_message_height(
     narrow: bool,
     width: Pixels,
     has_reactions: bool,
+    layout: &TimelineRowLayout,
+    window: &Window,
 ) -> Pixels {
     let has_accessories = has_reactions
         || extras
@@ -663,7 +697,16 @@ fn timeline_message_height(
     } else {
         0.
     };
-    px(timeline_row_height(message, narrow, width, has_accessories) + reply_height)
+    let measured_lines = layout.measure_plain_lines(message, narrow, width, window);
+    px(timeline_row_height(
+        message,
+        narrow,
+        width,
+        has_accessories,
+        layout.header,
+        measured_lines,
+    ) + reply_height)
+        + layout.divider_height()
 }
 
 fn timeline_row_height(
@@ -671,6 +714,8 @@ fn timeline_row_height(
     narrow: bool,
     width: Pixels,
     has_accessories: bool,
+    header: MessageHeader,
+    measured_lines: Option<usize>,
 ) -> f32 {
     let decoration = if has_accessories {
         dimension::MESSAGE_ACCESSORIES
@@ -682,39 +727,44 @@ fn timeline_row_height(
             + dimension::ATTACHMENT_CARD_HEIGHT
             + decoration;
     }
-    let body_width = f32::from(message_body_width(narrow, width));
+    let body_width = f32::from(message_body_width(narrow, width, header));
     let body_capacity = (body_width / (typography::BODY * 0.53)).floor().max(1.) as usize;
     let wrapped_lines = |length: usize| length.div_ceil(body_capacity).max(1);
-    let lines: usize = message.formatted_body().map_or_else(
-        || {
-            message
-                .body()
-                .split('\n')
-                .map(|line| wrapped_lines(line.chars().count()))
-                .sum()
-        },
-        |formatted| {
-            let code_capacity = ((body_width - dimension::MESSAGE_CODE_INSET)
-                / dimension::MESSAGE_CODE_CHARACTER)
-                .floor()
-                .max(1.) as usize;
-            let text = formatted
-                .line_lengths()
-                .iter()
-                .copied()
-                .map(wrapped_lines)
-                .sum::<usize>();
-            let code = formatted
-                .code_line_lengths()
-                .iter()
-                .map(|length| length.div_ceil(code_capacity).max(1))
-                .sum::<usize>();
-            text + code
-        },
-    );
-    let height = dimension::MESSAGE_ROW_MIN
-        + (lines.saturating_sub(1) as f32 * dimension::MESSAGE_LINE)
-        + decoration;
+    let lines: usize = measured_lines.unwrap_or_else(|| {
+        message.formatted_body().map_or_else(
+            || {
+                message
+                    .body()
+                    .split('\n')
+                    .map(|line| wrapped_lines(line.chars().count()))
+                    .sum()
+            },
+            |formatted| {
+                let code_capacity = ((body_width - dimension::MESSAGE_CODE_INSET)
+                    / dimension::MESSAGE_CODE_CHARACTER)
+                    .floor()
+                    .max(1.) as usize;
+                let text = formatted
+                    .line_lengths()
+                    .iter()
+                    .copied()
+                    .map(wrapped_lines)
+                    .sum::<usize>();
+                let code = formatted
+                    .code_line_lengths()
+                    .iter()
+                    .map(|length| length.div_ceil(code_capacity).max(1))
+                    .sum::<usize>();
+                text + code
+            },
+        )
+    });
+    let base_height = match header {
+        MessageHeader::Full => dimension::MESSAGE_ROW_MIN,
+        MessageHeader::Continuation => dimension::MESSAGE_CONTINUATION_MIN,
+    };
+    let height =
+        base_height + (lines.saturating_sub(1) as f32 * dimension::MESSAGE_LINE) + decoration;
     if let Some(formatted) = message.formatted_body() {
         height
             + formatted.code_block_count() as f32 * dimension::MESSAGE_CODE_FRAME
@@ -733,8 +783,8 @@ mod tests {
         let message = Message::new("id", "Maya Chen", "09:12", "a".repeat(150));
 
         assert!(
-            timeline_row_height(&message, true, px(620.), false)
-                > timeline_row_height(&message, false, px(868.), false)
+            timeline_row_height(&message, true, px(620.), false, MessageHeader::Full, None)
+                > timeline_row_height(&message, false, px(868.), false, MessageHeader::Full, None)
         );
     }
 
@@ -743,11 +793,11 @@ mod tests {
         let body = ["Second line to check variable-height anchors."; 7].join("\n");
         let message = Message::new("plain", "Maya", "09:12", body);
         assert_eq!(
-            timeline_row_height(&message, true, px(360.), false),
+            timeline_row_height(&message, true, px(360.), false, MessageHeader::Full, None),
             dimension::MESSAGE_ROW_MIN + 13. * dimension::MESSAGE_LINE
         );
         assert_eq!(
-            timeline_row_height(&message, false, px(868.), false),
+            timeline_row_height(&message, false, px(868.), false, MessageHeader::Full, None),
             dimension::MESSAGE_ROW_MIN + 6. * dimension::MESSAGE_LINE
         );
     }
@@ -761,8 +811,8 @@ mod tests {
             ),
         );
         assert!(
-            timeline_row_height(&formatted, true, px(360.), false)
-                >= timeline_row_height(&plain, true, px(360.), false)
+            timeline_row_height(&formatted, true, px(360.), false, MessageHeader::Full, None)
+                >= timeline_row_height(&plain, true, px(360.), false, MessageHeader::Full, None)
                     + 2. * dimension::MESSAGE_LINE
                     + dimension::MESSAGE_CODE_FRAME
         );
@@ -775,8 +825,10 @@ mod tests {
         let message = Message::new("one", "Maya", "09:12", &code).with_formatted_body(
             matrix_workspace_core::FormattedMessageBody::from_html(&html),
         );
-        let narrow_height = timeline_row_height(&message, true, px(360.), false);
-        let desktop_height = timeline_row_height(&message, false, px(850.), false);
+        let narrow_height =
+            timeline_row_height(&message, true, px(360.), false, MessageHeader::Full, None);
+        let desktop_height =
+            timeline_row_height(&message, false, px(850.), false, MessageHeader::Full, None);
         assert_eq!(narrow_height - desktop_height, 3. * dimension::MESSAGE_LINE);
     }
 
@@ -786,8 +838,21 @@ mod tests {
         let multiline = Message::new("two", "Maya", "09:12", "Hello\n\nworld");
 
         assert_eq!(
-            timeline_row_height(&multiline, false, px(868.), false)
-                - timeline_row_height(&short, false, px(868.), false),
+            timeline_row_height(
+                &multiline,
+                false,
+                px(868.),
+                false,
+                MessageHeader::Continuation,
+                None
+            ) - timeline_row_height(
+                &short,
+                false,
+                px(868.),
+                false,
+                MessageHeader::Continuation,
+                None
+            ),
             2. * dimension::MESSAGE_LINE,
         );
     }

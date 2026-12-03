@@ -2275,6 +2275,78 @@ fn attaches_a_file_only_after_confirmation_and_retries_without_losing_the_draft(
 }
 
 #[gpui_kit::test]
+fn groups_nearby_messages_and_keeps_each_time_and_action_available(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    adapter.history.borrow_mut().push_back((
+        "!studio:example.org",
+        Box::pin(async {
+            let timestamp = |minute: &str, date: &str, epoch: u64| {
+                matrix_workspace_core::MessageTimestamp::new(
+                    format!("{date} 09:{minute} UTC"),
+                    format!("09:{minute}"),
+                )
+                .with_calendar_time(epoch, date.to_owned())
+            };
+            let first = Message::new(
+                "$first",
+                "@alex:example.org",
+                timestamp("12", "Wednesday", 1_000),
+                "First note",
+            );
+            let mut next = Message::new(
+                "$next",
+                "@alex:example.org",
+                timestamp("13", "Wednesday", 61_000),
+                "Second note",
+            );
+            next.set_display_name(Some("Alex Chen"));
+            let tomorrow = Message::new(
+                "$tomorrow",
+                "@alex:example.org",
+                timestamp("12", "Thursday", 86_401_000),
+                "New day",
+            );
+            Ok(RoomHistoryPage {
+                timeline: RoomTimeline {
+                    messages: vec![first, next, tomorrow],
+                    ..RoomTimeline::default()
+                },
+                previous: None,
+            })
+        }),
+    ));
+    let window = open_restored_workspace(cx, adapter);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for width in [1180., 360.] {
+        cx.simulate_window_resize(window, size(px(width), px(780.)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let dates = window.find_all("timeline-date");
+            let labels: Vec<_> = dates.iter().filter_map(|date| date.label()).collect();
+            assert_eq!(labels, ["Wednesday", "Thursday"]);
+            let first = window.find(("message-content", 0usize)).bounds();
+            let second = window.find(("message-content", 1usize)).bounds();
+            assert!(second.size.height < first.size.height);
+            let details = window.within("$next").find("message-details");
+            assert_eq!(
+                details.label(),
+                Some("Message details · Alex Chen · Wednesday 09:13 UTC")
+            );
+            assert!(window.try_find("message-actions-$next").is_some());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn restores_the_unread_boundary_and_marks_only_the_selected_room(cx: &mut TestAppContext) {
     let adapter = room_requests([Box::pin(async {
         let mut room = joined_channel();

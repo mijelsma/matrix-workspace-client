@@ -16,7 +16,7 @@ use crate::{
     demo_presentation,
     design::{
         components::{
-            AccountSessionActions, AccountSessionPanelConfig, MessageBodyFormat,
+            AccountSessionActions, AccountSessionPanelConfig, MessageBodyFormat, MessageHeader,
             MessageRowAccessories, MessageRowStyle, SelectRoom, SidebarLayout, WorkspaceEmptyState,
             WorkspaceHeading, account_session_panel, composer, conversation_sidebar, message_row,
             status_banner, workspace_empty_state, workspace_header,
@@ -267,6 +267,7 @@ impl Render for ComponentGallery {
                                 width: width - px(2. * space::XXL + 2.),
                                 palette,
                                 format: MessageBodyFormat::PreviewMarkdown,
+                                header: MessageHeader::Full,
                             },
                             MessageRowAccessories::default(),
                         )),

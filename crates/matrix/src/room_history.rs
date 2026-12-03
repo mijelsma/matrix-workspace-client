@@ -207,6 +207,7 @@ pub(crate) fn message_timestamp(timestamp: MilliSecondsSinceUnixEpoch) -> Messag
                 time.format("%Y-%m-%d %H:%M UTC").to_string(),
                 time.format("%H:%M").to_string(),
             )
+            .with_calendar_time(millis, time.format("%A, %-d %B %Y").to_string())
         })
         .unwrap_or_default()
 }

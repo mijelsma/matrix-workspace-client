@@ -118,6 +118,8 @@ pub mod dimension {
     pub(crate) const IMAGE_PREVIEW_WIDTH: f32 = 720.;
     pub(crate) const IMAGE_PREVIEW_HEIGHT: f32 = 460.;
     pub(crate) const UNREAD_DIVIDER: f32 = 20.;
+    pub(crate) const TIMELINE_DATE_DIVIDER: f32 = 34.;
+    pub(crate) const MESSAGE_CONTINUATION_MIN: f32 = 33.;
     pub(crate) const READ_STATUS_HEIGHT: f32 = 34.;
     pub const WORKSPACE_RAIL: f32 = 64.;
     pub const RAIL_ICON: f32 = 20.;

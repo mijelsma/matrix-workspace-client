@@ -10,6 +10,7 @@ mod sidebar;
 mod sidebar_room_row;
 mod sidebar_space_scope;
 mod status_banner;
+mod timeline_date;
 mod unread_divider;
 mod workspace_empty_state;
 mod workspace_header;
@@ -22,13 +23,14 @@ pub use account_session_panel::{
 pub(crate) use composer::{ComposerDelivery, ComposerSubmission, composer};
 pub use homeserver_connection::homeserver_connection;
 pub(crate) use message_row::{
-    MESSAGE_ROW_HOVER_GROUP, MessageBodyFormat, MessageRowAccessories, MessageRowStyle,
-    message_body_width, message_row, reaction_pill,
+    MESSAGE_ROW_HOVER_GROUP, MessageBodyFormat, MessageHeader, MessageRowAccessories,
+    MessageRowStyle, message_body_width, message_row, reaction_pill,
 };
 pub(crate) use reply_context::ReplyContext;
 pub(crate) use sidebar::{SelectRoom, SidebarLayout, conversation_sidebar};
 pub(crate) use sidebar_space_scope::{SidebarSpaceChild, SidebarSpaceScope};
 pub use status_banner::status_banner;
+pub(crate) use timeline_date::timeline_date;
 pub(crate) use unread_divider::unread_divider;
 pub(crate) use workspace_empty_state::{WorkspaceEmptyState, workspace_empty_state};
 pub(crate) use workspace_header::{WorkspaceHeading, workspace_header};

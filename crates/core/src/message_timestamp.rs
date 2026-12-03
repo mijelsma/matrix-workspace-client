@@ -1,7 +1,16 @@
+use std::time::Duration;
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MessageTimestamp {
     full: String,
     compact: Option<String>,
+    calendar: Option<CalendarTime>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CalendarTime {
+    unix_millis: u64,
+    date_label: String,
 }
 
 impl MessageTimestamp {
@@ -9,7 +18,28 @@ impl MessageTimestamp {
         Self {
             full,
             compact: Some(compact),
+            calendar: None,
         }
+    }
+
+    pub fn with_calendar_time(mut self, unix_millis: u64, date_label: String) -> Self {
+        self.calendar = Some(CalendarTime {
+            unix_millis,
+            date_label,
+        });
+        self
+    }
+
+    pub fn date_label(&self) -> Option<&str> {
+        self.calendar
+            .as_ref()
+            .map(|calendar| calendar.date_label.as_str())
+    }
+
+    pub fn elapsed_since(&self, earlier: &Self) -> Option<Duration> {
+        let newer = self.calendar.as_ref()?.unix_millis;
+        let earlier = earlier.calendar.as_ref()?.unix_millis;
+        newer.checked_sub(earlier).map(Duration::from_millis)
     }
 
     pub fn full(&self) -> &str {
@@ -26,6 +56,7 @@ impl From<String> for MessageTimestamp {
         Self {
             full,
             compact: None,
+            calendar: None,
         }
     }
 }

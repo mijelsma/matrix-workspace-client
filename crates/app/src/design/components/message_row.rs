@@ -25,11 +25,18 @@ pub(crate) enum MessageBodyFormat {
     PreviewMarkdown,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MessageHeader {
+    Full,
+    Continuation,
+}
+
 pub(crate) struct MessageRowStyle {
     pub(crate) narrow: bool,
     pub(crate) width: Pixels,
     pub(crate) palette: Palette,
     pub(crate) format: MessageBodyFormat,
+    pub(crate) header: MessageHeader,
 }
 
 #[derive(Default)]
@@ -52,6 +59,7 @@ pub(crate) fn message_row(
         width: row_width,
         palette,
         format,
+        header,
     } = style;
     let MessageRowAccessories {
         action,
@@ -61,10 +69,8 @@ pub(crate) fn message_row(
     } = accessories;
     let edited = message.is_edited();
     let redacted = message.is_redacted();
-    let (avatar_background, avatar_text) = avatar_colors(&message.sender, palette);
-    let sender_initials = initials(message.author_label());
     let available_body_width = available_body_width(narrow, row_width);
-    let body_width = message_body_width(narrow, row_width);
+    let body_width = message_body_width(narrow, row_width, header);
     let body = if let Some(attachment) = attachment {
         attachment
     } else if let Some(file) = message.attachment() {
@@ -109,7 +115,7 @@ pub(crate) fn message_row(
         .flex()
         .flex_col()
         .gap(px(space::XS))
-        .child(
+        .children((header == MessageHeader::Full).then(|| {
             div()
                 .when(action.is_some(), |header| {
                     header.pr(px(dimension::MESSAGE_ACTION))
@@ -125,15 +131,15 @@ pub(crate) fn message_row(
                         .text_size(px(typography::BODY))
                         .child(message.author_label().to_owned()),
                 )
-                .child(message_details(&message, palette))
+                .child(message_details(&message, palette, header, narrow))
                 .children(edited.then(|| {
                     div()
                         .flex_shrink_0()
                         .text_size(px(typography::SECTION))
                         .text_color(rgb(palette.text_muted))
                         .child("Edited")
-                })),
-        )
+                }))
+        }))
         .children(reply)
         .child(body);
 
@@ -171,6 +177,27 @@ pub(crate) fn message_row(
         );
     }
 
+    let author_gutter = match header {
+        MessageHeader::Full => {
+            let (background, text) = avatar_colors(&message.sender, palette);
+            div()
+                .size(px(dimension::AVATAR))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(radius::MD))
+                .bg(rgb(background))
+                .text_color(rgb(text))
+                .text_size(px(typography::BODY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(initials(message.author_label()))
+        }
+        MessageHeader::Continuation => div()
+            .w(px(dimension::AVATAR))
+            .flex()
+            .justify_center()
+            .child(message_details(&message, palette, header, narrow)),
+    };
     div()
         .id(gpui_kit::SharedString::from(message.id))
         .group(MESSAGE_ROW_HOVER_GROUP)
@@ -178,24 +205,15 @@ pub(crate) fn message_row(
         .h_full()
         .min_w(px(0.))
         .px(px(if narrow { space::LG } else { space::XXL }))
-        .py(px(space::SM))
+        .py(px(if header == MessageHeader::Full {
+            space::SM
+        } else {
+            space::XS
+        }))
         .flex()
         .gap(px(space::MD))
         .hover(|style| style.bg(rgb(palette.surface_hover)))
-        .child(
-            div()
-                .size(px(dimension::AVATAR))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(radius::MD))
-                .bg(rgb(avatar_background))
-                .text_color(rgb(avatar_text))
-                .text_size(px(typography::BODY))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(sender_initials),
-        )
+        .child(author_gutter.flex_shrink_0())
         .child(content)
         .children(action.map(|action| {
             div()
@@ -206,7 +224,12 @@ pub(crate) fn message_row(
         }))
 }
 
-fn message_details(message: &Message, palette: Palette) -> AnyElement {
+fn message_details(
+    message: &Message,
+    palette: Palette,
+    header: MessageHeader,
+    narrow: bool,
+) -> AnyElement {
     let full = message.timestamp.full();
     let compact = message.timestamp.compact();
     if full == compact {
@@ -219,17 +242,32 @@ fn message_details(message: &Message, palette: Palette) -> AnyElement {
     }
     let full = full.to_owned();
     let sender = message.sender.clone();
+    let label = if header == MessageHeader::Continuation {
+        format!("Message details · {} · {full}", message.author_label())
+    } else {
+        format!("Message details · {full}")
+    };
     Button::new("message-details")
         .ghost()
         .compact()
         .flex_shrink_0()
         .h(px(space::XL))
-        .px(px(space::XS))
-        .text_size(px(typography::META))
+        .px(px(if header == MessageHeader::Continuation {
+            0.
+        } else {
+            space::XS
+        }))
+        .text_size(px(if header == MessageHeader::Continuation {
+            typography::SECTION
+        } else {
+            typography::META
+        }))
         .text_color(rgb(palette.text_muted))
         .label(compact.to_owned())
-        .accessibility_label(format!("Message details · {full}"))
-        .tooltip(format!("{full} · {sender}"))
+        .accessibility_label(label)
+        .when(!narrow, |button| {
+            button.tooltip(format!("{full} · {sender}"))
+        })
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
             menu.accessibility_label("Message details")
                 .item(PopupMenuItem::label(full.clone()))
@@ -238,8 +276,14 @@ fn message_details(message: &Message, palette: Palette) -> AnyElement {
         .into_any_element()
 }
 
-pub(crate) fn message_body_width(narrow: bool, row_width: Pixels) -> Pixels {
-    available_body_width(narrow, row_width).min(px(760.))
+pub(crate) fn message_body_width(narrow: bool, row_width: Pixels, header: MessageHeader) -> Pixels {
+    let width = available_body_width(narrow, row_width);
+    let width = if header == MessageHeader::Continuation {
+        width - px(dimension::MESSAGE_ACTION)
+    } else {
+        width
+    };
+    width.max(px(1.)).min(px(760.))
 }
 
 fn available_body_width(narrow: bool, row_width: Pixels) -> Pixels {

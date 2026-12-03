@@ -12,7 +12,7 @@ use matrix_workspace_core::{
     ConversationTimeline, Message, MessageEdit, RoomHistoryError, RoomHistoryPage, RoomTimeline,
 };
 
-use super::{WorkspaceScreen, conversation_width};
+use super::{TimelineRowLayout, WorkspaceScreen, conversation_width};
 use crate::{
     WorkspaceStatus,
     design::{
@@ -287,37 +287,46 @@ impl WorkspaceScreen {
             previous.filter(|position| !loaded.fetched_positions.contains(position)),
         );
         let timeline = &mut loaded.timeline;
-        let had_messages = !timeline.messages().is_empty();
-        let inserted = timeline.prepend(incoming);
-        if inserted == 0 || !had_messages {
-            return;
-        }
         let width = window.viewport_size().width;
         let narrow = width < px(breakpoint::NARROW);
-        let mut inserted_height =
-            timeline.messages()[..inserted]
-                .iter()
-                .fold(px(0.), |total, message| {
-                    total
-                        + super::timeline_message_height(
-                            message,
-                            &self.message_extras,
-                            narrow,
-                            conversation_width(width),
-                            timeline.has_reactions(&message.id),
-                        )
-                });
-        if self.workspace.selected_room().is_some_and(|room| {
-            room.read_state
-                .first_unread_index(timeline.messages())
-                .is_some_and(|first| first <= inserted)
-        }) {
-            inserted_height += px(dimension::UNREAD_DIVIDER);
-        }
+        let room = self.workspace.selected_room();
+        let extras = &self.message_extras;
+        let height =
+            |timeline: &ConversationTimeline, index: usize, first_unread: Option<usize>| {
+                let messages = timeline.messages();
+                let message = &messages[index];
+                let layout = TimelineRowLayout::for_message(
+                    message,
+                    index.checked_sub(1).map(|previous| &messages[previous]),
+                    first_unread == Some(index),
+                );
+                super::timeline_message_height(
+                    message,
+                    extras,
+                    narrow,
+                    conversation_width(width),
+                    timeline.has_reactions(&message.id),
+                    &layout,
+                    window,
+                )
+            };
+        let old_first_height = (!timeline.messages().is_empty()).then(|| height(timeline, 0, None));
+        let inserted = timeline.prepend(incoming);
+        let Some(old_first_height) = old_first_height.filter(|_| inserted > 0) else {
+            return;
+        };
+        let first_unread =
+            room.and_then(|room| room.read_state.first_unread_index(timeline.messages()));
+        let inserted_height = (0..inserted).fold(px(0.), |total, index| {
+            total + height(timeline, index, first_unread)
+        });
+        // The first retained message can lose its date or author header when
+        // it joins a group in the preceding page.
+        let boundary_change = height(timeline, inserted, first_unread) - old_first_height;
         // GPUI clamps this offset on the next layout, once the new rows exist.
         // Keep the same pixel in the old rows under the reader's viewport.
         let mut offset = self.timeline_scroll.offset();
-        offset.y = offset.y.min(px(0.)) - inserted_height;
+        offset.y = offset.y.min(px(0.)) - inserted_height - boundary_change;
         self.timeline_scroll.set_offset(offset);
     }
 
@@ -406,6 +415,7 @@ impl WorkspaceScreen {
         narrow: bool,
         width: Pixels,
         palette: Palette,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let state = match self.current_live_rooms(cx).map(|live| &live.history.phase) {
@@ -427,6 +437,7 @@ impl WorkspaceScreen {
                         narrow,
                         width,
                         palette,
+                        window,
                         cx,
                     ))
                     .into_any_element();

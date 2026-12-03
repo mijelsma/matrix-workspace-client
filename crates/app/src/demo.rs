@@ -3,59 +3,72 @@
 //! Production composition must provide real application snapshots instead of
 //! treating this module as a fallback when an integration is unavailable.
 
-use matrix_workspace_core::{Message, Room, WorkspaceSnapshot};
+use matrix_workspace_core::{Message, MessageTimestamp, Room, WorkspaceSnapshot};
 
 use crate::{DirectMessageItem, MessageExtras, WorkspacePresentation, WorkspaceStatus};
 
 pub fn demo_presentation() -> WorkspacePresentation {
+    let morning = |minute: u64| {
+        let short = format!("09:{minute:02}");
+        MessageTimestamp::new(format!("2026-12-03 {short} UTC"), short).with_calendar_time(
+            1_796_288_400_000 + minute * 60_000,
+            "Thursday, 3 December 2026".into(),
+        )
+    };
     let messages = vec![
         Message::new(
             "$welcome",
             "Maya Chen",
-            "09:12",
+            morning(12),
             "Good morning! The research notes from yesterday are in the project folder. I pulled the three strongest themes into a short summary for today's review.",
         ),
         Message::new(
             "$standup",
             "Alex Morgan",
-            "09:18",
+            morning(18),
             "Nice. I'll walk through the responsive workspace shell first, then we can decide whether the narrow layout should use drill-in navigation or a drawer.",
         ),
         Message::new(
             "$design-system",
             "Sam Rivera",
-            "09:24",
+            morning(24),
             "I moved the shared color, type, spacing, border, and state decisions into tokens so the next screen inherits the same visual language.",
         ),
         Message::new(
             "$copy",
             "Priya Shah",
-            "09:31",
+            morning(31),
             "The empty and reconnecting copy is ready too. It stays direct about what happened and gives one safe next action instead of dropping people into a blank pane.",
         ),
         Message::new(
             "$feedback",
             "Maya Chen",
-            "09:37",
+            morning(37),
             "One question for review: does the aubergine navigation feel distinctive enough, or should the baseline be more neutral before workspace customization arrives?",
         ),
         Message::new(
             "$breakpoint",
             "Jordan Lee",
-            "09:43",
+            morning(43),
             "At 760 px the conversation becomes the only primary surface. The channel header keeps orientation and exposes navigation without squeezing the timeline.",
         ),
         Message::new(
             "$composer",
             "Alex Morgan",
-            "09:49",
+            morning(49),
             "The composer now uses GPUI Kit's real multiline text control. Sending is intentionally not wired in this design slice, but focus, selection, Unicode, emoji, and IME all have the correct component owner. ✨",
         ),
         Message::new(
             "$review",
             "Sam Rivera",
-            "09:55",
+            morning(55),
             "Ready for a visual pass. Browser fallback should keep 日本語, 简体中文, 繁體中文, and 한국어 readable alongside the Latin interface.",
+        ),
+        Message::new(
+            "$review-followup",
+            "Sam Rivera",
+            morning(56),
+            "I’ll bring the wider screenshot and the phone layout to the review.",
         ),
     ];
     let rooms = vec![
