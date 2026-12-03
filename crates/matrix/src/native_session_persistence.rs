@@ -2,20 +2,20 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use directories::ProjectDirs;
 use futures_channel::oneshot;
 use matrix_sdk::authentication::matrix::MatrixSession;
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize as _, Zeroizing};
+use zeroize::Zeroizing;
 
-use crate::session_store_identity::{
-    account_id, generate_store_material, is_sha256_id, is_store_id,
+use crate::{
+    session_record::SessionRecord,
+    session_store_identity::{is_sha256_id, is_store_id},
 };
 
-const RECORD_VERSION: u8 = 1;
 const STORE_LOCATOR_VERSION: u8 = 1;
 const STORE_LOCATOR_FILE: &str = "retained-matrix-store.json";
 const STORE_LOCATOR_TEMP_FILE: &str = ".retained-matrix-store.tmp";
@@ -38,6 +38,7 @@ pub(crate) trait NativeSessionSecretStore: Send + Sync {
 pub(crate) struct NativeSessionPersistence {
     data_root: PathBuf,
     secret_store: Arc<dyn NativeSessionSecretStore>,
+    credential_access: Arc<Mutex<()>>,
 }
 
 impl NativeSessionPersistence {
@@ -54,6 +55,7 @@ impl NativeSessionPersistence {
         Self {
             data_root,
             secret_store,
+            credential_access: Arc::default(),
         }
     }
 
@@ -67,40 +69,80 @@ impl NativeSessionPersistence {
 
     pub(crate) async fn load(
         &self,
-    ) -> Result<Option<NativeSessionRecord>, NativeSessionPersistenceError> {
-        let secret_store = self.secret_store.clone();
-        let bytes = run_blocking(move || secret_store.load()).await?;
+    ) -> Result<Option<SessionRecord>, NativeSessionPersistenceError> {
+        let persistence = self.clone();
+        run_blocking(move || persistence.load_credentials()).await
+    }
+
+    pub(crate) fn load_credentials(
+        &self,
+    ) -> Result<Option<SessionRecord>, NativeSessionPersistenceError> {
+        let bytes = self.secret_store.load()?;
         let Some(bytes) = bytes else {
             return Ok(None);
         };
         let bytes = Zeroizing::new(bytes);
-        let record: NativeSessionRecord =
+        let record: SessionRecord =
             serde_json::from_slice(&bytes).map_err(|_| NativeSessionPersistenceError::Corrupt)?;
-        record.validate()?;
+        if !record.is_valid() {
+            return Err(NativeSessionPersistenceError::Corrupt);
+        }
         Ok(Some(record))
     }
 
     pub(crate) async fn save(
         &self,
-        record: &NativeSessionRecord,
+        record: &SessionRecord,
     ) -> Result<(), NativeSessionPersistenceError> {
-        let bytes = Zeroizing::new(
-            serde_json::to_vec(record).map_err(|_| NativeSessionPersistenceError::Corrupt)?,
-        );
-        let secret_store = self.secret_store.clone();
-        run_blocking(move || secret_store.save(&bytes)).await
+        let persistence = self.clone();
+        let bytes = serialize(record)?;
+        run_blocking(move || {
+            let _guard = persistence
+                .credential_access
+                .lock()
+                .map_err(|_| NativeSessionPersistenceError::Unavailable)?;
+            persistence.secret_store.save(&bytes)
+        })
+        .await
+    }
+
+    pub(crate) fn update_credentials(
+        &self,
+        update: impl FnOnce(&mut SessionRecord) -> bool,
+    ) -> Result<bool, NativeSessionPersistenceError> {
+        let _guard = self
+            .credential_access
+            .lock()
+            .map_err(|_| NativeSessionPersistenceError::Unavailable)?;
+        let Some(mut record) = self.load_credentials()? else {
+            return Ok(false);
+        };
+        if !update(&mut record) {
+            return Ok(false);
+        }
+        self.secret_store.save(&serialize(&record)?)?;
+        Ok(true)
     }
 
     pub(crate) async fn remove_credentials(&self) -> Result<(), NativeSessionPersistenceError> {
-        let secret_store = self.secret_store.clone();
-        run_blocking(move || secret_store.remove()).await
+        let persistence = self.clone();
+        run_blocking(move || {
+            let _guard = persistence
+                .credential_access
+                .lock()
+                .map_err(|_| NativeSessionPersistenceError::Unavailable)?;
+            persistence.secret_store.remove()
+        })
+        .await
     }
 
     pub(crate) async fn retain_store(
         &self,
-        record: &NativeSessionRecord,
+        record: &SessionRecord,
     ) -> Result<(), NativeSessionPersistenceError> {
-        record.validate()?;
+        if !record.is_valid() {
+            return Err(NativeSessionPersistenceError::Corrupt);
+        }
         let locator = NativeStoreLocator::from(record);
         let data_root = self.data_root.clone();
         run_blocking(move || save_store_locator(&data_root, &locator)).await
@@ -120,96 +162,30 @@ impl NativeSessionPersistence {
         &self,
         homeserver: String,
         session: MatrixSession,
-        existing: Option<NativeSessionRecord>,
-    ) -> Result<NativeSessionRecord, NativeSessionPersistenceError> {
-        let account_id = account_id(&homeserver, session.meta.user_id.as_str());
-        if let Some(mut existing) = existing.filter(|record| record.account_id == account_id) {
-            existing.clear_session_tokens();
-            existing.homeserver = homeserver;
-            existing.session = session;
-            return Ok(existing);
-        }
-
-        let (store_suffix, store_passphrase) = run_blocking(|| {
-            generate_store_material().map_err(|_| NativeSessionPersistenceError::Unavailable)
+        existing: Option<SessionRecord>,
+    ) -> Result<SessionRecord, NativeSessionPersistenceError> {
+        run_blocking(move || {
+            SessionRecord::for_account(homeserver, session, existing)
+                .map_err(|_| NativeSessionPersistenceError::Unavailable)
         })
-        .await?;
-        Ok(NativeSessionRecord {
-            version: RECORD_VERSION,
-            account_id: account_id.clone(),
-            homeserver,
-            store_id: format!("{account_id}-{store_suffix}"),
-            store_passphrase,
-            session,
-        })
+        .await
     }
 
     pub(crate) fn store_path(
         &self,
-        record: &NativeSessionRecord,
+        record: &SessionRecord,
     ) -> Result<PathBuf, NativeSessionPersistenceError> {
-        record.validate()?;
-        Ok(self.data_root.join("matrix-sdk").join(&record.store_id))
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-pub(crate) struct NativeSessionRecord {
-    version: u8,
-    account_id: String,
-    homeserver: String,
-    store_id: String,
-    store_passphrase: String,
-    session: MatrixSession,
-}
-
-impl NativeSessionRecord {
-    pub(crate) fn homeserver(&self) -> &str {
-        &self.homeserver
-    }
-
-    pub(crate) fn store_passphrase(&self) -> &str {
-        &self.store_passphrase
-    }
-
-    pub(crate) fn session(&self) -> &MatrixSession {
-        &self.session
-    }
-
-    pub(crate) fn account_id(&self) -> &str {
-        &self.account_id
-    }
-
-    pub(crate) fn store_id(&self) -> &str {
-        &self.store_id
-    }
-
-    fn validate(&self) -> Result<(), NativeSessionPersistenceError> {
-        let expected_account = account_id(&self.homeserver, self.session.meta.user_id.as_str());
-        let valid_account = is_sha256_id(&self.account_id) && self.account_id == expected_account;
-        let valid_store = is_store_id(&self.store_id, &self.account_id);
-        let valid_passphrase = self.store_passphrase.len() == 64
-            && self
-                .store_passphrase
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit());
-        if self.version != RECORD_VERSION
-            || !valid_account
-            || !valid_store
-            || !valid_passphrase
-            || self.homeserver.trim().is_empty()
-        {
+        if !record.is_valid() {
             return Err(NativeSessionPersistenceError::Corrupt);
         }
-        Ok(())
+        Ok(self.data_root.join("matrix-sdk").join(record.store_id()))
     }
+}
 
-    fn clear_session_tokens(&mut self) {
-        self.session.tokens.access_token.zeroize();
-        if let Some(refresh_token) = &mut self.session.tokens.refresh_token {
-            refresh_token.zeroize();
-        }
-    }
+fn serialize(record: &SessionRecord) -> Result<Zeroizing<Vec<u8>>, NativeSessionPersistenceError> {
+    serde_json::to_vec(record)
+        .map(Zeroizing::new)
+        .map_err(|_| NativeSessionPersistenceError::Corrupt)
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -232,8 +208,8 @@ impl NativeStoreLocator {
     }
 }
 
-impl From<&NativeSessionRecord> for NativeStoreLocator {
-    fn from(record: &NativeSessionRecord) -> Self {
+impl From<&SessionRecord> for NativeStoreLocator {
+    fn from(record: &SessionRecord) -> Self {
         Self {
             version: STORE_LOCATOR_VERSION,
             account_id: record.account_id().into(),
@@ -294,13 +270,6 @@ fn remove_retained_store(data_root: &Path) -> Result<(), NativeSessionPersistenc
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(_) => Err(NativeSessionPersistenceError::Unavailable),
-    }
-}
-
-impl Drop for NativeSessionRecord {
-    fn drop(&mut self) {
-        self.store_passphrase.zeroize();
-        self.clear_session_tokens();
     }
 }
 
@@ -447,7 +416,7 @@ mod tests {
             )
             .await
             .expect("create account record");
-        record.session = session("@bob:example.org", "BOBDEVICE");
+        record.replace_session(session("@bob:example.org", "BOBDEVICE"));
 
         assert!(matches!(
             persistence.store_path(&record),

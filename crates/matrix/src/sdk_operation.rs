@@ -1,15 +1,28 @@
 use std::{future::Future, pin::Pin};
 
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn run_sdk_operation<T: Send + 'static, E: Send + 'static>(
+    operation: impl Future<Output = Result<T, E>> + Send + 'static,
+    interrupted: E,
+) -> Pin<Box<dyn Future<Output = Result<T, E>>>> {
+    Box::pin(async move {
+        // Matrix SDK callbacks can access the OS credential store. Keep them
+        // off the UI thread and abort the operation when its caller goes away.
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(operation);
+        tasks
+            .join_next()
+            .await
+            .expect("one SDK task")
+            .map_err(|_| interrupted)?
+    })
+}
+
+#[cfg(target_family = "wasm")]
 pub(crate) fn run_sdk_operation<T: 'static, E: 'static>(
     operation: impl Future<Output = Result<T, E>> + 'static,
-    _interrupted: E,
+    interrupted: E,
 ) -> Pin<Box<dyn Future<Output = Result<T, E>>>> {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        Box::pin(operation)
-    }
-
-    #[cfg(target_family = "wasm")]
     Box::pin(async move {
         use std::{future::poll_fn, pin::pin, task::Poll};
 
@@ -32,6 +45,6 @@ pub(crate) fn run_sdk_operation<T: 'static, E: 'static>(
                 let _ = sender.send(result);
             }
         });
-        receiver.await.map_err(|_| _interrupted)?
+        receiver.await.map_err(|_| interrupted)?
     })
 }

@@ -12,6 +12,8 @@ mod persistent_client_error;
 mod room_history;
 mod sdk_operation;
 mod send_text;
+mod session_record;
+mod session_refresh;
 mod session_store_identity;
 
 #[cfg(target_family = "wasm")]

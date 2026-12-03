@@ -20,15 +20,16 @@ impl PersistentMatrixClient {
         self.client.homeserver().to_string()
     }
 
-    pub(crate) async fn restore_session(&self, session: MatrixSession) -> Result<(), Error> {
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
+    pub(crate) async fn restore_session(self, session: MatrixSession) -> Result<Client, Error> {
         self.client
             .matrix_auth()
             .restore_session(session, RoomLoadSettings::default())
-            .await
-    }
-
-    pub(crate) fn into_client(self) -> Client {
-        self.client
+            .await?;
+        Ok(self.client)
     }
 }
 
@@ -47,6 +48,7 @@ pub async fn open_persistent_client(
 
     let client = Client::builder()
         .server_name_or_homeserver_url(homeserver)
+        .handle_refresh_tokens()
         .sqlite_store(store_path, store_passphrase)
         .build()
         .await?;
@@ -69,6 +71,7 @@ pub async fn open_persistent_client(
 
     let client = Client::builder()
         .server_name_or_homeserver_url(homeserver)
+        .handle_refresh_tokens()
         .indexeddb_store(store_name, store_passphrase)
         .build()
         .await?;

@@ -8,6 +8,8 @@ use matrix_workspace_core::{
 };
 use zeroize::Zeroizing;
 
+use crate::sdk_operation::run_sdk_operation;
+
 use super::{
     MatrixAccountSession, build_sign_in_client,
     sso_callback::{CALLBACK_LIFETIME, callback_state, callback_token, exchange_callback},
@@ -22,13 +24,14 @@ const CALLBACK_PAGE: &str = r#"<!doctype html>
 impl SsoAuthenticator for MatrixAccountSession {
     fn authenticate_sso(&self, homeserver: String, provider_id: Option<String>) -> SsoSignInFuture {
         let session = self.clone();
-        Box::pin(async move {
+        let operation = async move {
             sign_in(&session, &homeserver, provider_id.as_deref(), |url| {
                 open::that_detached(url).map_err(|_| SsoSignInError::BrowserUnavailable)
             })
             .await
             .map(SsoSignInOutcome::Authenticated)
-        })
+        };
+        run_sdk_operation(operation, SsoSignInError::SignInFailed)
     }
 }
 
