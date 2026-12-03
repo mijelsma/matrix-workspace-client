@@ -1,11 +1,17 @@
-use gpui_kit::{FontWeight, IntoElement, TestSupportExt as _, div, prelude::*, px, rgb};
+use gpui_kit::{
+    AnyElement, FontWeight, IntoElement, TestSupportExt as _, div, prelude::*, px, rgb,
+};
 
 use crate::{
     WorkspaceStatus,
     design::tokens::{color::Palette, space, typography},
 };
 
-pub fn status_banner(kind: WorkspaceStatus, palette: Palette) -> impl IntoElement {
+pub fn status_banner(
+    kind: WorkspaceStatus,
+    palette: Palette,
+    action: Option<AnyElement>,
+) -> impl IntoElement {
     let (background, foreground, symbol, label) = match kind {
         WorkspaceStatus::Preview => (
             palette.accent_soft,
@@ -42,7 +48,10 @@ pub fn status_banner(kind: WorkspaceStatus, palette: Palette) -> impl IntoElemen
     div()
         .id(("status-banner", kind as usize))
         .test_support()
-        .h(px(32.))
+        .min_h(px(32.))
+        .when(action.is_some(), |banner| {
+            banner.py(px(space::XS)).flex_wrap()
+        })
         .px(px(space::LG))
         .flex()
         .items_center()
@@ -54,4 +63,5 @@ pub fn status_banner(kind: WorkspaceStatus, palette: Palette) -> impl IntoElemen
         .font_weight(FontWeight::MEDIUM)
         .child(symbol)
         .child(label)
+        .children(action)
 }

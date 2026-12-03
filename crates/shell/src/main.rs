@@ -96,6 +96,7 @@ fn run(launch: LaunchOptions) {
                                     Some(account_session.clone()),
                                     sso_authenticator,
                                 )
+                                .with_encryption_recovery(account_session.clone())
                                 .with_account_directory(account_session),
                                 appearance_store,
                                 window,

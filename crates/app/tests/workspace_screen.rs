@@ -25,18 +25,18 @@ use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AppearancePreference, AppearancePreferenceStore,
     AppearanceStorageFuture, AppearanceStorageUnavailable, AuthenticatedAccount,
     ChannelCreationError, ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture,
-    DirectChatError, DirectChatFuture, GroupCreationError, GroupCreationFuture,
-    HomeserverDiscovery, HomeserverDiscoveryError, HomeserverDiscoveryFuture,
-    HomeserverDiscoveryResult, InvitationError, InvitationFuture, InvitationResponse,
-    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
-    MatrixSpace, Message, OutgoingText, PasswordAuthenticator, PasswordSignInError,
-    PasswordSignInFuture, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, Room, RoomAccess,
-    RoomDirectory, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
-    RoomHistoryPage, RoomInvitation, RoomSyncBatch, RoomSyncError, RoomSyncFuture,
-    RoomTimelineUpdate, SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError,
-    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignInCapabilities, SignInProvider,
-    SignOutError, SignOutFuture, SignOutOutcome, SsoAuthenticator, SsoSignInFuture,
-    SsoSignInOutcome, WorkspaceSnapshot,
+    DirectChatError, DirectChatFuture, EncryptionRecovery, GroupCreationError, GroupCreationFuture,
+    HistoryRecoveryError, HistoryRecoveryFuture, HistoryRecoveryRequest, HomeserverDiscovery,
+    HomeserverDiscoveryError, HomeserverDiscoveryFuture, HomeserverDiscoveryResult,
+    InvitationError, InvitationFuture, InvitationResponse, LocalMatrixData, LocalMatrixDataError,
+    LocalMatrixDataStatus, LocalMatrixDataStatusFuture, MatrixSpace, Message, OutgoingText,
+    PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture, RemoteSignOutStatus,
+    RemoveLocalMatrixDataFuture, Room, RoomAccess, RoomDirectory, RoomDirectoryError,
+    RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomHistoryPage, RoomInvitation,
+    RoomSyncBatch, RoomSyncError, RoomSyncFuture, RoomTimelineUpdate, SavedAccountsFuture,
+    SendTextError, SendTextFuture, SessionRestoreError, SessionRestoreFuture, SessionRestorer,
+    SessionSignOut, SignInCapabilities, SignInProvider, SignOutError, SignOutFuture,
+    SignOutOutcome, SsoAuthenticator, SsoSignInFuture, SsoSignInOutcome, WorkspaceSnapshot,
 };
 
 #[gpui_kit::test]
@@ -1978,13 +1978,14 @@ fn open_restored_workspace(
     cx: &mut TestAppContext,
     room_access: Rc<dyn RoomAccess>,
 ) -> AnyWindowHandle {
-    open_restored_workspace_with_accounts(cx, room_access, None)
+    open_restored_workspace_with_services(cx, room_access, None, None)
 }
 
-fn open_restored_workspace_with_accounts(
+fn open_restored_workspace_with_services(
     cx: &mut TestAppContext,
     room_access: Rc<dyn RoomAccess>,
     directory: Option<Rc<dyn AccountDirectory>>,
+    recovery: Option<Rc<dyn EncryptionRecovery>>,
 ) -> AnyWindowHandle {
     cx.update(gpui_kit::init);
     let (window, _) = cx.update(|cx| {
@@ -2000,6 +2001,11 @@ fn open_restored_workspace_with_accounts(
                 );
                 let services = if let Some(directory) = directory {
                     services.with_account_directory(directory)
+                } else {
+                    services
+                };
+                let services = if let Some(recovery) = recovery {
+                    services.with_encryption_recovery(recovery)
                 } else {
                     services
                 };
@@ -2484,7 +2490,7 @@ fn keyboard_account_switching_keeps_drafts_and_cancels_the_old_sync(cx: &mut Tes
         pending().await
     }));
 
-    let window = open_restored_workspace_with_accounts(cx, rooms, Some(directory));
+    let window = open_restored_workspace_with_services(cx, rooms, Some(directory), None);
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -2560,7 +2566,7 @@ fn opens_and_cancels_adding_an_account_from_narrow_navigation(cx: &mut TestAppCo
         accounts: vec![authenticated_account()],
         fail_next: Cell::new(false),
     });
-    let window = open_restored_workspace_with_accounts(cx, rooms, Some(directory));
+    let window = open_restored_workspace_with_services(cx, rooms, Some(directory), None);
     cx.simulate_window_resize(window, size(px(620.), px(780.)));
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
@@ -3224,6 +3230,117 @@ fn starts_a_group_from_direct_messages_and_preserves_input_on_a_validation_error
             vec!["@alex:example.org", "@sam:example.org"]
         ],
     );
+}
+
+#[gpui_kit::test]
+fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestAppContext) {
+    let rooms =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    rooms.history.borrow_mut().extend([
+        (
+            "!studio:example.org",
+            Box::pin(async {
+                Ok(RoomHistoryPage {
+                    messages: Vec::new(),
+                    has_unavailable_encrypted_events: true,
+                })
+            }) as RoomHistoryFuture,
+        ),
+        (
+            "!studio:example.org",
+            Box::pin(async {
+                Ok(RoomHistoryPage {
+                    messages: vec![Message::new(
+                        "$old",
+                        "Maya",
+                        "09:15",
+                        "Restored synthetic message",
+                    )],
+                    has_unavailable_encrypted_events: false,
+                })
+            }) as RoomHistoryFuture,
+        ),
+    ]);
+    let recovery = Rc::new(FixtureRecovery {
+        attempts: Cell::new(0),
+    });
+    let window = open_restored_workspace_with_services(cx, rooms, None, Some(recovery.clone()));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("room", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = window
+            .find_by_label("Message #studio")
+            .path()
+            .last()
+            .unwrap()
+            .clone();
+        window.within("message-composer").click(composer, cx);
+        window.input("Keep this draft", cx);
+        window.click("recover-encrypted-history", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Matrix recovery key").focused(),
+            Some(true)
+        );
+        window.input("synthetic incorrect key", cx);
+        assert_eq!(window.find_by_label("Matrix recovery key").value(), None);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("history-recovery-error").label(),
+            Some("This key could not unlock the backup. Check your Matrix recovery key."),
+        );
+        window.click("matrix-history-recovery-key", cx);
+        window.input("synthetic valid key", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("matrix-history-recovery-key").is_none());
+        assert!(window.try_find("recover-encrypted-history").is_none());
+        assert!(window.try_find(("message-content", 0usize)).is_some());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Keep this draft")
+        );
+    })
+    .unwrap();
+    assert_eq!(recovery.attempts.get(), 2);
+}
+
+struct FixtureRecovery {
+    attempts: Cell<usize>,
+}
+
+impl EncryptionRecovery for FixtureRecovery {
+    fn recover_room_history(
+        &self,
+        account: AuthenticatedAccount,
+        request: HistoryRecoveryRequest,
+    ) -> HistoryRecoveryFuture {
+        assert_eq!(account, authenticated_account());
+        let (room_id, key) = request.into_parts();
+        assert_eq!(room_id, "!studio:example.org");
+        self.attempts.set(self.attempts.get() + 1);
+        let result = if key.as_str() == "synthetic valid key" {
+            Ok(())
+        } else {
+            Err(HistoryRecoveryError::InvalidKey)
+        };
+        Box::pin(async move { result })
+    }
 }
 
 type FixtureRoomListFuture = Pin<Box<dyn Future<Output = Result<Vec<Room>, RoomDirectoryError>>>>;

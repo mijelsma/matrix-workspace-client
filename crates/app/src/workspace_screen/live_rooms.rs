@@ -5,8 +5,8 @@ use gpui_kit::{
     Task, Window, component::button::Button, px,
 };
 use matrix_workspace_core::{
-    AuthenticatedAccount, ConversationDrafts, RoomAccess, RoomDirectoryError, RoomSyncBatch,
-    RoomSyncError,
+    AuthenticatedAccount, ConversationDrafts, EncryptionRecovery, RoomAccess, RoomDirectoryError,
+    RoomSyncBatch, RoomSyncError,
 };
 
 use super::{
@@ -20,6 +20,7 @@ use crate::{
 
 pub(super) struct LiveRooms {
     pub(super) source: Rc<dyn RoomAccess>,
+    pub(super) recovery: Option<Rc<dyn EncryptionRecovery>>,
     pub(super) history: RoomHistory,
     pub(super) delivery: MessageDelivery,
     pub(super) invitations: RoomInvitations,
@@ -54,6 +55,7 @@ impl LiveRooms {
 
     pub(super) fn observe(
         source: Rc<dyn RoomAccess>,
+        recovery: Option<Rc<dyn EncryptionRecovery>>,
         connection: &Entity<WorkspaceConnection>,
         window: &mut Window,
         cx: &mut Context<WorkspaceScreen>,
@@ -65,6 +67,7 @@ impl LiveRooms {
             });
         Self {
             source,
+            recovery,
             history: RoomHistory::default(),
             delivery: MessageDelivery::default(),
             invitations: RoomInvitations::default(),

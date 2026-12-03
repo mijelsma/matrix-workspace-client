@@ -37,6 +37,12 @@ impl RoomHistory {
         self.awaiting_history.clear();
     }
 
+    pub(super) fn clear_pending_encryption_warning(&mut self, room_id: &str) {
+        if let Some(page) = self.awaiting_history.get_mut(room_id) {
+            page.has_unavailable_encrypted_events = false;
+        }
+    }
+
     pub(super) fn record_sent(
         &mut self,
         room_id: &str,
@@ -154,15 +160,20 @@ impl WorkspaceScreen {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .children(
-                        page.has_unavailable_encrypted_events
-                            .then(|| status_banner(WorkspaceStatus::EncryptedHistory, palette)),
-                    )
+                    .children(page.has_unavailable_encrypted_events.then(|| {
+                        status_banner(
+                            WorkspaceStatus::EncryptedHistory,
+                            palette,
+                            self.history_recovery_action(cx),
+                        )
+                    }))
                     .child(self.render_timeline(&page.messages, narrow, width, palette, cx))
                     .into_any_element();
             }
             Some(HistoryPhase::Loaded(page)) if page.has_unavailable_encrypted_events => {
-                WorkspaceEmptyState::EncryptedHistory
+                WorkspaceEmptyState::EncryptedHistory {
+                    action: self.history_recovery_action(cx),
+                }
             }
             Some(HistoryPhase::Loaded(_)) => WorkspaceEmptyState::RecentHistoryEmpty,
             Some(HistoryPhase::Failed(error)) => WorkspaceEmptyState::HistoryFailed {

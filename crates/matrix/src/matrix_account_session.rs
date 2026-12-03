@@ -14,14 +14,15 @@ use matrix_sdk::{Client, ClientBuildError, Error};
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDirectory, AuthenticatedAccount, ChannelCreationError,
     ChannelCreationFuture, ChannelJoinError, ChannelJoinFuture, DirectChatError, DirectChatFuture,
-    GroupCreationError, GroupCreationFuture, InvitationError, InvitationFuture, InvitationResponse,
-    LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus, LocalMatrixDataStatusFuture,
-    OutgoingText, PasswordAuthenticator, PasswordSignInError, PasswordSignInFuture,
-    PasswordSignInRequest, RemoteSignOutStatus, RemoveLocalMatrixDataFuture, RoomAccess,
-    RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture, RoomSyncError,
-    RoomSyncFuture, SavedAccountsFuture, SendTextError, SendTextFuture, SessionRestoreError,
-    SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError, SignOutFuture,
-    SignOutOutcome,
+    EncryptionRecovery, GroupCreationError, GroupCreationFuture, HistoryRecoveryError,
+    HistoryRecoveryFuture, HistoryRecoveryRequest, InvitationError, InvitationFuture,
+    InvitationResponse, LocalMatrixData, LocalMatrixDataError, LocalMatrixDataStatus,
+    LocalMatrixDataStatusFuture, OutgoingText, PasswordAuthenticator, PasswordSignInError,
+    PasswordSignInFuture, PasswordSignInRequest, RemoteSignOutStatus, RemoveLocalMatrixDataFuture,
+    RoomAccess, RoomDirectoryError, RoomDirectoryFuture, RoomHistoryError, RoomHistoryFuture,
+    RoomSyncError, RoomSyncFuture, SavedAccountsFuture, SendTextError, SendTextFuture,
+    SessionRestoreError, SessionRestoreFuture, SessionRestorer, SessionSignOut, SignOutError,
+    SignOutFuture, SignOutOutcome,
 };
 
 #[cfg(target_family = "wasm")]
@@ -36,6 +37,7 @@ use crate::{
     homeserver_input::validate_homeserver_input,
     join_channel::join_channel,
     open_persistent_client,
+    recover_room_history::recover_room_history,
     room_directory::load_room_directory,
     room_history::load_recent_messages,
     room_invitations::respond_to_invitation,
@@ -350,6 +352,22 @@ impl RoomAccess for MatrixAccountSession {
             create_group(client, peers).await
         };
         run_sdk_operation(operation, GroupCreationError::RequestFailed)
+    }
+}
+
+impl EncryptionRecovery for MatrixAccountSession {
+    fn recover_room_history(
+        &self,
+        account: AuthenticatedAccount,
+        request: HistoryRecoveryRequest,
+    ) -> HistoryRecoveryFuture {
+        let authenticated_client = self.authenticated_client.clone();
+        let operation = async move {
+            let client = active_client(&authenticated_client, &account)
+                .ok_or(HistoryRecoveryError::SessionChanged)?;
+            recover_room_history(client, request).await
+        };
+        run_sdk_operation(operation, HistoryRecoveryError::RequestFailed)
     }
 }
 
@@ -948,6 +966,67 @@ mod tests {
             .expect("restore saved SSO session")
             .expect("saved account");
         assert_eq!(restored, account);
+    }
+
+    #[tokio::test]
+    async fn recovery_reports_a_missing_backup_without_mutating_the_account() {
+        let server = matrix_homeserver().await;
+        mock_login(&server, 200, successful_login()).await;
+        let directory = TempDir::new().expect("create isolated app data");
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = MatrixAccountSession::with_native_persistence(persistence);
+        let request =
+            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
+                .expect("test request should be complete");
+        let account = session.authenticate(request).await.expect("mock login");
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "next_batch": "joined", "rooms": {"join": {"!room:example.org": {}}}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/room_keys/version"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "errcode": "M_NOT_FOUND",
+                "error": "Synthetic missing backup"
+            })))
+            .mount(&server)
+            .await;
+        session
+            .load_room_directory(account.clone())
+            .await
+            .expect("joined room");
+
+        assert_eq!(
+            session
+                .recover_room_history(
+                    account,
+                    HistoryRecoveryRequest::new("!room:example.org".into(), "synthetic key".into())
+                        .unwrap(),
+                )
+                .await,
+            Err(HistoryRecoveryError::BackupUnavailable),
+        );
+        assert!(
+            server
+                .received_requests()
+                .await
+                .expect("record requests")
+                .iter()
+                .all(|request| {
+                    request.method == "GET"
+                        || !request.url.path().contains("/room_keys/")
+                            && !request
+                                .url
+                                .path()
+                                .contains("/account_data/m.secret_storage")
+                })
+        );
     }
 
     #[tokio::test]

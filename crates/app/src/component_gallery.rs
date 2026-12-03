@@ -205,9 +205,9 @@ impl Render for ComponentGallery {
                     .rounded(px(radius::MD))
                     .border_1()
                     .border_color(rgb(palette.border))
-                    .child(status_banner(WorkspaceStatus::Preview, palette))
-                    .child(status_banner(WorkspaceStatus::Offline, palette))
-                    .child(status_banner(WorkspaceStatus::Error, palette)),
+                    .child(status_banner(WorkspaceStatus::Preview, palette, None))
+                    .child(status_banner(WorkspaceStatus::Offline, palette, None))
+                    .child(status_banner(WorkspaceStatus::Error, palette, None)),
             ))
             .child(section(
                 "Sidebar",

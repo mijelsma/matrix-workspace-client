@@ -24,7 +24,9 @@ pub(crate) enum WorkspaceEmptyState {
         retry: AnyElement,
     },
     RecentHistoryEmpty,
-    EncryptedHistory,
+    EncryptedHistory {
+        action: Option<AnyElement>,
+    },
 }
 
 pub(crate) fn workspace_empty_state(
@@ -88,12 +90,12 @@ pub(crate) fn workspace_empty_state(
             None,
             None,
         ),
-        WorkspaceEmptyState::EncryptedHistory => (
+        WorkspaceEmptyState::EncryptedHistory { action } => (
             "channel-history-encrypted",
             IconName::MessageSquare,
             "Encrypted messages are unavailable",
             None,
-            None,
+            action,
         ),
     };
 

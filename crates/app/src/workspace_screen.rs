@@ -1,4 +1,5 @@
 mod conversation_dialog;
+mod history_recovery_dialog;
 mod live_rooms;
 mod message_delivery;
 mod room_history;
@@ -69,11 +70,12 @@ impl WorkspaceScreen {
         cx: &mut Context<Self>,
     ) -> Self {
         let room_access = account_session_services.room_access.take();
+        let recovery = account_session_services.encryption_recovery.take();
         let connection = cx.new(|cx| {
             WorkspaceConnection::new(homeserver_discovery, account_session_services, window, cx)
         });
         let live_rooms =
-            room_access.map(|source| LiveRooms::observe(source, &connection, window, cx));
+            room_access.map(|source| LiveRooms::observe(source, recovery, &connection, window, cx));
         let presentation = if live_rooms.is_some() {
             let mut workspace = presentation.workspace;
             workspace.replace_rooms(Vec::new());
@@ -485,7 +487,7 @@ impl Render for WorkspaceScreen {
                         self.current_live_rooms(cx)
                             .and_then(|live| live.sync_status)
                             .or(self.status)
-                            .map(|status| status_banner(status, palette)),
+                            .map(|status| status_banner(status, palette, None)),
                     )
                     .children(self.connection.clone())
                     .child(match selected_room {
