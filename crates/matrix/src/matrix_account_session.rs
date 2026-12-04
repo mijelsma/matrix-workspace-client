@@ -2144,7 +2144,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recovery_rechecks_a_backup_created_after_the_first_attempt() {
+    async fn direct_recovery_rechecks_the_backup_and_survives_an_account_switch() {
         restore_from_backup_fixture(BackupFixtureKey::Direct).await;
     }
 
@@ -2189,7 +2189,6 @@ mod tests {
         use zeroize::Zeroizing;
 
         let server = matrix_homeserver().await;
-        mock_login(&server, 200, successful_login()).await;
         mock_whoami(&server, 200, successful_whoami()).await;
         let directory = TempDir::new().expect("create isolated app data");
         let persistence = NativeSessionPersistence::new(
@@ -2197,10 +2196,7 @@ mod tests {
             Arc::new(MemorySecretStore::default()),
         );
         let session = MatrixAccountSession::with_native_persistence(persistence.clone());
-        let request =
-            PasswordSignInRequest::new(server.uri(), "alice".into(), "synthetic-password".into())
-                .expect("test request should be complete");
-        let account = session.authenticate(request).await.expect("mock login");
+        let account = login_for_recovery(&server, &session).await;
         let first = room_id!("!room:example.org");
         let joined = [
             first,
@@ -2225,14 +2221,15 @@ mod tests {
                 )
             })
             .collect::<BTreeMap<_, _>>();
+        let directory_response = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "next_batch": "joined", "rooms": {"join": joined_state},
+            "account_data": {"events": [{
+                "type": "m.direct", "content": {"@peer:example.org": ["!dm:example.org"]}
+            }]}
+        }));
         Mock::given(method("GET"))
             .and(path("/_matrix/client/v3/sync"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "next_batch": "joined", "rooms": {"join": joined_state},
-                "account_data": {"events": [{
-                    "type": "m.direct", "content": {"@peer:example.org": ["!dm:example.org"]}
-                }]}
-            })))
+            .respond_with(directory_response.clone())
             .mount(&server)
             .await;
         let missing_backup = Mock::given(method("GET"))
@@ -2286,12 +2283,17 @@ mod tests {
         let backup_key = BackupDecryptionKey::new();
         let backup_public_key = backup_key.megolm_v1_public_key();
         let other = Zeroizing::new(SecretStorageKey::new().to_base58());
+        let backup_version = serde_json::json!({
+            "algorithm":"m.megolm_backup.v1.curve25519-aes-sha2",
+            "auth_data":{"public_key":backup_public_key.to_base64(),"signatures":{}},
+            "count":1, "etag":"fixture", "version":"1"
+        });
+        let current_backup = Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/room_keys/version"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&backup_version))
+            .mount_as_scoped(&server)
+            .await;
         for (endpoint, response) in [
-            ("/_matrix/client/v3/room_keys/version".into(), serde_json::json!({
-                "algorithm":"m.megolm_backup.v1.curve25519-aes-sha2",
-                "auth_data":{"public_key":backup_public_key.to_base64(),"signatures":{}},
-                    "count":1, "etag":"fixture", "version":"1"
-            })),
             ("/_matrix/client/v3/user/@alice:example.org/account_data/m.secret_storage.default_key".into(), serde_json::json!({
                 "key": saved.key_id()
             })),
@@ -2483,13 +2485,32 @@ mod tests {
                 .await,
             Err(HistoryRecoveryError::SessionChanged),
         );
-        let result = session
-            .recover_account_history(
-                account.clone(),
-                HistoryRecoveryRequest::new(raw.as_str().into()).unwrap(),
+        let recovery = session.recover_account_history(
+            account.clone(),
+            HistoryRecoveryRequest::new(raw.as_str().into()).unwrap(),
+        );
+        let result = if matches!(fixture_key, BackupFixtureKey::Direct) {
+            // Replace the version responder instead of sorting overlapping
+            // scoped mocks by priority: Wiremock 0.6 uses positional guards.
+            drop(current_backup);
+            let (endpoint, history) = first_history.as_ref().unwrap();
+            recover_across_switch(
+                &session,
+                &server,
+                &account,
+                recovery,
+                BackupSwitchFixture {
+                    version: backup_version,
+                    directory: directory_response,
+                    room_id: first.as_str(),
+                    history_endpoint: endpoint,
+                    encrypted_history: history.clone(),
+                },
             )
             .await
-            .unwrap();
+        } else {
+            recovery.await.unwrap()
+        };
         assert_eq!(result, HistoryRecoveryOutcome::Partial);
         drop(session);
         let session = MatrixAccountSession::with_native_persistence(persistence);
@@ -2517,13 +2538,15 @@ mod tests {
         drop(history_mocks);
         let (history_endpoint, encrypted_history) = first_history.unwrap();
         let room_id = first;
-        Mock::given(method("GET"))
-            .and(path(history_endpoint))
+        let stalled_history = Mock::given(method("GET"))
+            .and(path(history_endpoint.clone()))
             .respond_with(
                 encrypted_history
-                    .set_delay(CACHE_FALLBACK_DEADLINE + std::time::Duration::from_millis(150)),
+                    .clone()
+                    .set_delay(CACHE_FALLBACK_DEADLINE * 3),
             )
-            .mount(&server)
+            .expect(1)
+            .mount_as_scoped(&server)
             .await;
         let cached = session
             .load_room_history(
@@ -2534,6 +2557,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cached.source, MatrixDataSource::DeviceCache);
+        drop(stalled_history);
+        Mock::given(method("GET"))
+            .and(path(history_endpoint))
+            .respond_with(encrypted_history)
+            .expect(1)
+            .mount(&server)
+            .await;
         let after = session
             .load_room_history(account, room_id.to_string(), RoomHistoryRequest::Refresh)
             .await
@@ -2559,6 +2589,113 @@ mod tests {
                                 .contains("/account_data/m.secret_storage")
                 })
         );
+    }
+
+    struct BackupSwitchFixture<'a> {
+        version: serde_json::Value,
+        directory: ResponseTemplate,
+        room_id: &'a str,
+        history_endpoint: &'a str,
+        encrypted_history: ResponseTemplate,
+    }
+
+    async fn recover_across_switch(
+        session: &MatrixAccountSession,
+        server: &MockServer,
+        account: &AuthenticatedAccount,
+        mut recovery: HistoryRecoveryFuture,
+        fixture: BackupSwitchFixture<'_>,
+    ) -> matrix_workspace_core::HistoryRecoveryOutcome {
+        use std::{sync::mpsc, time::Duration};
+        use tokio::{sync::Notify, time::timeout};
+
+        let second_server = matrix_homeserver().await;
+        let second_session = login_for_recovery(&second_server, session).await;
+        assert_eq!(account.user_id(), second_session.user_id());
+        assert_ne!(account.homeserver(), second_session.homeserver());
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .respond_with(fixture.directory)
+            .mount(&second_server)
+            .await;
+        // Both homeservers use the same Matrix IDs and ciphertext. The
+        // restored key must still be stored only for the originating server.
+        Mock::given(method("GET"))
+            .and(path(fixture.history_endpoint))
+            .respond_with(fixture.encrypted_history)
+            .expect(1)
+            .mount(&second_server)
+            .await;
+        session.activate_account(account.clone()).await.unwrap();
+
+        let requested = Arc::new(Notify::new());
+        let received = requested.clone();
+        let (release, gate) = mpsc::channel();
+        let gate = Mutex::new(gate);
+        let limit = Duration::from_secs(10);
+        let paused = Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/room_keys/version"))
+            .respond_with(move |_: &wiremock::Request| {
+                received.notify_one();
+                // Wiremock serves this request on the original homeserver's
+                // own thread. The other server can activate before we answer.
+                if gate.lock().unwrap().recv_timeout(limit).is_err() {
+                    return ResponseTemplate::new(503);
+                }
+                ResponseTemplate::new(200).set_body_json(fixture.version.clone())
+            })
+            .expect(1)
+            .mount_as_scoped(server)
+            .await;
+        tokio::select! {
+            started = timeout(limit, requested.notified()) => started.expect("recovery should contact the original homeserver"),
+            _ = &mut recovery => panic!("recovery completed before the backup was released"),
+        }
+        assert_eq!(
+            session
+                .activate_account(second_session.clone())
+                .await
+                .unwrap(),
+            second_session
+        );
+        release.send(()).unwrap();
+        let result = timeout(limit, recovery).await.unwrap().unwrap();
+        drop(paused);
+
+        session
+            .load_room_directory(second_session.clone())
+            .await
+            .unwrap();
+        let history = session
+            .load_room_history(
+                second_session,
+                fixture.room_id.to_owned(),
+                RoomHistoryRequest::Refresh,
+            )
+            .await
+            .unwrap();
+        assert!(history.timeline.has_unavailable_encrypted_events);
+        assert!(history.timeline.messages.is_empty());
+        session.activate_account(account.clone()).await.unwrap();
+        result
+    }
+
+    async fn login_for_recovery(
+        server: &MockServer,
+        session: &MatrixAccountSession,
+    ) -> AuthenticatedAccount {
+        mock_login(server, 200, successful_login()).await;
+        session
+            .authenticate(
+                PasswordSignInRequest::new(
+                    server.uri(),
+                    "alice".into(),
+                    "synthetic-password".into(),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
