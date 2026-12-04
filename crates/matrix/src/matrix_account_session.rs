@@ -1470,6 +1470,23 @@ mod tests {
         session
     }
 
+    fn gitlab_callback_from_browser_url(url: &str) -> url::Url {
+        let url = url::Url::parse(url).expect("SDK should build a sign-in URL");
+        assert!(url.path().ends_with("/login/sso/redirect/oidc-gitlab"));
+        let callback = url
+            .query_pairs()
+            .find_map(|(name, value)| (name == "redirectUrl").then_some(value))
+            .expect("redirect parameter");
+        let callback = url::Url::parse(&callback).expect("valid loopback callback");
+        assert_eq!(callback.host_str(), Some("127.0.0.1"));
+        assert!(
+            callback
+                .query_pairs()
+                .any(|(name, value)| name == "state" && value.len() == 64)
+        );
+        callback
+    }
+
     #[tokio::test]
     async fn exchanges_the_gitlab_callback_and_restores_the_persisted_session() {
         use tokio::{
@@ -1477,7 +1494,6 @@ mod tests {
             net::TcpStream,
             time::timeout,
         };
-        use url::Url;
 
         let server = matrix_homeserver().await;
         Mock::given(method("POST"))
@@ -1503,19 +1519,7 @@ mod tests {
         let homeserver = server.uri();
         let mut browser_response = None;
         let operation = native_sso::sign_in(&session, &homeserver, Some("oidc-gitlab"), |url| {
-            let url = Url::parse(url).expect("SDK should build a sign-in URL");
-            assert!(url.path().ends_with("/login/sso/redirect/oidc-gitlab"));
-            let callback = url
-                .query_pairs()
-                .find_map(|(name, value)| (name == "redirectUrl").then_some(value))
-                .expect("redirect parameter");
-            let mut callback = Url::parse(&callback).expect("valid loopback callback");
-            assert_eq!(callback.host_str(), Some("127.0.0.1"));
-            assert!(
-                callback
-                    .query_pairs()
-                    .any(|(name, value)| name == "state" && value.len() == 64)
-            );
+            let mut callback = gitlab_callback_from_browser_url(url);
             callback
                 .query_pairs_mut()
                 .append_pair("loginToken", "synthetic-once");
@@ -1557,6 +1561,81 @@ mod tests {
             .expect("restore saved SSO session")
             .expect("saved account");
         assert_eq!(restored, account);
+    }
+
+    #[tokio::test]
+    async fn cancelling_gitlab_sign_in_closes_the_native_callback_listener() {
+        use std::{io::ErrorKind, net::Ipv4Addr, time::Duration};
+
+        use matrix_workspace_core::SsoSignInError;
+        use tokio::{
+            net::TcpStream,
+            sync::oneshot,
+            time::{sleep, timeout},
+        };
+
+        let server = matrix_homeserver().await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/login"))
+            .and(body_partial_json(
+                serde_json::json!({"type":"m.login.token"}),
+            ))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        mock_login(&server, 200, successful_login()).await;
+        mock_whoami(&server, 200, successful_whoami()).await;
+        let directory = TempDir::new().unwrap();
+        let persistence = NativeSessionPersistence::new(
+            directory.path().into(),
+            Arc::new(MemorySecretStore::default()),
+        );
+        let session = sign_in_for_refresh_test(&server, &persistence).await;
+        let saved = session.saved_accounts().await.unwrap();
+        assert_eq!(saved.len(), 1);
+
+        let pending_session = session.clone();
+        let homeserver = server.uri();
+        let (browser, launched) = oneshot::channel();
+        let mut operation = run_sdk_operation(
+            async move {
+                native_sso::sign_in(&pending_session, &homeserver, Some("oidc-gitlab"), |url| {
+                    let callback = gitlab_callback_from_browser_url(url);
+                    browser.send(callback.port().unwrap()).unwrap();
+                    Ok(())
+                })
+                .await
+            },
+            SsoSignInError::SignInFailed,
+        );
+        let port = timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = &mut operation => panic!("sign-in completed without a callback: {result:?}"),
+                port = launched => port.unwrap(),
+            }
+        })
+        .await
+        .expect("the sign-in attempt must launch a callback listener");
+        let address = (Ipv4Addr::LOCALHOST, port);
+        drop(TcpStream::connect(address).await.unwrap());
+
+        drop(operation);
+        // The SDK shutdown signal is asynchronous; wait for refused connections.
+        timeout(Duration::from_secs(5), async {
+            loop {
+                match TcpStream::connect(address).await {
+                    Err(error) if error.kind() == ErrorKind::ConnectionRefused => break,
+                    Err(error) => panic!("checking the callback listener failed: {error}"),
+                    Ok(stream) => drop(stream),
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the cancelled attempt must stop listening");
+        assert_eq!(session.saved_accounts().await.unwrap(), saved);
+        assert!(active_client(&session.authenticated_client, &saved[0]).is_some());
     }
 
     #[tokio::test]
