@@ -1,18 +1,12 @@
-use std::{
-    error::Error,
-    fs::{self, File},
-    path::Path,
-    process::Command,
-};
+use std::{error::Error, fs, path::Path, process::Command};
 
 use serde_json::json;
 
 use super::{
     candidate::{
-        DISPLAY_NAME, EXECUTABLE, PACKAGE, checksum, committed_revision, copy_licenses,
-        extract_source, output, package_version, run_command, write_archive,
+        DISPLAY_NAME, EXECUTABLE, build_release_executable, checksum, committed_revision,
+        copy_licenses, extract_source, host_target, package_version, run_command, write_archive,
     },
-    cargo,
     mac_icon::{MAC_ICON_NAME, write_mac_icon},
     mac_release_configuration::MacReleaseConfiguration,
     repository_root,
@@ -51,7 +45,13 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let staging = tempfile::tempdir()?;
     let payload = staging.path().join(&name);
     let bundle = payload.join(format!("{DISPLAY_NAME}.app"));
-    build_mac_executable(source.path(), &build, &target, &bundle)?;
+    build_release_executable(
+        source.path(),
+        &build,
+        &target,
+        EXECUTABLE,
+        &bundle.join("Contents/MacOS"),
+    )?;
     let signing = release
         .as_ref()
         .map_or(MacBundleSigning::AdHoc, MacBundleSigning::Release);
@@ -81,55 +81,6 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let archive = write_archive(&candidate_root, &name, archive_directory, archive_entry)?;
     println!("{}", archive.display());
     Ok(())
-}
-
-fn build_mac_executable(
-    source: &Path,
-    build: &Path,
-    target: &str,
-    bundle: &Path,
-) -> Result<(), Box<dyn Error>> {
-    fs::create_dir_all(build)?;
-    let package_lock = File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(build.join(".package.lock"))?;
-    // Cargo releases its build lock before we copy the shared executable. Hold
-    // our lock until this candidate owns a copy of the binary for its revision.
-    package_lock.lock()?;
-    run_command(
-        "build macOS candidate",
-        Command::new(cargo())
-            .args([
-                "build",
-                "--locked",
-                "--release",
-                "-p",
-                PACKAGE,
-                "--target",
-                target,
-            ])
-            .current_dir(source)
-            .env("CARGO_TARGET_DIR", build),
-    )?;
-    let executable = build.join(target).join("release").join(EXECUTABLE);
-    let macos = bundle.join("Contents/MacOS");
-    fs::create_dir_all(&macos)?;
-    fs::copy(executable, macos.join(EXECUTABLE))?;
-    Ok(())
-}
-
-fn host_target(source: &Path) -> Result<String, Box<dyn Error>> {
-    let rustc = output(
-        "query Rust host target",
-        Command::new("rustc").arg("-vV").current_dir(source),
-    )?;
-    rustc
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| "Rust host target not found".into())
 }
 
 pub(super) fn assemble_mac_bundle(

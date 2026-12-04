@@ -74,6 +74,63 @@ pub(super) fn package_version(source: &Path) -> Result<String, Box<dyn Error>> {
         .ok_or_else(|| "workspace client version not found".into())
 }
 
+pub(super) fn host_target(source: &Path) -> Result<String, Box<dyn Error>> {
+    let rustc = output(
+        "query Rust host target",
+        Command::new("rustc")
+            .arg("-vV")
+            .current_dir(source)
+            .env_remove("RUSTUP_TOOLCHAIN"),
+    )?;
+    rustc
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "Rust host target not found".into())
+}
+
+pub(super) fn build_release_executable(
+    source: &Path,
+    build: &Path,
+    target: &str,
+    executable: &str,
+    destination: &Path,
+) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(build)?;
+    let package_lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(build.join(".package.lock"))?;
+    // Cargo releases its lock before staging. Keep other candidate builders
+    // out until the executable has been copied for this source revision.
+    package_lock.lock()?;
+    run_command(
+        "build native candidate",
+        // Resolve the toolchain from the committed snapshot rather than from
+        // an override that was used to start xtask in the working tree.
+        Command::new("cargo")
+            .args([
+                "build",
+                "--locked",
+                "--release",
+                "-p",
+                PACKAGE,
+                "--bin",
+                EXECUTABLE,
+                "--target",
+                target,
+            ])
+            .current_dir(source)
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .env("CARGO_TARGET_DIR", build),
+    )?;
+    let binary = build.join(target).join("release").join(executable);
+    fs::create_dir_all(destination)?;
+    fs::copy(binary, destination.join(executable))?;
+    Ok(())
+}
+
 pub(super) fn copy_licenses(source: &Path, payload: &Path) -> Result<(), Box<dyn Error>> {
     fs::copy(source.join("LICENSE"), payload.join("LICENSE"))?;
     fs::copy(

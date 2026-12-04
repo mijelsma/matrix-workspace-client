@@ -3,6 +3,7 @@ mod mac_dev;
 mod mac_icon;
 mod mac_release_configuration;
 mod package;
+mod portable_package;
 mod web_package;
 
 use std::{
@@ -35,6 +36,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("wasm") => wasm(),
         Some("mac-dev") => mac_dev::run(args),
         Some("package") => package::run(args),
+        Some("portable-package") => portable_package::run(args),
         Some("web-package") => web_package::run(args),
         Some(command) => Err(format!("unknown xtask command: {command}\n\n{}", usage()).into()),
         None => Err(usage().into()),
@@ -42,7 +44,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn usage() -> &'static str {
-    "usage: cargo xtask <fast|ci|architecture|skills|wasm|mac-dev|package|web-package>"
+    "usage: cargo xtask <fast|ci|architecture|skills|wasm|mac-dev|package|portable-package|web-package>"
 }
 
 fn fast() -> Result<(), Box<dyn Error>> {
