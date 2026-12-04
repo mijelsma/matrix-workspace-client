@@ -1011,6 +1011,57 @@ fn formats_composer_text_with_pointer_keyboard_and_undo(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn keeps_short_histories_near_the_composer_at_both_widths(cx: &mut TestAppContext) {
+    let adapter =
+        room_requests([Box::pin(async { Ok(vec![joined_channel()]) }) as FixtureRoomListFuture]);
+    let short = history_fixture_page(2..4, Some("before-2"));
+    let earlier = history_fixture_page(0..2, None);
+    adapter.history.borrow_mut().extend([
+        (
+            "!studio:example.org",
+            Box::pin(async move { Ok(short) }) as RoomHistoryFuture,
+        ),
+        (
+            "!studio:example.org",
+            Box::pin(async move { Ok(earlier) }) as RoomHistoryFuture,
+        ),
+    ]);
+    let window = open_restored_workspace(cx, adapter.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.click(("room", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    for (width, latest) in [(1180., 1usize), (620., 3)] {
+        cx.simulate_window_resize(window, size(px(width), px(780.)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let timeline = window.find("timeline").bounds();
+            let first = window.find(("message-content", 0usize)).bounds();
+            let last = window.find(("message-content", latest)).bounds();
+            assert!(first.top() < last.top(), "messages must stay chronological");
+            assert!(
+                first.top() > timeline.top(),
+                "space belongs above the first message"
+            );
+            assert!(
+                last.bottom() >= timeline.bottom() - px(24.),
+                "the latest message belongs near the composer at {width}px"
+            );
+            if latest == 1 {
+                window.click("load-earlier-history", cx);
+            } else {
+                assert!(window.try_find("earlier-history-end").is_some());
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(adapter.requested_history.borrow().len(), 2);
+}
+
+#[gpui_kit::test]
 fn keeps_large_variable_height_timelines_bounded_while_scrolling(cx: &mut TestAppContext) {
     const MESSAGE_COUNT: usize = 1_000;
 

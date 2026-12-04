@@ -431,11 +431,19 @@ impl WorkspaceScreen {
                 )
                 .collect::<Vec<_>>(),
         );
+        // Use the same heights as the virtual rows. The list takes its natural
+        // height when history is short, and shrinks to the viewport when it scrolls.
+        let content_height = row_sizes
+            .iter()
+            .fold(px(0.), |total, row| total + row.height);
         div()
             .id("timeline")
             .test_support()
             .min_h(px(0.))
             .flex_1()
+            .flex()
+            .flex_col()
+            .justify_end()
             .bg(rgb(palette.surface))
             .when(is_live, |timeline| {
                 timeline
@@ -535,6 +543,9 @@ impl WorkspaceScreen {
                             .collect()
                     },
                 )
+                .h(content_height)
+                .min_h(px(0.))
+                .flex_shrink_1()
                 .track_scroll(&self.timeline_scroll),
             )
             .into_any_element()
