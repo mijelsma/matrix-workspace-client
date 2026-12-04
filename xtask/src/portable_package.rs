@@ -4,8 +4,9 @@ use serde_json::json;
 
 use super::{
     candidate::{
-        DISPLAY_NAME, EXECUTABLE, build_release_executable, committed_revision, copy_licenses,
-        extract_source, host_target, package_version, write_archive,
+        DISPLAY_NAME, EXECUTABLE, build_release_executable, candidate_build_directory,
+        committed_revision, copy_licenses, extract_source, host_target, package_version,
+        write_archive,
     },
     repository_root,
 };
@@ -95,7 +96,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let payload = staging.path().join(&name);
     build_release_executable(
         source.path(),
-        &repository.join("target/candidate-build"),
+        &candidate_build_directory(&repository),
         &target,
         platform.executable(),
         &payload,

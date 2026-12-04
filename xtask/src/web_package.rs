@@ -5,8 +5,9 @@ use serde_json::json;
 use super::{
     WASM_TARGET,
     candidate::{
-        DISPLAY_NAME, EXECUTABLE, committed_revision, copy_licenses, extract_source, output,
-        package_version, run_command, write_archive,
+        DISPLAY_NAME, EXECUTABLE, candidate_build_directory, committed_revision, copy_licenses,
+        extract_source, output, package_version, prepare_candidate_build, run_command,
+        write_archive,
     },
     repository_root,
 };
@@ -51,21 +52,25 @@ pub(super) fn run(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Erro
     )?;
     let staging = tempfile::tempdir()?;
     let dist = staging.path().join("dist");
-    // Let Trunk resolve Cargo and Rust from rust-toolchain.toml in this
-    // committed snapshot, not from the invoking xtask's build environment.
-    run_command(
-        "build locked web candidate",
-        Command::new("trunk")
-            .args(["build", "--release", "--locked", "--public-url", &base_path])
-            .arg("--dist")
-            .arg(&dist)
-            .current_dir(source.path())
-            .env_remove("CARGO")
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .env("SUMMIT_WEB_COMMIT", &revision)
-            .env("SUMMIT_WEB_BASE_PATH", &base_path)
-            .env("CARGO_TARGET_DIR", repository.join("target")),
-    )?;
+    let build = candidate_build_directory(&repository);
+    {
+        let _package_lock = prepare_candidate_build(source.path(), &build)?;
+        // Let Trunk resolve Cargo and Rust from rust-toolchain.toml in this
+        // committed snapshot, not from the invoking xtask's build environment.
+        run_command(
+            "build locked web candidate",
+            Command::new("trunk")
+                .args(["build", "--release", "--locked", "--public-url", &base_path])
+                .arg("--dist")
+                .arg(&dist)
+                .current_dir(source.path())
+                .env_remove("CARGO")
+                .env_remove("RUSTUP_TOOLCHAIN")
+                .env("SUMMIT_WEB_COMMIT", &revision)
+                .env("SUMMIT_WEB_BASE_PATH", &base_path)
+                .env("CARGO_TARGET_DIR", &build),
+        )?;
+    }
     // Trunk keeps its build lock next to the assets. The private staging
     // directory has no concurrent builder and the lock is not served.
     match fs::remove_file(dist.join(".trunk-lock")) {

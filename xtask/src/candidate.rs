@@ -1,9 +1,10 @@
 use std::{
     error::Error,
-    fs::{self, File},
+    fs::{self, File, FileTimes},
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::SystemTime,
 };
 
 use serde_json::Value;
@@ -14,6 +15,10 @@ use super::{CheckError, cargo};
 pub(super) const PACKAGE: &str = "matrix-workspace-shell";
 pub(super) const EXECUTABLE: &str = "matrix-workspace-client";
 pub(super) const DISPLAY_NAME: &str = "Summit";
+
+pub(super) fn candidate_build_directory(repository: &Path) -> PathBuf {
+    repository.join("target/candidate-build")
+}
 
 pub(super) fn committed_revision(repository: &Path) -> Result<String, Box<dyn Error>> {
     let revision = output(
@@ -96,15 +101,9 @@ pub(super) fn build_release_executable(
     executable: &str,
     destination: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    fs::create_dir_all(build)?;
-    let package_lock = File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(build.join(".package.lock"))?;
     // Cargo releases its lock before staging. Keep other candidate builders
     // out until the executable has been copied for this source revision.
-    package_lock.lock()?;
+    let _package_lock = prepare_candidate_build(source, build)?;
     run_command(
         "build native candidate",
         // Resolve the toolchain from the committed snapshot rather than from
@@ -128,6 +127,37 @@ pub(super) fn build_release_executable(
     let binary = build.join(target).join("release").join(executable);
     fs::create_dir_all(destination)?;
     fs::copy(binary, destination.join(executable))?;
+    Ok(())
+}
+
+pub(super) fn prepare_candidate_build(source: &Path, build: &Path) -> std::io::Result<File> {
+    fs::create_dir_all(build)?;
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(build.join(".package.lock"))?;
+    lock.lock()?;
+    // Cargo can reuse workspace artifacts across extracted roots with the same
+    // relative paths. Git archives restore old mtimes, so refresh the snapshot
+    // after locking, not before a competing revision finishes building.
+    refresh_snapshot_times(source, FileTimes::new().set_modified(SystemTime::now()))?;
+    Ok(lock)
+}
+
+fn refresh_snapshot_times(directory: &Path, times: FileTimes) -> std::io::Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            refresh_snapshot_times(&entry.path(), times)?;
+        } else if kind.is_file() {
+            File::options()
+                .write(true)
+                .open(entry.path())?
+                .set_times(times)?;
+        }
+    }
     Ok(())
 }
 
@@ -202,6 +232,69 @@ pub(super) fn output(label: &str, command: &mut Command) -> Result<String, Box<d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn building_snapshots_with_archived_timestamps_stages_the_right_code() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let build = root.join("cache");
+        let executable = format!("{EXECUTABLE}{}", std::env::consts::EXE_SUFFIX);
+        for marker in ["first", "second", "first"] {
+            let source = tempfile::tempdir_in(root).unwrap();
+            let source = source.path();
+            let staged = source.join("staged");
+            for (file, contents) in [
+                (
+                    "Cargo.toml",
+                    format!(
+                        "[package]\nname = \"{PACKAGE}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+                         [[bin]]\nname = \"{EXECUTABLE}\"\npath = \"main.rs\"\n\
+                         [dependencies]\nlogic = {{path = \"logic\"}}\n"
+                    ),
+                ),
+                (
+                    "main.rs",
+                    "fn main() { println!(\"{}\", logic::marker()); }".into(),
+                ),
+                (
+                    "logic/Cargo.toml",
+                    "[package]\nname = \"logic\"\nversion = \"0.1.0\"\nedition = \"2024\"\n".into(),
+                ),
+                (
+                    "logic/src/lib.rs",
+                    format!("pub fn marker() -> &'static str {{ {marker:?} }}"),
+                ),
+            ] {
+                let path = source.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, contents).unwrap();
+                File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH))
+                    .unwrap();
+            }
+            run_command(
+                "generate the fixture lockfile",
+                Command::new(cargo())
+                    .args(["generate-lockfile", "--offline"])
+                    .current_dir(source),
+            )
+            .unwrap();
+            let target = host_target(source).unwrap();
+            build_release_executable(source, &build, &target, &executable, &staged).unwrap();
+            assert_eq!(
+                output(
+                    "run staged fixture",
+                    &mut Command::new(staged.join(&executable))
+                )
+                .unwrap()
+                .trim(),
+                marker
+            );
+        }
+    }
 
     #[test]
     fn archive_contains_the_chosen_payload_and_has_a_sha256_sidecar() {

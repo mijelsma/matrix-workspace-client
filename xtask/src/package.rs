@@ -4,8 +4,9 @@ use serde_json::json;
 
 use super::{
     candidate::{
-        DISPLAY_NAME, EXECUTABLE, build_release_executable, checksum, committed_revision,
-        copy_licenses, extract_source, host_target, package_version, run_command, write_archive,
+        DISPLAY_NAME, EXECUTABLE, build_release_executable, candidate_build_directory, checksum,
+        committed_revision, copy_licenses, extract_source, host_target, package_version,
+        run_command, write_archive,
     },
     mac_icon::{MAC_ICON_NAME, write_mac_icon},
     mac_release_configuration::MacReleaseConfiguration,
@@ -41,7 +42,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let version = package_version(source.path())?;
     let candidate_root = repository.join("target/candidates");
     let name = format!("{EXECUTABLE}-{version}-{}-{}", &revision[..12], target);
-    let build = repository.join("target/candidate-build");
+    let build = candidate_build_directory(&repository);
     let staging = tempfile::tempdir()?;
     let payload = staging.path().join(&name);
     let bundle = payload.join(format!("{DISPLAY_NAME}.app"));
