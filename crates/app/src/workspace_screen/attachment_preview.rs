@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     design::tokens::{color, dimension, space, typography},
-    raster_image::{RasterImageError, decode_raster, render_raster},
+    raster_image::{AttachmentImage, RasterImageError},
 };
 
 struct AttachmentPreview {
@@ -73,7 +73,8 @@ impl WorkspaceScreen {
                 }
             });
             let task = cx.spawn_in(window, async move |form, cx| {
-                let result = load_attachment_raster(result, background, render_raster).await;
+                let result =
+                    load_attachment_raster(result, background, AttachmentImage::Preview).await;
                 let _ = form.update_in(cx, |preview, _, cx| {
                     if preview.scope.is_none()
                         || preview.workspace.upgrade().is_none_or(|workspace| {
@@ -117,15 +118,11 @@ impl WorkspaceScreen {
 pub(super) async fn load_attachment_raster(
     download: DownloadAttachmentFuture,
     background: BackgroundExecutor,
-    render: fn(image::DynamicImage) -> Arc<RenderImage>,
+    presentation: AttachmentImage,
 ) -> Result<Arc<RenderImage>, &'static str> {
     let bytes = download.await.map_err(download_error)?;
     background
-        .spawn(async move {
-            decode_raster(&bytes)
-                .map(render)
-                .map_err(preview_image_error)
-        })
+        .spawn(async move { presentation.decode(&bytes).map_err(preview_image_error) })
         .await
 }
 
@@ -133,7 +130,7 @@ fn preview_image_error(error: RasterImageError) -> &'static str {
     match error {
         RasterImageError::Unreadable => "The image could not be read.",
         RasterImageError::Unsupported => {
-            "Preview supports PNG, JPEG and WebP. You can still save the file."
+            "Preview supports PNG, JPEG, WebP and GIF. You can still save the file."
         }
         RasterImageError::TooLarge => {
             "This image is too large to preview. You can still save the file."
@@ -178,6 +175,7 @@ impl Render for AttachmentPreview {
                     .h(height)
                     .child(
                         img(image.clone())
+                            .id("attachment-preview-raster")
                             .size_full()
                             .object_fit(ObjectFit::Contain),
                     )

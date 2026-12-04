@@ -12,7 +12,7 @@ use crate::{
         components::{ImageThumbnailContent, image_thumbnail_frame},
         tokens::color::Palette,
     },
-    raster_image::render_thumbnail,
+    raster_image::AttachmentImage,
 };
 
 // Do not automatically download full-size originals whose transfer cost is
@@ -60,7 +60,8 @@ impl RenderOnce for AttachmentThumbnail {
             );
             let background = cx.background_executor().clone();
             let task = cx.spawn_in(window, async move |thumbnail, cx| {
-                let result = load_attachment_raster(download, background, render_thumbnail).await;
+                let result =
+                    load_attachment_raster(download, background, AttachmentImage::Thumbnail).await;
                 let _ = thumbnail.update_in(cx, |thumbnail, _, cx| {
                     *thumbnail = result.map_or_else(Thumbnail::Failed, Thumbnail::Ready);
                     cx.notify();
