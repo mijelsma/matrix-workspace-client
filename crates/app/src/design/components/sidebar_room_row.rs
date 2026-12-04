@@ -56,16 +56,32 @@ impl RenderOnce for SidebarRoomRow {
         } = self;
         let key = SharedString::from(format!("sidebar-room-focus:{} {}", room.id, focus_scope));
         let focus = sidebar_row_focus(key, scroll, scroll_index, window, cx);
+        let unread = room.read_state.unread_count > 0;
+        let symbol_color = if is_selected {
+            palette.nav_active_text
+        } else {
+            palette.nav_muted
+        };
+        let label_color = if !is_selected && unread {
+            palette.nav_text
+        } else {
+            symbol_color
+        };
+        let (badge_fill, badge_text) = if is_selected {
+            (palette.nav_active_text, palette.nav_active)
+        } else {
+            (palette.nav_text, palette.nav_sidebar)
+        };
         let symbol = match room.kind {
             RoomKind::Channel => div()
                 .flex_shrink_0()
-                .text_color(rgb(palette.nav_muted))
+                .text_color(rgb(symbol_color))
                 .child("#")
                 .into_any_element(),
             RoomKind::Direct => direct_avatar(&room, avatars, palette),
             RoomKind::Group => Icon::new(IconName::Users)
                 .small()
-                .text_color(rgb(palette.nav_muted))
+                .text_color(rgb(symbol_color))
                 .into_any_element(),
         };
         Button::new(("room", index))
@@ -85,7 +101,13 @@ impl RenderOnce for SidebarRoomRow {
             .when(!is_selected, |row| {
                 row.hover(|style| style.bg(rgb(palette.nav_hover)))
             })
-            .focus_visible(|style| style.border_2().border_color(rgb(palette.focus)))
+            .focus_visible(|style| {
+                style.border_2().border_color(rgb(if is_selected {
+                    palette.nav_active_focus
+                } else {
+                    palette.focus
+                }))
+            })
             .on_click(move |_, window, cx| on_select(room.id.clone(), window, cx))
             .child(
                 div()
@@ -93,7 +115,8 @@ impl RenderOnce for SidebarRoomRow {
                     .flex()
                     .items_center()
                     .gap(px(space::SM))
-                    .font_weight(if room.read_state.unread_count > 0 {
+                    .text_color(rgb(label_color))
+                    .font_weight(if unread {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::NORMAL
@@ -101,7 +124,7 @@ impl RenderOnce for SidebarRoomRow {
                     .child(symbol)
                     .child(div().min_w(px(0.)).truncate().child(room.name)),
             )
-            .when(room.read_state.unread_count > 0, |row| {
+            .when(unread, |row| {
                 row.child(
                     div()
                         .min_w(px(20.))
@@ -112,8 +135,8 @@ impl RenderOnce for SidebarRoomRow {
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .bg(rgb(palette.nav_text))
-                        .text_color(rgb(palette.nav_sidebar))
+                        .bg(rgb(badge_fill))
+                        .text_color(rgb(badge_text))
                         .text_size(px(typography::SECTION))
                         .child(room.read_state.unread_count.to_string()),
                 )

@@ -7,6 +7,8 @@ pub mod color {
         pub nav_sidebar: u32,
         pub nav_hover: u32,
         pub nav_active: u32,
+        pub nav_active_text: u32,
+        pub nav_active_focus: u32,
         pub nav_text: u32,
         pub nav_muted: u32,
         pub surface: u32,
@@ -36,11 +38,13 @@ pub mod color {
 
     pub const LIGHT: Palette = Palette {
         nav_rail: 0x241126,
-        nav_sidebar: 0x3b183d,
-        nav_hover: 0x4d2850,
-        nav_active: 0x5b4ab3,
+        nav_sidebar: 0x4a254d,
+        nav_hover: 0x5b365e,
+        nav_active: 0xf3e7f8,
+        nav_active_text: 0x36183d,
+        nav_active_focus: 0x6a3771,
         nav_text: 0xfffaff,
-        nav_muted: 0xcdbfce,
+        nav_muted: 0xd8cadb,
         surface: 0xffffff,
         surface_subtle: 0xf8f7fa,
         surface_hover: 0xf4f1f5,
@@ -70,7 +74,9 @@ pub mod color {
         nav_rail: 0x181019,
         nav_sidebar: 0x3b183d,
         nav_hover: 0x542a56,
-        nav_active: 0x6b5ac7,
+        nav_active: 0xe2cce9,
+        nav_active_text: 0x36183d,
+        nav_active_focus: 0x6a3771,
         nav_text: 0xfffaff,
         nav_muted: 0xd8ccd9,
         surface: 0x1a1d21,
@@ -200,14 +206,18 @@ mod tests {
     fn rail_text_badges_and_channel_focus_keep_contrast_in_both_modes() {
         for palette in [color::LIGHT, color::DARK] {
             assert!(contrast(palette.nav_sidebar, palette.nav_text) >= 4.5);
+            assert!(contrast(palette.nav_sidebar, palette.nav_muted) >= 4.5);
             assert!(contrast(palette.nav_rail, palette.nav_text) >= 4.5);
             assert!(contrast(palette.nav_rail, palette.nav_muted) >= 4.5);
             assert!(contrast(palette.nav_hover, palette.nav_text) >= 4.5);
+            assert!(contrast(palette.nav_hover, palette.nav_muted) >= 4.5);
             assert!(contrast(palette.danger, palette.danger_soft) >= 4.5);
             assert!(contrast(palette.text, palette.surface_subtle) >= 4.5);
             assert!(contrast(palette.text_muted, palette.surface_subtle) >= 4.5);
             assert!(contrast(palette.focus, palette.nav_sidebar) >= 3.);
-            assert!(contrast(palette.focus, palette.nav_active) >= 3.);
+            assert!(contrast(palette.nav_active_focus, palette.nav_active) >= 3.);
+            assert!(contrast(palette.nav_active, palette.nav_hover) >= 3.);
+            assert!(contrast(palette.nav_active_text, palette.nav_active) >= 4.5);
         }
     }
 
