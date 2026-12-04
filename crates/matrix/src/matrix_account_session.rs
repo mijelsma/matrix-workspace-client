@@ -14,6 +14,8 @@ use std::sync::Mutex;
 
 use futures_util::StreamExt as _;
 use matrix_sdk::{Client, ClientBuildError, Error, timeout::timeout};
+#[cfg(target_family = "wasm")]
+use matrix_workspace_core::SsoSignInError;
 use matrix_workspace_core::{
     AccountActivationFuture, AccountDevices, AccountDirectory, AccountProfile,
     AuthenticatedAccount, ChannelCreationError, ChannelCreationFuture, ChannelJoinError,
@@ -234,19 +236,23 @@ impl SessionRestorer for MatrixAccountSession {
         let session = self.clone();
         let operation = async move {
             #[cfg(target_family = "wasm")]
-            if let Some(account) = session
-                .resume_browser_sso()
-                .await
-                .map_err(SessionRestoreError::BrowserSignInFailed)?
-            {
-                return Ok(Some(account));
-            }
+            let without_saved_session = match session.resume_browser_sso().await {
+                Ok(Some(account)) => return Ok(Some(account)),
+                Ok(None) => Ok(None),
+                // A stale callback must not hide an already signed-in workspace.
+                Err(error @ (SsoSignInError::InvalidCallback | SsoSignInError::TimedOut)) => {
+                    Err(SessionRestoreError::BrowserSignInFailed(error))
+                }
+                Err(error) => return Err(SessionRestoreError::BrowserSignInFailed(error)),
+            };
+            #[cfg(not(target_family = "wasm"))]
+            let without_saved_session = Ok(None);
             let persistence = session
                 .persistence
                 .as_ref()
                 .ok_or(SessionRestoreError::CredentialStoreUnavailable)?;
             let Some(record) = persistence.load().await.map_err(map_restore_error)? else {
-                return Ok(None);
+                return without_saved_session;
             };
             let client = restore_record(persistence, &record).await?;
             let account =
