@@ -8496,7 +8496,7 @@ fn starts_a_group_from_direct_messages_and_preserves_input_on_a_validation_error
 }
 
 #[gpui_kit::test]
-fn restores_missing_history_with_a_masked_key_and_keeps_the_draft(cx: &mut TestAppContext) {
+fn cancels_and_retries_account_history_recovery_without_losing_the_draft(cx: &mut TestAppContext) {
     check_recovery_dialog(cx, false);
 }
 
@@ -8543,10 +8543,37 @@ fn check_recovery_dialog(cx: &mut TestAppContext, partial: bool) {
             }) as RoomHistoryFuture,
         ),
     ]);
-    let recovery = Rc::new(FixtureRecovery {
-        attempts: Cell::new(0),
-        partial,
-    });
+    let cancelled = Rc::new(Cell::new(false));
+    let signal = DropSignal(cancelled.clone());
+    let incorrect = "synthetic incorrect key";
+    let valid = "synthetic valid key";
+    let recovery = Rc::new(FixtureRecovery(RefCell::new(VecDeque::from([
+        (
+            incorrect,
+            Box::pin(async { Err(HistoryRecoveryError::KeyMismatch) }) as HistoryRecoveryFuture,
+        ),
+        (
+            valid,
+            Box::pin(async move {
+                let _signal = signal;
+                pending().await
+            }),
+        ),
+        (
+            valid,
+            Box::pin(async { Err(HistoryRecoveryError::RequestFailed) }),
+        ),
+        (
+            valid,
+            Box::pin(async move {
+                Ok(if partial {
+                    HistoryRecoveryOutcome::Partial
+                } else {
+                    HistoryRecoveryOutcome::Finished
+                })
+            }),
+        ),
+    ]))));
     let window = open_restored_workspace_with_services(cx, rooms, |services| {
         services.with_encryption_recovery(recovery.clone())
     });
@@ -8582,7 +8609,7 @@ fn check_recovery_dialog(cx: &mut TestAppContext, partial: bool) {
         window.render_frame(cx);
         assert!(window.try_find("use-saved-history-backup-key").is_none());
         window.click("matrix-history-recovery-key", cx);
-        window.input("synthetic incorrect key", cx);
+        window.input(incorrect, cx);
         assert_eq!(window.find_by_label("Matrix recovery key").value(), None);
         window.press("enter", cx);
     })
@@ -8595,7 +8622,48 @@ fn check_recovery_dialog(cx: &mut TestAppContext, partial: bool) {
             Some("This key or passphrase could not unlock the active Matrix backup.")
         );
         window.click("matrix-history-recovery-key", cx);
-        window.input("synthetic valid key", cx);
+        window.input(valid, cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cancelled.get());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("history-recovery-status").label(),
+            Some("Retrieving keys for the joined conversations…")
+        );
+        window.click("cancel-history-recovery", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        cancelled.get(),
+        "closing the dialog must drop the pending request"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("matrix-history-recovery-key").is_none());
+        assert_eq!(
+            window.find_by_label("Message #studio").value(),
+            Some("Keep this draft")
+        );
+        window.click("recover-encrypted-history", cx);
+        window.render_frame(cx);
+        window.input(valid, cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("history-recovery-error").label(),
+            Some("Could not download the keys. Check your connection and try again.")
+        );
+        window.click("matrix-history-recovery-key", cx);
+        window.input(valid, cx);
         window.press("enter", cx);
     })
     .unwrap();
@@ -8625,13 +8693,10 @@ fn check_recovery_dialog(cx: &mut TestAppContext, partial: bool) {
         );
     })
     .unwrap();
-    assert_eq!(recovery.attempts.get(), 2);
+    assert!(recovery.0.borrow().is_empty());
 }
 
-struct FixtureRecovery {
-    attempts: Cell<usize>,
-    partial: bool,
-}
+struct FixtureRecovery(RefCell<VecDeque<(&'static str, HistoryRecoveryFuture)>>);
 
 impl EncryptionRecovery for FixtureRecovery {
     fn recover_account_history(
@@ -8640,16 +8705,13 @@ impl EncryptionRecovery for FixtureRecovery {
         request: HistoryRecoveryRequest,
     ) -> HistoryRecoveryFuture {
         assert_eq!(account, authenticated_account());
-        let key = request.into_key();
-        self.attempts.set(self.attempts.get() + 1);
-        let result = if key.as_str() != "synthetic valid key" {
-            Err(HistoryRecoveryError::KeyMismatch)
-        } else if self.partial {
-            Ok(HistoryRecoveryOutcome::Partial)
-        } else {
-            Ok(HistoryRecoveryOutcome::Finished)
-        };
-        Box::pin(async move { result })
+        let (expected, result) = self
+            .0
+            .borrow_mut()
+            .pop_front()
+            .expect("scripted recovery attempt");
+        assert_eq!(request.into_key().as_str(), expected);
+        result
     }
 }
 

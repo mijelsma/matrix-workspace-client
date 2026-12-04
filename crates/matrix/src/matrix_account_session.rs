@@ -2258,6 +2258,30 @@ mod tests {
             Err(HistoryRecoveryError::BackupUnavailable),
         );
         drop(missing_backup);
+        if matches!(fixture_key, BackupFixtureKey::Direct) {
+            let unavailable_backup = Mock::given(method("GET"))
+                .and(path("/_matrix/client/v3/room_keys/version"))
+                .respond_with(ResponseTemplate::new(503).set_body_json(serde_json::json!({
+                    "errcode": "M_UNKNOWN",
+                    "error": "Synthetic temporary outage"
+                })))
+                .expect(1..)
+                .mount_as_scoped(&server)
+                .await;
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                session.recover_account_history(
+                    account.clone(),
+                    HistoryRecoveryRequest::new("synthetic key".into()).unwrap(),
+                ),
+            )
+            .await
+            .expect("the configured SDK retry policy should end the request");
+            assert_eq!(result, Err(HistoryRecoveryError::RequestFailed));
+            // The same account can retry after the outage and use the backup
+            // without signing in again or replacing any encryption settings.
+            drop(unavailable_backup);
+        }
         let saved = SecretStorageKey::new();
         let backup_key = BackupDecryptionKey::new();
         let backup_public_key = backup_key.megolm_v1_public_key();
