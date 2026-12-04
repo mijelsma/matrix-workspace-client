@@ -3981,14 +3981,19 @@ fn inline_thumbnails_cancel_on_room_switch_and_show_missing_keys_without_hiding_
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("preview-attachment-$first-image").is_none());
+        let status = window.find("attachment-thumbnail-status");
         assert_eq!(
-            window.find("attachment-thumbnail-status").label(),
+            status.label(),
             Some("Recover this Matrix account's history to access the encrypted attachment."),
         );
         assert!(window.try_find("save-attachment-$second-image").is_some());
-        assert_eq!(
-            window.find("attachment-thumbnail").bounds().size.height,
-            px(160.)
+        let frame = window.find("attachment-thumbnail").bounds();
+        let bounds = status.bounds();
+        assert_eq!(frame.size.height, px(160.));
+        assert!(bounds.left() >= frame.left() && bounds.right() <= frame.right());
+        assert!(
+            bounds.size.height > px(24.),
+            "long status text wraps onto multiple lines"
         );
     })
     .unwrap();
